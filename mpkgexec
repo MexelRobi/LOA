@@ -34,13 +34,28 @@ launchctl_for_user() {
     fi
 }
 
+wait_for_service_unloaded() {
+    local attempts=100
+    while [ "$attempts" -gt 0 ]; do
+        if ! launchctl_for_user print "$SERVICE_TARGET" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.1
+        attempts=$((attempts - 1))
+    done
+    echo "[ERROR] The LOA LaunchAgent did not finish unloading." >&2
+    return 1
+}
+
 TMP=$(mktemp)
 
 cleanup() {
     status=$?
     if [ "$RESTART_SERVICE" = "1" ]; then
         echo "-> Restoring the previously running LOA LaunchAgent..."
-        if ! launchctl_for_user bootstrap "$SERVICE_DOMAIN" "$SERVICE_PLIST"; then
+        if ! wait_for_service_unloaded; then
+            status=1
+        elif ! launchctl_for_user bootstrap "$SERVICE_DOMAIN" "$SERVICE_PLIST"; then
             echo "[ERROR] Could not restore the LOA LaunchAgent. Run sudo $LAUNCHCTL bootstrap $SERVICE_DOMAIN \"$SERVICE_PLIST\" as $SERVICE_USER." >&2
             status=1
         fi
@@ -99,6 +114,9 @@ if launchctl_for_user print "$SERVICE_TARGET" >/dev/null 2>&1; then
         exit 1
     fi
     RESTART_SERVICE=1
+    if ! wait_for_service_unloaded; then
+        exit 1
+    fi
 elif [ "$SERVICE_INSTALLED" = "1" ]; then
     if ! launchctl_for_user print "$SERVICE_DOMAIN" >/dev/null; then
         echo "[ERROR] Cannot access the LaunchAgent domain $SERVICE_DOMAIN." >&2
