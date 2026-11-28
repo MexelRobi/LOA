@@ -28,7 +28,7 @@ RESTART_SERVICE=0
 
 launchctl_for_user() {
     if [ "$(id -u)" = "0" ]; then
-        "$LAUNCHCTL" asuser "$SERVICE_UID" sudo -u "$SERVICE_USER" "$LAUNCHCTL" "$@"
+        sudo "$LAUNCHCTL" "$@"
     else
         sudo "$LAUNCHCTL" "$@"
     fi

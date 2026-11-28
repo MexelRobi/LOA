@@ -173,7 +173,8 @@ esac
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.log.read_text()
-        self.assertIn("launchctl asuser 501 sudo -u testuser", log)
+        self.assertIn(f"sudo {self.bin / 'launchctl'} bootstrap gui/501", log)
+        self.assertNotIn("launchctl asuser", log)
         self.assertIn(f"launchctl bootstrap gui/501 {self.plist}", log)
 
 
