@@ -107,6 +107,38 @@ select:focus-visible {
   box-shadow: 0 5px 18px rgb(0 0 0 / 12%);
 }
 
+.chat-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-topbar-info,
+.chat-topbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-topbar-actions button {
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 0.75rem;
+}
+
+.allow-all-indicator,
+.skill-badge {
+  padding: 3px 6px;
+  border: 1px solid #3b82f6;
+  border-radius: 4px;
+  color: #a9cbff;
+  font-size: 0.72rem;
+}
+
 .status-line {
   min-height: 26px;
   padding: 4px 8px 3px;
@@ -139,6 +171,24 @@ select:focus-visible {
   white-space: pre-wrap;
 }
 
+.message-group {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  flex-direction: column;
+}
+
+.message-group.user {
+  max-width: 82%;
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.message-group.assistant {
+  align-self: stretch;
+  align-items: flex-start;
+}
+
 .message.user,
 .message.assistant {
   padding: 0;
@@ -150,8 +200,12 @@ select:focus-visible {
 
 .message.user {
   width: fit-content;
-  max-width: 82%;
+  max-width: 100%;
   align-self: flex-end;
+  margin: 4px 0;
+  padding: 7px 10px;
+  border: 1px solid #3b82f6;
+  border-radius: 6px;
   text-align: right;
 }
 
@@ -278,6 +332,27 @@ select:focus-visible {
   min-height: 25px;
   padding: 0 8px;
   font-size: 0.72rem;
+}
+
+.copy-message {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.copy-message svg {
+  width: 16px;
+  height: 16px;
+}
+
+.copy-fallback {
+  position: fixed;
+  left: -9999px;
 }
 
 .code-block pre {
@@ -422,6 +497,7 @@ select:focus-visible {
   display: flex;
   min-height: 38px;
   align-items: center;
+  gap: 4px;
   padding: 5px 4px 0;
 }
 
@@ -473,6 +549,39 @@ textarea {
   justify-content: flex-end;
   gap: 4px;
   padding: 1px 4px;
+}
+
+.composer-menu {
+  position: relative;
+}
+
+.composer-popover {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: calc(100% + 6px);
+  display: grid;
+  min-width: 160px;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #494f58;
+  border-radius: 5px;
+  background: #252a30;
+  box-shadow: 0 5px 18px rgb(0 0 0 / 35%);
+}
+
+.allow-all-option,
+.skill-command-only-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.attachment-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 5px;
 }
 
 #break-loop-button {
@@ -1142,7 +1251,12 @@ textarea {
   }
 
   .chat-controls {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+  }
+
+  .chat-topbar {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .settings-panel form {
@@ -1170,7 +1284,7 @@ textarea {
     grid-column: 1;
   }
 
-  .message.user {
+  .message-group.user {
     max-width: 92%;
   }
 

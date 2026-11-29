@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -94,6 +95,7 @@ from loa_storage import (
 from loa_mcp import mcp_manager
 from loa_skills import (
     activate_skill_command,
+    clear_command_only_skill_context,
     create_markdown_skill,
     list_user_skills,
     read_user_skill,
@@ -153,10 +155,11 @@ def _session_transcript(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _save_active_chat(state: WebChatState) -> None:
-    if state.session is None:
-        return
-    state.session["messages"] = [message.copy() for message in state.messages]
-    save_chat_session(state.session)
+    with state.lock:
+        if state.session is None:
+            return
+        state.session["messages"] = [message.copy() for message in state.messages]
+        save_chat_session(state.session)
 
 
 def _required_string(payload: dict[str, Any], key: str) -> str:
@@ -203,6 +206,10 @@ class WebBusyError(RuntimeError):
     """A request cannot proceed while another operation holds shared state."""
 
 
+class WebChatConflictError(RuntimeError):
+    """The requested chat is no longer the active chat."""
+
+
 class WebChatState:
     """Shared settings and conversation state for the single-user web server."""
 
@@ -231,6 +238,8 @@ class WebChatState:
         self.pending_action: dict[str, Any] | None = None
         self.pending_command: str | None = None
         self.pending_command_reason: str | None = None
+        self.chat_operations: dict[str, dict[str, Any]] = {}
+        self.operation_status = ""
 
     def start_runtime(self) -> None:
         with self._runtime_lifecycle_lock:
@@ -268,7 +277,7 @@ class WebChatState:
     def request_lock(self):
         if not self.lock.acquire(timeout=WEB_LOCK_TIMEOUT):
             raise WebBusyError(
-                "LOA is busy with another operation. Wait for it to finish or use Break Loop."
+                "LOA is busy with another operation. Wait for it to finish or use Stop."
             )
         try:
             yield
@@ -293,6 +302,15 @@ class WebChatState:
         with self.cancellation_lock:
             if self.active_cancellation is not None:
                 self.active_cancellation.event.set()
+        with self.lock:
+            cancellations = [
+                operation["cancellation"] for operation in self.chat_operations.values()
+                if operation["running"]
+            ]
+            for cancellation in cancellations:
+                cancellation.event.set()
+        for cancellation in cancellations:
+            cancellation.cancel()
         mcp_manager.close(timeout=WEB_SHUTDOWN_TIMEOUT, permanent=True)
 
 
@@ -337,6 +355,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         try:
             self._handle_get()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
         except WebBusyError as error:
             self._send_json({"error": str(error)}, status=503)
         except (OSError, RuntimeError, ValueError) as error:
@@ -379,7 +399,12 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if self._hidden_active_locked():
                 self._send_json({"error": "Unlock hidden chats first."}, status=403)
                 return
-            self._send_json(self.server.state.get_image_progress())
+            state = self.server.state
+            session = state.session
+            chat_id = session["id"] if session else None
+            operation = state.chat_operations.get(chat_id, {})
+            progress_state = operation.get("state", state)
+            self._send_json(progress_state.get_image_progress())
             return
 
         if path.startswith("/api/images/"):
@@ -407,7 +432,28 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             return
 
         with self.server.state.request_lock():
-            if path == "/api/chats":
+            if path == "/api/bootstrap":
+                session = self.server.state.session
+                if session and session["hidden"] and not self._hidden_unlocked():
+                    session = None
+                self._send_json(self._session_snapshot(session))
+            elif path.startswith("/api/sessions/"):
+                match = re.fullmatch(r"/api/sessions/([a-fA-F0-9-]{32,36})", path)
+                if match is None:
+                    self._send_json({"error": "Not found"}, status=404)
+                    return
+                try:
+                    session = load_chat_session(match.group(1))
+                except RuntimeError as error:
+                    if isinstance(error.__cause__, FileNotFoundError):
+                        self._send_json({"error": "Not found"}, status=404)
+                        return
+                    raise
+                if session["hidden"] and not self._hidden_unlocked():
+                    self._send_json({"error": "Not found"}, status=404)
+                    return
+                self._send_json(self._session_snapshot(session))
+            elif path == "/api/chats":
                 hidden = parse_qs(urlsplit(self.path).query).get("hidden") == ["1"]
                 if hidden and not self._hidden_unlocked():
                     self._send_json({"error": "Unlock hidden chats first."}, status=403)
@@ -427,6 +473,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                                 "title": chat["title"],
                                 "updated_at": chat["updated_at"],
                                 "summary": chat["summary"],
+                                "running": self.server.state.chat_operations.get(
+                                    chat["id"], {}
+                                ).get("running", False),
                                 "message_count": sum(
                                     1
                                     for message in chat["messages"]
@@ -459,11 +508,12 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "cron_jobs": list_cron_jobs(),
                     }
                 )
-            elif path == "/api/history":
+            elif path in {"/api/history", "/api/session"}:
                 if self._hidden_active_locked():
                     self._send_json({"transcript": [], "active_chat_id": None,
                                      "pending_action": None, "pending_command": None,
-                                     "command_reason": None})
+                                     "pending_approval": None, "running": False,
+                                     "error": None, "command_reason": None})
                     return
                 self._send_json(
                     {
@@ -480,6 +530,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         ),
                         "pending_command": self.server.state.pending_command,
                         "command_reason": self.server.state.pending_command_reason,
+                        **self._chat_status(),
                     }
                 )
             elif path == "/api/brain":
@@ -510,10 +561,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 if not self._authorized():
                     self._send_json({"error": "Unauthorized"}, status=401)
                     return
-                if self._hidden_active_locked():
-                    self._send_json({"error": "Unlock hidden chats first."}, status=403)
-                    return
-                self._break_loop()
+                self._break_loop(payload)
                 return
             if not self._authorized():
                 self._send_json({"error": "Unauthorized"}, status=401)
@@ -525,7 +573,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 return
             if path in {
                 "/api/settings", "/api/skills", "/api/mcp", "/api/chat",
-                "/api/command", "/api/cronjobs",
+                "/api/command", "/api/approve", "/api/cronjobs",
             }:
                 self.server.state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
             with self.server.state.request_lock():
@@ -550,15 +598,21 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 elif path == "/api/cronjobs":
                     self._handle_cronjobs(payload)
                 elif path == "/api/chat":
+                    self._check_active_chat_id(payload)
                     self._send_message(payload)
                 elif path == "/api/files/upload":
                     self._upload_chat_file(payload)
-                elif path == "/api/command":
+                elif path in {"/api/command", "/api/approve"}:
+                    self._check_active_chat_id(payload)
                     self._handle_command(payload)
                 else:
                     self._send_json({"error": "Not found"}, status=404)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
         except WebBusyError as error:
             self._send_json({"error": str(error)}, status=503)
+        except WebChatConflictError as error:
+            self._send_json({"error": str(error)}, status=409)
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
             self._send_json({"error": str(error)}, status=400)
         except httpx.HTTPError as error:
@@ -600,6 +654,16 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
     def _hidden_active_locked(self) -> bool:
         session = self.server.state.session
         return bool(session and session["hidden"] and not self._hidden_unlocked())
+
+    def _check_active_chat_id(self, payload: dict[str, Any]) -> None:
+        if "chat_id" not in payload:
+            return
+        chat_id = payload["chat_id"]
+        if not isinstance(chat_id, str) or not chat_id:
+            raise ValueError("Chat id must be a non-empty string.")
+        session = self.server.state.session
+        if session is None or session["id"] != chat_id:
+            raise WebChatConflictError("The active chat changed. Reopen this chat and try again.")
 
     def _login(self, payload: dict[str, Any]) -> None:
         password = payload.get("password")
@@ -865,17 +929,23 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         if operation == "create":
             name = payload.get("name")
             content = payload.get("content")
+            command_only = payload.get("command_only")
             if not isinstance(name, str) or not isinstance(content, str):
                 raise ValueError("Skill name and Markdown content are required.")
-            path = create_markdown_skill(name, content)
+            if command_only is not None and not isinstance(command_only, bool):
+                raise ValueError("Command only must be a boolean.")
+            path = create_markdown_skill(name, content, command_only=command_only)
             state.config["skill_states"].setdefault(path.name, False)
             save_config(state.config)
         elif operation == "edit":
             name = payload.get("name")
             content = payload.get("content")
+            command_only = payload.get("command_only")
             if not isinstance(name, str) or not isinstance(content, str):
                 raise ValueError("Skill name and content are required.")
-            save_user_skill(name, content)
+            if command_only is not None and not isinstance(command_only, bool):
+                raise ValueError("Command only must be a boolean.")
+            save_user_skill(name, content, command_only=command_only)
         elif operation == "toggle":
             name = payload.get("name")
             enabled = payload.get("enabled")
@@ -1067,14 +1137,12 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     "chat": None,
                     "transcript": [],
                     "pending_action": None,
+                    **self._chat_status(),
                 }
             )
             return
         if self._hidden_active_locked():
             raise ValueError("Unlock hidden chats first.")
-        if state.pending_action is not None:
-            raise ValueError("Approve or cancel the pending action before managing chats.")
-
         if operation == "new":
             session = new_chat_session()
             self._activate_chat(session)
@@ -1085,6 +1153,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             target = load_chat_session(chat_id)
             if target["hidden"] and not self._hidden_unlocked():
                 raise ValueError("Unlock hidden chats first.")
+            if operation not in {"open"} and state.chat_operations.get(chat_id, {}).get("running"):
+                raise ValueError("Wait for this chat's operation to finish first.")
             if operation == "open":
                 self._activate_chat(target)
             elif operation in {"hide", "unhide"}:
@@ -1110,6 +1180,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 if state.session is not None and state.session["id"] == chat_id:
                     self._deactivate_chat()
                 delete_chat_session(chat_id)
+                state.chat_operations.pop(chat_id, None)
             elif operation == "vectorize":
                 session = load_chat_session(chat_id)
                 memories = extract_chat_memories(session["messages"])
@@ -1118,6 +1189,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 if state.session is not None and state.session["id"] == chat_id:
                     self._deactivate_chat()
                 delete_chat_session(chat_id)
+                state.chat_operations.pop(chat_id, None)
                 self._send_json(
                     {
                         "ok": True,
@@ -1131,6 +1203,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                             if state.pending_action
                             else None
                         ),
+                        **self._chat_status(),
                     }
                 )
                 return
@@ -1155,8 +1228,80 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     else None
                 ),
                 "transcript": state.transcript,
+                **self._chat_status(),
             }
         )
+
+    def _chat_status(self) -> dict[str, Any]:
+        state = self.server.state
+        chat_id = state.session["id"] if state.session else None
+        return {
+            **self._operation_status(chat_id),
+            "pending_approval": (
+                public_action(state.pending_action) if state.pending_action else None
+            ),
+        }
+
+    def _operation_status(self, chat_id: str | None) -> dict[str, Any]:
+        state = self.server.state
+        operation = state.chat_operations.get(chat_id, {})
+        running = operation.get("running", False)
+        status = ""
+        if running:
+            if operation["cancellation"].event.is_set():
+                status = "Stopping..."
+            else:
+                status = operation["state"].operation_status
+                progress = operation["state"].get_image_progress()
+                if progress.get("active") and progress.get("status"):
+                    status = str(progress["status"])
+                    if progress.get("step") and progress.get("step_count"):
+                        status += f" — step {progress['step']}/{progress['step_count']}"
+        return {
+            "running": running,
+            "status": status,
+            "error": operation.get("error"),
+            "result": operation.get("result"),
+        }
+
+    def _session_snapshot(self, session: ChatSession | None) -> dict[str, Any]:
+        state = self.server.state
+        chat_id = session["id"] if session else None
+        operation_status = self._operation_status(chat_id)
+        active = state.session is not None and state.session["id"] == chat_id
+        if active and not operation_status["running"]:
+            transcript = state.transcript
+            action = state.pending_action
+        elif session is not None:
+            if active:
+                session = load_chat_session(chat_id)
+            transcript = _session_transcript(session["messages"])
+            operation = state.chat_operations.get(chat_id)
+            if operation_status["running"]:
+                action = None
+            elif operation is not None:
+                action = operation["state"].pending_action
+            else:
+                action = restore_pending_action(session["messages"])
+        else:
+            transcript = []
+            action = None
+        pending = public_action(action) if action else None
+        return {
+            "active_chat_id": chat_id,
+            "chat_id": chat_id,
+            "title": session["title"] if session else None,
+            "chat": (
+                {key: session[key] for key in ("id", "title", "updated_at", "summary")}
+                if session else None
+            ),
+            "transcript": transcript,
+            "pending_approval": pending,
+            "pending_action": pending,
+            "pending_command": action.get("command") if action else None,
+            "command_reason": action.get("reason") if action else None,
+            **operation_status,
+        }
 
     def _activate_chat(self, session: ChatSession, persist: bool = True) -> None:
         state = self.server.state
@@ -1171,7 +1316,13 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         else:
             state.messages.insert(0, {"role": "system", "content": system_prompt})
         state.transcript = _session_transcript(state.messages)
-        state.pending_action = restore_pending_action(state.messages)
+        operation = state.chat_operations.get(session["id"])
+        if operation and operation["running"]:
+            state.pending_action = None
+        elif operation is not None:
+            state.pending_action = deepcopy(operation["state"].pending_action)
+        else:
+            state.pending_action = restore_pending_action(state.messages)
         state.pending_command = (
             state.pending_action.get("command")
             if state.pending_action
@@ -1183,7 +1334,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if state.pending_action
             else None
         )
-        if persist:
+        if persist and not state.chat_operations.get(session["id"], {}).get("running"):
             _save_active_chat(state)
 
     def _deactivate_chat(self) -> None:
@@ -1244,34 +1395,107 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         _save_active_chat(state)
         return task
 
-    def _break_loop(self) -> None:
+    def _break_loop(self, payload: dict[str, Any]) -> None:
         state = self.server.state
-        with state.cancellation_lock:
-            cancellation = state.active_cancellation
-            if cancellation is not None:
-                cancellation.cancel()
-        if cancellation is not None:
-            self._send_json({"ok": True, "active": True})
-            return
-
-        with state.lock:
-            with state.cancellation_lock:
-                cancellation = state.active_cancellation
-                if cancellation is not None:
-                    cancellation.cancel()
-            if cancellation is not None:
-                self._send_json({"ok": True, "active": True})
+        with state.request_lock():
+            if self._hidden_active_locked():
+                self._send_json({"error": "Unlock hidden chats first."}, status=403)
                 return
-            action = state.pending_action
-            canceled_action_task = self._record_loop_break(action)
-            self._send_json(
-                {
+            self._check_active_chat_id(payload)
+            chat_id = state.session["id"] if state.session else None
+            operation = state.chat_operations.get(chat_id, {})
+            if operation.get("running"):
+                cancellation = operation["cancellation"]
+                cancellation.event.set()
+                response = {"ok": True, "active": True}
+            elif state.session is None:
+                cancellation = None
+                response = {"ok": True, "active": False, "transcript": []}
+            else:
+                cancellation = None
+                action = state.pending_action
+                canceled_action_task = self._record_loop_break(action)
+                state.chat_operations.pop(chat_id, None)
+                response = {
                     "ok": True,
                     "active": False,
                     "action_task": canceled_action_task,
                     "transcript": state.transcript,
                 }
-            )
+        if cancellation is not None:
+            cancellation.cancel()
+        self._send_json(response)
+
+    def _start_chat_operation(self, kind: str, action: dict[str, Any] | None = None) -> None:
+        state = self.server.state
+        chat_id = state.session["id"]
+        if state.chat_operations.get(chat_id, {}).get("running"):
+            raise ValueError("This chat is already running.")
+
+        worker_state = WebChatState(deepcopy(state.config))
+        worker_state.lock = state.lock
+        worker_state.session = deepcopy(state.session)
+        worker_state.messages = deepcopy(state.messages)
+        worker_state.transcript = deepcopy(state.transcript)
+        worker_state.pending_action = deepcopy(state.pending_action)
+        worker_state.pending_command = state.pending_command
+        worker_state.pending_command_reason = state.pending_command_reason
+        worker_state.operation_status = (
+            "Thinking..." if kind == "message" else "Running action..."
+        )
+        cancellation = AgentCancellation()
+        worker_state.active_cancellation = cancellation
+        operation: dict[str, Any] = {
+            "running": True, "cancellation": cancellation, "state": worker_state,
+            "result": None, "error": None,
+        }
+        state.chat_operations[chat_id] = operation
+        worker = object.__new__(LoaRequestHandler)
+        worker.server = SimpleNamespace(state=worker_state)
+
+        def capture(data: dict[str, Any], status: int = 200, **_kwargs: Any) -> None:
+            operation["result"] = data
+            if status >= 400:
+                operation["error"] = data.get("error", "Chat operation failed.")
+            elif data.get("assistant_error"):
+                operation["error"] = data["assistant_error"]
+
+        worker._send_json = capture
+
+        def run() -> None:
+            try:
+                if kind == "message":
+                    worker._run_message(cancellation)
+                else:
+                    worker._run_approved_action(action, cancellation)
+            except Exception as error:
+                logging.getLogger(__name__).exception("Background chat operation failed.")
+                operation["error"] = f"Could not complete the request: {error}"
+            finally:
+                with state.lock:
+                    if (cancellation.event.is_set()
+                            and operation["result"] is not None
+                            and not operation["result"].get("canceled")):
+                        try:
+                            worker._record_loop_break(worker_state.pending_action)
+                            operation["result"]["canceled"] = True
+                            operation["result"]["transcript"] = worker_state.transcript
+                        except Exception:
+                            logging.getLogger(__name__).exception("Could not record cancellation.")
+                    if state.session is not None and state.session["id"] == chat_id:
+                        state.session = worker_state.session
+                        state.messages = worker_state.messages
+                        state.transcript = worker_state.transcript
+                        state.pending_action = worker_state.pending_action
+                        state.pending_command = worker_state.pending_command
+                        state.pending_command_reason = worker_state.pending_command_reason
+                    operation["running"] = False
+
+        try:
+            threading.Thread(target=run, name=f"loa-chat-{chat_id}", daemon=True).start()
+        except Exception:
+            state.chat_operations.pop(chat_id, None)
+            raise
 
     def _send_message(self, payload: dict[str, Any]) -> None:
         text = payload.get("message")
@@ -1282,6 +1506,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Save assistant settings before sending a message.")
         if state.pending_action is not None:
             raise ValueError("Approve or cancel the pending action first.")
+        if state.session and state.chat_operations.get(state.session["id"], {}).get("running"):
+            raise ValueError("This chat is already running.")
 
         text = text.strip()
         user_text = text
@@ -1323,6 +1549,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         skill = resolve_skill_command(user_text, state.config.get("skill_states", {}))
         if state.session is None:
             self._activate_chat(new_chat_session(), persist=False)
+        clear_command_only_skill_context(state.messages)
         if skill is not None:
             activate_skill_command(state.messages, skill)
         if state.messages and state.messages[0].get("role") == "system":
@@ -1336,8 +1563,15 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         state.messages.append(user_message)
         state.transcript.append({"role": "user", "content": text})
         _save_active_chat(state)
-        state.clear_image_progress()
-        cancellation = self._begin_operation()
+        self._start_chat_operation("message")
+        self._send_json({
+            "running": True, "chat_id": state.session["id"],
+            "active_chat_id": state.session["id"], "transcript": state.transcript,
+            "pending_approval": None,
+        })
+
+    def _run_message(self, cancellation: AgentCancellation) -> None:
+        state = self.server.state
         try:
             answer = get_assistant_reply(
                 state.config,
@@ -1418,10 +1652,18 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_command(self, payload: dict[str, Any]) -> None:
         state = self.server.state
+        if state.session and state.chat_operations.get(state.session["id"], {}).get("running"):
+            raise ValueError("This chat is already running.")
         action = state.pending_action
         if action is None:
             raise ValueError("There is no action awaiting approval.")
-        approved = payload.get("approved")
+        if "decision" in payload:
+            decision = payload["decision"]
+            if decision not in ("approve", "cancel"):
+                raise ValueError("Decision must be 'approve' or 'cancel'.")
+            approved = decision == "approve"
+        else:
+            approved = payload.get("approved")
         state.pending_action = None
         state.pending_command = None
         state.pending_command_reason = None
@@ -1429,6 +1671,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             output = CANCELED_ACTION_RESPONSE
             action_task_entry = self._record_canceled_action(action)
             _save_active_chat(state)
+            if state.session is not None:
+                state.chat_operations.pop(state.session["id"], None)
             self._send_json(
                 {
                     "output": output,
@@ -1440,7 +1684,17 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        cancellation = self._begin_operation()
+        self._start_chat_operation("approval", deepcopy(action))
+        self._send_json({
+            "running": True, "chat_id": state.session["id"],
+            "active_chat_id": state.session["id"], "transcript": state.transcript,
+            "pending_approval": None,
+        })
+
+    def _run_approved_action(
+        self, action: dict[str, Any], cancellation: AgentCancellation
+    ) -> None:
+        state = self.server.state
         output: str | None = None
         action_task_entry: dict[str, str] | None = None
         state.clear_image_progress()
@@ -1497,6 +1751,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             )
             action_task_entry = task
             _save_active_chat(state)
+            with state.lock:
+                state.operation_status = "Thinking..."
             answer = get_assistant_reply(
                 state.config,
                 state.messages,

@@ -95,10 +95,13 @@ from loa_agent import run_scheduled_prompt
 from loa_mcp import mcp_manager
 from loa_skills import (
     activate_skill_command,
+    clear_command_only_skill_context,
     create_markdown_skill,
     list_user_skills,
+    read_user_skill,
     reload_skill_modules,
     resolve_skill_command,
+    save_user_skill,
 )
 
 
@@ -129,6 +132,7 @@ class SettingsScreen(Screen):
         mcp_manager.ensure_configured(config.get("mcp_servers", []))
         self.mcp_toggle_ids: dict[str, str] = {}
         self.skill_toggle_ids: dict[str, str] = {}
+        self.editing_skill_name: str | None = None
         self.brain_entries: list[dict[str, object]] = []
         self.cron_jobs: list[dict[str, object]] = []
 
@@ -150,6 +154,7 @@ class SettingsScreen(Screen):
         }
         skill_summary = ", ".join(
             f"{skill['name']} ({skill['command']}, {'on' if skill['enabled'] else 'off'})"
+            f"{' (command-only)' if skill.get('command_only') else ''}"
             for skill in skills
         ) or "No user skills installed."
         with VerticalScroll(id="settings-scroll"):
@@ -262,7 +267,8 @@ class SettingsScreen(Screen):
                                 yield Label("Installed skill toggles:")
                                 for skill in skills:
                                     yield Checkbox(
-                                        f"{skill['name']} ({skill['kind']}) — {skill['command']}",
+                                        f"{skill['name']} ({skill['kind']}) - {skill['command']}"
+                                        f"{' (command-only)' if skill.get('command_only') else ''}",
                                         value=skill["enabled"] is True,
                                         id=self.skill_toggle_ids[str(skill["name"])],
                                     )
@@ -272,8 +278,19 @@ class SettingsScreen(Screen):
                                     id="skill_states",
                                 )
                                 yield Label(f"Installed skills: {skill_summary}", id="skills_summary")
+                                yield Label("Edit installed skill:")
+                                yield Select(
+                                    [(str(skill["name"]), str(skill["name"])) for skill in skills],
+                                    prompt="Select a skill",
+                                    id="edit_skill_select",
+                                )
+                                yield Button("Load skill", id="load_skill")
+                                yield TextArea("", id="edit_skill_content")
+                                yield Checkbox("Command only", id="edit_skill_command_only")
+                                yield Button("Save skill", id="save_skill")
                                 yield Input(placeholder="New Markdown skill name", id="new_skill_name")
                                 yield TextArea("", id="new_skill_content")
+                                yield Checkbox("Command only", id="new_skill_command_only")
                                 yield Horizontal(
                                     Button("Create Markdown skill", id="create_skill"),
                                     Button("Reload skills", id="reload_skills"),
@@ -397,6 +414,7 @@ class SettingsScreen(Screen):
                 path = create_markdown_skill(
                     self.query_one("#new_skill_name", Input).value,
                     self.query_one("#new_skill_content", TextArea).text,
+                    command_only=self.query_one("#new_skill_command_only", Checkbox).value,
                 )
                 reload_skill_modules()
                 skill_states = dict(self.config.get("skill_states", {}))
@@ -410,13 +428,69 @@ class SettingsScreen(Screen):
                 summary = ", ".join(
                     f"{skill['name']} {skill['command']} "
                     f"({'on' if skill['enabled'] else 'off'})"
+                    f"{' (command-only)' if skill.get('command_only') else ''}"
                     for skill in skills
+                )
+                self.query_one("#edit_skill_select", Select).set_options(
+                    [(str(skill["name"]), str(skill["name"])) for skill in skills]
                 )
                 self.query_one("#skills_summary", Label).update(
                     f"Installed skills: {summary}"
                 )
                 self.query_one("#settings_error", Label).update(
                     f"Created {path.name} disabled. Reopen settings to use its toggle."
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                self.query_one("#settings_error", Label).update(str(error))
+            return
+        if event.button.id == "load_skill":
+            try:
+                selected = self.query_one("#edit_skill_select", Select).value
+                if selected is Select.BLANK:
+                    raise ValueError("Select a skill to edit.")
+                skill = read_user_skill(str(selected))
+                self.editing_skill_name = str(skill["name"])
+                self.query_one("#edit_skill_content", TextArea).text = str(skill["content"])
+                toggle = self.query_one("#edit_skill_command_only", Checkbox)
+                toggle.value = bool(skill["command_only"])
+                toggle.disabled = skill["kind"] != "md"
+                self.query_one("#settings_error", Label).update(f"Editing {skill['name']}.")
+            except (OSError, RuntimeError, ValueError) as error:
+                self.query_one("#settings_error", Label).update(str(error))
+            return
+        if event.button.id == "save_skill":
+            try:
+                if self.editing_skill_name is None:
+                    raise ValueError("Load a skill before saving.")
+                save_user_skill(
+                    self.editing_skill_name,
+                    self.query_one("#edit_skill_content", TextArea).text,
+                    command_only=self.query_one("#edit_skill_command_only", Checkbox).value,
+                )
+                reload_skill_modules()
+                configure_runtime_tools(self.config)
+                skills = list_user_skills(self.config.get("skill_states", {}))
+                summary = ", ".join(
+                    f"{skill['name']} {skill['command']} "
+                    f"({'on' if skill['enabled'] else 'off'})"
+                    f"{' (command-only)' if skill.get('command_only') else ''}"
+                    for skill in skills
+                ) or "No user skills installed."
+                self.query_one("#skills_summary", Label).update(f"Installed skills: {summary}")
+                for skill in skills:
+                    toggle_id = self.skill_toggle_ids.get(str(skill["name"]))
+                    if toggle_id:
+                        self.query_one(f"#{toggle_id}", Checkbox).label = (
+                            f"{skill['name']} ({skill['kind']}) - {skill['command']}"
+                            f"{' (command-only)' if skill.get('command_only') else ''}"
+                        )
+                self.query_one("#edit_skill_content", TextArea).text = str(
+                    read_user_skill(self.editing_skill_name)["content"]
+                )
+                if isinstance(self.app, LoaApp):
+                    self.app.refresh_chat_context()
+                self.query_one("#settings_error", Label).update(
+                    f"Saved {self.editing_skill_name}."
                 )
             except (OSError, RuntimeError, ValueError) as error:
                 self.query_one("#settings_error", Label).update(str(error))
@@ -429,6 +503,7 @@ class SettingsScreen(Screen):
                 summary = ", ".join(
                     f"{skill['name']} {skill['command']} "
                     f"({'on' if skill['enabled'] else 'off'})"
+                    f"{' (command-only)' if skill.get('command_only') else ''}"
                     for skill in skills
                 ) or "No user skills installed."
                 self.query_one("#skills_summary", Label).update(
@@ -866,7 +941,7 @@ class StartScreen(Screen):
         preview = " ".join(str(session["summary"]).split())
         return Text(
             f"{session['title']}  |  {_relative_chat_time(session['updated_at'])}\n"
-            f"{message_count} messages  ·  {preview}",
+            f"{message_count} messages  -  {preview}",
             overflow="fold",
         )
 
@@ -1232,7 +1307,7 @@ class ChatScreen(Screen):
             Static("", id="skill-command-hints"),
             Horizontal(
                 Button("Send", variant="primary", id="send_message"),
-                Button("Break Loop", id="break_loop"),
+                Button("Stop", id="break_loop"),
                 Button("Home", id="home"),
                 Button("Chats", id="open_chats"),
                 Button("Settings", id="open_settings"),
@@ -1314,7 +1389,7 @@ class ChatScreen(Screen):
         if text.lower().startswith("/mcp "):
             self._handle_mcp_command(text)
             return
-        if text.lower().startswith("/skills"):
+        if text.lower() == "/skills" or text.lower().startswith("/skills "):
             self._handle_skills_command(text)
             return
         if text.lower() == "/new":
@@ -1340,6 +1415,7 @@ class ChatScreen(Screen):
         except (OSError, RuntimeError, ValueError) as error:
             self._write(str(error))
             return
+        clear_command_only_skill_context(self.messages)
         if skill is not None:
             activate_skill_command(self.messages, skill)
 
@@ -1596,7 +1672,7 @@ class ChatScreen(Screen):
         self.query_one("#chat_input", Input).disabled = False
         self._set_busy(False)
         self.query_one("#status", Label).update(
-            "Loop stopped – waiting for user input"
+            "Loop stopped - waiting for user input"
         )
         self._save_chat()
 

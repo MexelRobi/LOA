@@ -22,6 +22,13 @@ const elements = {
   homeRecentChats: document.querySelector("#home-recent-chats"),
   homeStatus: document.querySelector("#home-status"),
   chatPanel: document.querySelector("#chat-panel"),
+  activeChatTitle: document.querySelector("#active-chat-title"),
+  activeChatRename: document.querySelector("#active-chat-rename"),
+  activeChatDelete: document.querySelector("#active-chat-delete"),
+  composerMenuToggle: document.querySelector("#composer-menu-toggle"),
+  composerMenu: document.querySelector("#composer-menu"),
+  allowAllToggle: document.querySelector("#allow-all-toggle"),
+  allowAllIndicator: document.querySelector("#allow-all-indicator"),
   messages: document.querySelector("#messages"),
   chatForm: document.querySelector("#chat-form"),
   messageInput: document.querySelector("#message-input"),
@@ -86,6 +93,7 @@ const elements = {
   skillEditorName: document.querySelector("#skill-editor-name"),
   skillEditorDescription: document.querySelector("#skill-editor-description"),
   skillEditorContent: document.querySelector("#skill-editor-content"),
+  skillEditorCommandOnly: document.querySelector("#skill-editor-command-only"),
   saveSkillEdit: document.querySelector("#save-skill-edit"),
   cancelSkillEdit: document.querySelector("#cancel-skill-edit"),
   skillsStatus: document.querySelector("#skills-status"),
@@ -135,18 +143,25 @@ let configured = false;
 let chatBusy = false;
 let defaultOllamaHost = "http://127.0.0.1:11434";
 let commandPending = false;
-let loopStopped = false;
 let activeChatId = null;
 let selectedChatId = null;
 let hiddenChatsMode = false;
 let pinConfigured = false;
-let renderedToolCount = 0;
 let imageProgressCard = null;
 let currentSkillStates = {};
 let currentSkillCommands = [];
 let editingSkillName = null;
 let savedChatEntries = [];
 let editingCronJobId = null;
+let allowAll = false;
+let sessionPollGeneration = 0;
+let displayedTranscript = "";
+let approvalInFlight = false;
+let stopRequested = false;
+const copyTexts = new WeakMap();
+const copyTimers = new WeakMap();
+const copyIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path></svg>';
+const copiedIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l4 4L19 6"></path></svg>';
 
 function setStatus(element, message) {
   element.textContent = message;
@@ -243,7 +258,7 @@ function isBlockStart(lines, index) {
   );
 }
 
-function renderMarkdownBlocks(escapedText) {
+function renderMarkdownBlocks(escapedText, codeTexts) {
   const lines = escapedText.split("\n");
   const blocks = [];
   let index = 0;
@@ -262,12 +277,18 @@ function renderMarkdownBlocks(escapedText) {
         codeLines.push(lines[index]);
         index += 1;
       }
-      if (index < lines.length) {
+      const closed = index < lines.length;
+      if (closed) {
         index += 1;
       }
       const language = /^[\w+-]{1,30}$/.test(fence[1]) ? fence[1] : "";
+      let code = codeLines.join("\n");
+      if (closed && code.endsWith("\r")) code = code.slice(0, -1);
+      codeTexts.push(code.replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => ({
+        "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'",
+      })[entity]));
       blocks.push(
-        `<div class="code-block"><div class="code-toolbar"><span>${language}</span><button class="copy-code" type="button">Copy</button></div><pre><code>${highlightCode(codeLines.join("\n"))}</code></pre></div>`,
+        `<div class="code-block"><div class="code-toolbar"><span>${language}</span><button class="copy-code" type="button">Copy</button></div><pre><code>${highlightCode(code)}</code></pre></div>`,
       );
       continue;
     }
@@ -292,7 +313,7 @@ function renderMarkdownBlocks(escapedText) {
         quoteLines.push(lines[index].replace(/^\s*&gt;\s?/, ""));
         index += 1;
       }
-      blocks.push(`<blockquote>${renderMarkdownBlocks(quoteLines.join("\n"))}</blockquote>`);
+      blocks.push(`<blockquote>${renderMarkdownBlocks(quoteLines.join("\n"), codeTexts)}</blockquote>`);
       continue;
     }
 
@@ -339,8 +360,8 @@ function renderMarkdownBlocks(escapedText) {
   return blocks.join("");
 }
 
-function renderMarkdown(source) {
-  return renderMarkdownBlocks(escapeHTML(source));
+function renderMarkdown(source, codeTexts) {
+  return renderMarkdownBlocks(escapeHTML(source), codeTexts);
 }
 
 async function api(path, payload) {
@@ -512,13 +533,62 @@ function appendMessage(message) {
     assistant: elements.statusLine.textContent.split(" | ")[0] || "LOA",
   }[message.role];
   if (message.role === "assistant") {
-    item.innerHTML = `<span class="message-author">${escapeHTML(author)}:</span><div class="markdown-body">${renderMarkdown(message.content || "")}</div>`;
+    const codeTexts = [];
+    item.innerHTML = `<span class="message-author">${escapeHTML(author)}:</span><div class="markdown-body">${renderMarkdown(message.content || "", codeTexts)}</div>`;
+    item.querySelectorAll(".copy-code").forEach((button, index) => {
+      copyTexts.set(button, codeTexts[index]);
+    });
   } else {
     item.textContent = author ? `${author}: ${message.content}` : message.content;
   }
-  elements.messages.append(item);
+  if (message.role === "assistant" || message.role === "user") {
+    const group = document.createElement("div");
+    group.className = `message-group ${message.role}`;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "copy-message";
+    copy.innerHTML = copyIcon;
+    copy.setAttribute("aria-label", "Copy message");
+    copy.setAttribute("aria-live", "polite");
+    copy.title = "Copy message";
+    copyTexts.set(copy, message.content || "");
+    group.append(item, copy);
+    elements.messages.append(group);
+  } else {
+    elements.messages.append(item);
+  }
 
   elements.messages.scrollTop = elements.messages.scrollHeight;
+}
+
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Clipboard access may be denied on non-secure origins.
+    }
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.className = "copy-fallback";
+  textarea.addEventListener("copy", (event) => {
+    if (event.clipboardData) {
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+    }
+  }, { once: true });
+  document.body.append(textarea);
+  textarea.select();
+  try {
+    if (!document.execCommand("copy")) {
+      throw new Error("Copy command failed.");
+    }
+  } finally {
+    textarea.remove();
+  }
 }
 
 elements.messages.addEventListener("click", async (event) => {
@@ -532,19 +602,35 @@ elements.messages.addEventListener("click", async (event) => {
     }
     return;
   }
-  const button = event.target.closest?.("button.copy-code");
+  const button = event.target.closest?.("button.copy-code, button.copy-message");
   if (!button) {
     return;
   }
-  const code = button.nextElementSibling?.querySelector("code");
-  if (!code) {
+  const text = copyTexts.get(button);
+  if (text === undefined) {
     return;
   }
   try {
-    await navigator.clipboard.writeText(code.textContent || "");
-    button.textContent = "Copied";
+    await copyText(text);
+    clearTimeout(copyTimers.get(button));
+    if (button.classList.contains("copy-message")) {
+      button.innerHTML = copiedIcon;
+      button.setAttribute("aria-label", "Copied");
+      button.title = "Copied";
+    } else {
+      button.textContent = "Copied";
+    }
+    copyTimers.set(button, setTimeout(() => {
+      if (button.classList.contains("copy-message")) {
+        button.innerHTML = copyIcon;
+        button.setAttribute("aria-label", "Copy message");
+        button.title = "Copy message";
+      } else {
+        button.textContent = "Copy";
+      }
+    }, 1500));
   } catch (error) {
-    setStatus(elements.connectionStatus, `Could not copy code: ${error.message}`);
+    setStatus(elements.connectionStatus, `Could not copy text: ${error.message}`);
   }
 });
 
@@ -557,38 +643,6 @@ elements.imageLightbox.addEventListener("click", (event) => {
     elements.imageLightbox.close();
   }
 });
-
-function appendTask(task) {
-  const item = document.createElement("article");
-  item.className = "message tool";
-  const block = document.createElement("details");
-  const summary = document.createElement("summary");
-  const details = document.createElement("pre");
-  summary.textContent = `TASK: ${task.label || "Completed tool"}`;
-  details.textContent = task.details || "";
-  block.append(summary, details);
-  item.append(block);
-  elements.messages.append(item);
-  elements.messages.scrollTop = elements.messages.scrollHeight;
-}
-
-function renderReplyTasks(tasks, transcript) {
-  clearImageGenerationProgress();
-  for (const task of tasks || []) {
-    if (task.label !== "Generated image") {
-      appendTask(task);
-    }
-  }
-  const toolMessages = (transcript || []).filter(
-    (message) => message.role === "tool",
-  );
-  for (const message of toolMessages.slice(renderedToolCount)) {
-    if (message.ui?.type === "image") {
-      appendMessage(message);
-    }
-  }
-  renderedToolCount = toolMessages.length;
-}
 
 function pendingActionText(action) {
   const sections = [`Reason: ${action.reason || "Review this action before approving it."}`];
@@ -625,6 +679,11 @@ function pendingActionText(action) {
 
 function showPendingAction(action) {
   commandPending = true;
+  setStatus(elements.connectionStatus, "Approval required");
+  if (allowAll && !stopRequested) {
+    void respondToCommand(true);
+    return;
+  }
   const item = document.createElement("article");
   item.className = "message system";
   const block = document.createElement("details");
@@ -652,6 +711,8 @@ function setBusy(busy) {
   elements.settingsToggle.disabled = busy || commandPending;
   elements.chatsToggle.disabled = busy || commandPending;
   elements.logoutButton.disabled = busy || commandPending;
+  elements.activeChatRename.disabled = busy || commandPending;
+  elements.activeChatDelete.disabled = busy || commandPending;
   setBreakLoopVisible(busy || commandPending);
 }
 
@@ -661,7 +722,38 @@ function updateChatFileSelection() {
   elements.clearChatFiles.hidden = files.length === 0;
 }
 
-elements.addFileButton.addEventListener("click", () => elements.chatFiles.click());
+function updateAllowAll(enabled) {
+  allowAll = enabled;
+  elements.allowAllToggle.checked = enabled;
+  elements.allowAllIndicator.hidden = !enabled;
+}
+
+function closeComposerMenu() {
+  elements.composerMenu.hidden = true;
+  elements.composerMenuToggle.setAttribute("aria-expanded", "false");
+}
+
+elements.composerMenuToggle.addEventListener("click", () => {
+  elements.composerMenu.hidden = !elements.composerMenu.hidden;
+  elements.composerMenuToggle.setAttribute("aria-expanded", String(!elements.composerMenu.hidden));
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest?.(".composer-menu")) closeComposerMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !elements.composerMenu.hidden) {
+    closeComposerMenu();
+    elements.composerMenuToggle.focus();
+  }
+});
+elements.allowAllToggle.addEventListener("change", () => {
+  updateAllowAll(elements.allowAllToggle.checked);
+  if (allowAll && commandPending) void respondToCommand(true);
+});
+elements.addFileButton.addEventListener("click", () => {
+  closeComposerMenu();
+  elements.chatFiles.click();
+});
 elements.chatFiles.addEventListener("change", updateChatFileSelection);
 elements.clearChatFiles.addEventListener("click", () => {
   elements.chatFiles.value = "";
@@ -793,11 +885,12 @@ async function showHome() {
     }
   }
   hiddenChatsMode = false;
+  sessionPollGeneration += 1;
+  updateAllowAll(false);
   activeChatId = null;
   selectedChatId = null;
   commandPending = false;
-  loopStopped = false;
-  renderedToolCount = 0;
+  stopRequested = false;
   elements.messages.replaceChildren();
   elements.homePanel.hidden = !configured;
   elements.settingsPanel.hidden = true;
@@ -960,7 +1053,14 @@ function renderSkillControls(skills) {
     edit.className = "quiet-button";
     edit.dataset.editSkill = skill.name;
     edit.textContent = "Edit";
-    row.append(checkbox, name, kind, command, edit);
+    row.append(checkbox, name, kind, command);
+    if (skill.command_only) {
+      const badge = document.createElement("span");
+      badge.className = "skill-badge";
+      badge.textContent = "command-only";
+      row.append(badge);
+    }
+    row.append(edit);
     elements.skillsList.append(row);
   }
 }
@@ -1010,6 +1110,8 @@ async function openSkillEditor(name) {
     elements.skillEditorDescription.textContent =
       skill.description || "No description provided.";
     elements.skillEditorContent.value = skill.content;
+    elements.skillEditorCommandOnly.checked = skill.command_only === true;
+    elements.skillEditorCommandOnly.disabled = skill.kind !== "md";
     elements.skillEditor.hidden = false;
     setStatus(elements.skillsStatus, "");
     elements.skillEditorContent.focus();
@@ -1034,8 +1136,14 @@ async function loadAuthenticatedApplication() {
     if (configured) {
       elements.settingsToggle.hidden = false;
       elements.chatsToggle.hidden = false;
-      await api("/api/chats", { action: "home" });
-      await showHome();
+      const bootstrap = await api("/api/bootstrap");
+      if (bootstrap.active_chat_id && (bootstrap.running || bootstrap.pending_approval)) {
+        const session = await api(`/api/sessions/${encodeURIComponent(bootstrap.active_chat_id)}`);
+        showChatTranscript({ ...session, active_chat_id: bootstrap.active_chat_id });
+      } else {
+        await api("/api/chats", { action: "home" });
+        await showHome();
+      }
     } else {
       elements.homePanel.hidden = true;
       setStatus(elements.settingsStatus, "Save these settings to start chatting.");
@@ -1134,21 +1242,22 @@ async function showChats() {
 }
 
 function showChatTranscript(result) {
+  sessionPollGeneration += 1;
+  if (activeChatId !== result.active_chat_id) updateAllowAll(false);
   activeChatId = result.active_chat_id;
   if (!activeChatId) {
     void showHome();
     return;
   }
+  elements.activeChatTitle.textContent = result.chat?.title
+    || savedChatEntries.find((chat) => chat.id === activeChatId)?.title || "Chat";
   commandPending = false;
-  loopStopped = false;
-  renderedToolCount = 0;
+  stopRequested = false;
   elements.messages.replaceChildren();
   for (const message of result.transcript || []) {
     appendMessage(message);
   }
-  renderedToolCount = (result.transcript || []).filter(
-    (message) => message.role === "tool",
-  ).length;
+  displayedTranscript = JSON.stringify(result.transcript || []);
   if (!result.transcript?.length) {
     appendMessage({ role: "system", content: "New chat started." });
   }
@@ -1159,12 +1268,77 @@ function showChatTranscript(result) {
   elements.chatForm.hidden = false;
   elements.chatControls.hidden = false;
   elements.commandControls.hidden = true;
-  setBusy(false);
-  if (result.pending_action) {
-    showPendingAction(result.pending_action);
+  setBusy(Boolean(result.running));
+  setStatus(elements.connectionStatus, result.status || "");
+  const pending = result.pending_approval || result.pending_action;
+  if (pending) {
+    showPendingAction(pending);
+  } else if (result.running) {
+    void pollSession(activeChatId);
   }
   elements.messageInput.focus();
 }
+
+async function pollSession(chatId) {
+  const generation = ++sessionPollGeneration;
+  void pollImageGenerationProgress(() => generation !== sessionPollGeneration || !chatBusy);
+  while (activeChatId === chatId && generation === sessionPollGeneration) {
+    try {
+      const result = await api(`/api/sessions/${encodeURIComponent(chatId)}`);
+      if (activeChatId !== chatId || generation !== sessionPollGeneration) return;
+      const transcript = result.transcript || [];
+      const snapshot = JSON.stringify(transcript);
+      if (snapshot !== displayedTranscript) {
+        clearImageGenerationProgress();
+        elements.messages.replaceChildren();
+        for (const message of transcript) appendMessage(message);
+        displayedTranscript = snapshot;
+      }
+      if (result.chat?.title) elements.activeChatTitle.textContent = result.chat.title;
+      setStatus(elements.connectionStatus, result.status || "");
+      const pending = result.pending_approval || result.pending_action;
+      if (pending) {
+        showPendingAction(pending);
+        return;
+      }
+      if (!result.running) {
+        clearImageGenerationProgress();
+        if (result.error) {
+          appendMessage({ role: "system", content: result.error });
+          setStatus(elements.connectionStatus, result.error);
+        }
+        setBusy(false);
+        return;
+      }
+      setBusy(true);
+    } catch (error) {
+      setStatus(elements.connectionStatus, `Could not refresh chat: ${error.message}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+}
+
+elements.activeChatRename.addEventListener("click", async () => {
+  if (!activeChatId) return;
+  const title = window.prompt("Rename chat", elements.activeChatTitle.textContent);
+  if (title === null || !title.trim()) return;
+  try {
+    await api("/api/chats", { action: "rename", chat_id: activeChatId, title: title.trim() });
+    elements.activeChatTitle.textContent = title.trim();
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  }
+});
+
+elements.activeChatDelete.addEventListener("click", async () => {
+  if (!activeChatId || !window.confirm("Delete this chat permanently?")) return;
+  try {
+    const result = await api("/api/chats", { action: "delete", chat_id: activeChatId });
+    showChatTranscript(result);
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  }
+});
 
 async function loadApplication() {
   const linkPassword = fragmentPassword;
@@ -1797,6 +1971,8 @@ elements.saveSkillEdit.addEventListener("click", async () => {
       action: "edit",
       name: editingSkillName,
       content: elements.skillEditorContent.value,
+      ...(elements.skillEditorCommandOnly.disabled
+        ? {} : { command_only: elements.skillEditorCommandOnly.checked }),
     });
     currentSkillStates = { ...result.skill_states };
     renderSkillControls(result.skills);
@@ -1847,7 +2023,7 @@ elements.chatForm.addEventListener("submit", async (event) => {
   if (!message || !configured || commandPending) {
     return;
   }
-  loopStopped = false;
+  stopRequested = false;
   elements.messageInput.value = "";
   appendMessage({ role: "user", content: message });
   const localCommand = message.toLowerCase();
@@ -1954,8 +2130,6 @@ elements.chatForm.addEventListener("submit", async (event) => {
 
   setBusy(true);
   setStatus(elements.connectionStatus, "Thinking...");
-  let stopImageProgressPolling = false;
-  let imageProgressPolling;
   try {
     const attachments = [];
     if (elements.chatFiles.files.length > 12) {
@@ -1982,51 +2156,17 @@ elements.chatForm.addEventListener("submit", async (event) => {
         mime_type: uploaded.mime_type,
       });
     }
-    imageProgressPolling = pollImageGenerationProgress(
-      () => stopImageProgressPolling,
-    );
-    const result = await api("/api/chat", { message, attachments });
+    if (stopRequested) return;
+    const result = await api("/api/chat", { chat_id: activeChatId, message, attachments });
     elements.chatFiles.value = "";
     updateChatFileSelection();
-    renderReplyTasks(result.tasks, result.transcript);
-    if (result.canceled) {
-      if (result.action_task) {
-        appendTask(result.action_task);
-      }
-      setStatus(
-        elements.connectionStatus,
-        loopStopped
-          ? "Loop stopped – waiting for user input"
-          : "Request canceled by user",
-      );
-      return;
-    }
-    if (result.reply) {
-      appendMessage({
-        role: "assistant",
-        content: result.reply,
-      });
-    }
-    if (result.action || result.command) {
-      showPendingAction(
-        result.action || {
-          type: "shell_command",
-          command: result.command,
-          reason: result.command_reason,
-        },
-      );
-    }
-    setStatus(elements.connectionStatus, "");
+    if (result.chat_id) activeChatId = result.chat_id;
+    if (stopRequested) await api("/api/break-loop", { chat_id: activeChatId });
+    void pollSession(activeChatId);
   } catch (error) {
     clearImageGenerationProgress();
     appendMessage({ role: "system", content: error.message });
-    setStatus(elements.connectionStatus, "");
-  } finally {
-    stopImageProgressPolling = true;
-    if (imageProgressPolling) {
-      await imageProgressPolling;
-    }
-    clearImageGenerationProgress();
+    setStatus(elements.connectionStatus, error.message);
     setBusy(false);
   }
 });
@@ -2034,60 +2174,27 @@ elements.chatForm.addEventListener("submit", async (event) => {
 elements.messageInput.addEventListener("input", renderSkillCommandHints);
 
 async function respondToCommand(approved) {
+  if (approvalInFlight || stopRequested) return;
+  approvalInFlight = true;
   elements.commandControls.hidden = true;
   commandPending = false;
   setBusy(true);
-  setStatus(elements.connectionStatus, approved ? "Running command..." : "Cancelling command...");
-  let stopImageProgressPolling = false;
-  let imageProgressPolling;
+  setStatus(elements.connectionStatus, approved ? "Running action..." : "Cancelling action...");
   try {
-    imageProgressPolling = pollImageGenerationProgress(
-      () => stopImageProgressPolling,
-    );
-    const result = await api("/api/command", { approved });
-    if (result.action_task) {
-      appendTask(result.action_task);
-    }
-    renderReplyTasks(result.tasks, result.transcript);
-    if (result.reply) {
-      appendMessage({
-        role: "assistant",
-        content: result.reply,
-      });
-    }
-    if (result.assistant_error) {
-      appendMessage({ role: "system", content: result.assistant_error });
-    }
-    if (result.action || result.command) {
-      showPendingAction(
-        result.action || {
-          type: "shell_command",
-          command: result.command,
-          reason: result.command_reason,
-        },
-      );
-    }
-    setStatus(
-      elements.connectionStatus,
-      result.canceled
-        ? loopStopped
-          ? "Loop stopped – waiting for user input"
-          : "Request canceled by user"
-        : "",
-    );
+    await api("/api/approve", {
+      chat_id: activeChatId,
+      decision: approved ? "approve" : "cancel",
+    });
+    if (!stopRequested) void pollSession(activeChatId);
   } catch (error) {
+    if (stopRequested) return;
     clearImageGenerationProgress();
-    appendMessage({ role: "system", content: error.message });
-    setStatus(elements.connectionStatus, "");
-  } finally {
-    stopImageProgressPolling = true;
-    if (imageProgressPolling) {
-      await imageProgressPolling;
-    }
-    clearImageGenerationProgress();
-    elements.chatControls.hidden = commandPending;
-    elements.commandControls.hidden = !commandPending;
+    setStatus(elements.connectionStatus, error.message);
+    commandPending = true;
+    elements.commandControls.hidden = false;
     setBusy(false);
+  } finally {
+    approvalInFlight = false;
   }
 }
 
@@ -2095,26 +2202,20 @@ elements.approveCommand.addEventListener("click", () => respondToCommand(true));
 elements.cancelCommand.addEventListener("click", () => respondToCommand(false));
 
 elements.breakLoopButton.addEventListener("click", async () => {
+  stopRequested = true;
+  sessionPollGeneration += 1;
   elements.breakLoopButton.disabled = true;
-  setStatus(elements.connectionStatus, "Stopping loop...");
+  setStatus(elements.connectionStatus, "Stopping...");
   try {
-    const result = await api("/api/break-loop", {});
-    loopStopped = true;
+    await api("/api/break-loop", { chat_id: activeChatId });
     commandPending = false;
     elements.commandControls.hidden = true;
-    elements.chatControls.hidden = false;
-    if (result.action_task) {
-      appendTask(result.action_task);
-    }
-    appendMessage({
-      role: "user",
-      content:
-        "STOP. Immediately cancel all further tool and command requests, break out of the current loop, and wait for further user input.",
-    });
-    setBusy(false);
-    setStatus(elements.connectionStatus, "Loop stopped – waiting for user input");
+    setBusy(true);
+    void pollSession(activeChatId);
   } catch (error) {
     setStatus(elements.connectionStatus, error.message);
+    stopRequested = false;
+    if (chatBusy) void pollSession(activeChatId);
   } finally {
     setBreakLoopVisible(chatBusy || commandPending);
   }

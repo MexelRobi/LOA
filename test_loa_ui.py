@@ -1,8 +1,46 @@
 import unittest
-from unittest.mock import patch
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import loa_config
+import loa_skills
+import loa_storage
 import loa_ui
+
+
+class SkillTurnTests(unittest.TestCase):
+    def test_new_messages_clear_command_only_but_approval_continues_same_turn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manual.md"
+            path.write_text("---\ncommand_only: true\n---\nOne-turn instructions.", encoding="utf-8")
+            with (
+                patch("loa_skills.ensure_skills_directory", return_value=Path(directory)),
+                patch.object(loa_ui, "configure_runtime_tools"),
+                patch.object(loa_ui, "build_system_prompt", return_value="base"),
+            ):
+                screen = loa_ui.ChatScreen(loa_config.default_config(), loa_storage.new_chat_session())
+                with (
+                    patch.object(screen, "query_one", return_value=Mock()),
+                    patch.object(screen, "_write"),
+                    patch.object(screen, "_save_chat"),
+                    patch.object(screen, "_set_busy"),
+                    patch.object(screen, "_start_assistant_request"),
+                    patch.object(screen, "_add_collapsible"),
+                    patch.object(loa_ui, "action_task", return_value={"label": "done", "details": ""}),
+                ):
+                    screen._handle_input("/manual go")
+                    self.assertIn("One-turn instructions.", screen.messages[1]["content"])
+                    screen.pending_action = {"type": "shell_command", "tool_name": "propose_shell_command"}
+                    screen._finish_action("approved output", screen.operation_id)
+                    self.assertIn("One-turn instructions.", screen.messages[1]["content"])
+                    screen._handle_input("/manual again")
+                    self.assertIn("One-turn instructions.", screen.messages[1]["content"])
+                    screen._handle_input("Ordinary follow-up")
+                    self.assertNotIn("One-turn instructions.", str(screen.messages))
+                    loa_skills.activate_loaded_skill(screen.messages, loa_skills.load_markdown_skill("manual.md"))
+                    screen._handle_input("Another ordinary follow-up")
+                    self.assertNotIn("One-turn instructions.", str(screen.messages))
 
 
 class FixedIdentitySettingsTests(unittest.IsolatedAsyncioTestCase):
@@ -30,3 +68,46 @@ class FixedIdentitySettingsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(saved["prompt"], loa_config.DEFAULT_PROMPT)
                 self.assertEqual(saved["model"], "custom-model")
                 self.assertIsInstance(app.screen, loa_ui.StartScreen)
+
+    async def test_skill_editor_saves_command_only_and_updates_badge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manual.md"
+            path.write_text("Instructions.\n", encoding="utf-8")
+            skill_directory = Path(directory) / "review"
+            skill_directory.mkdir()
+            nested_path = skill_directory / "SKILL.md"
+            nested_path.write_text("Review.\n", encoding="utf-8")
+            with (
+                patch("loa_skills.ensure_skills_directory", return_value=Path(directory)),
+                patch.object(loa_ui.mcp_manager, "ensure_configured"),
+                patch.object(loa_ui.cron_scheduler, "set_executor"),
+                patch.object(loa_ui, "load_about_me", return_value={}),
+                patch.object(loa_ui, "list_brain_entries", return_value=[]),
+                patch.object(loa_ui, "list_cron_jobs", return_value=[]),
+                patch.object(loa_ui, "configure_runtime_tools", return_value=[]),
+            ):
+                app = loa_ui.LoaApp()
+                async with app.run_test(size=(160, 50)) as pilot:
+                    screen = app.screen
+                    self.assertEqual(str(screen.query_one("#edit_skill_command_only").label), "Command only")
+                    self.assertEqual(str(screen.query_one("#new_skill_command_only").label), "Command only")
+                    screen.query_one("#edit_skill_select").value = "manual.md"
+                    screen.query_one("#load_skill").press()
+                    await pilot.pause()
+                    self.assertEqual(screen.query_one("#edit_skill_content").text, "Instructions.\n")
+                    screen.query_one("#edit_skill_command_only").value = True
+                    screen.query_one("#save_skill").press()
+                    await pilot.pause()
+                    self.assertIn("command_only: true", path.read_text(encoding="utf-8"))
+                    self.assertIn("Saved manual.md", str(screen.query_one("#settings_error").render()))
+                    self.assertIn("command-only", str(screen.query_one("#skill-toggle-0").label))
+                    self.assertTrue(screen.query_one("#edit_skill_command_only").value)
+                    screen.query_one("#edit_skill_select").value = "review/SKILL.md"
+                    screen.query_one("#load_skill").press()
+                    await pilot.pause()
+                    self.assertEqual(screen.query_one("#edit_skill_content").text, "Review.\n")
+                    screen.query_one("#edit_skill_command_only").value = True
+                    screen.query_one("#save_skill").press()
+                    await pilot.pause()
+                    self.assertIn("command_only: true", nested_path.read_text(encoding="utf-8"))
+                    self.assertIn("command-only", str(screen.query_one("#skill-toggle-1").label))

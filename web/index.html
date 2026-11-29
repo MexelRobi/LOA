@@ -159,6 +159,10 @@
               <span id="skill-editor-name" class="skill-editor-name"></span>
             </div>
             <p id="skill-editor-description" class="skill-editor-description"></p>
+            <label class="skill-command-only-option">
+              <input id="skill-editor-command-only" type="checkbox">
+              Command only
+            </label>
             <label for="skill-editor-content">Markdown / skill file</label>
             <textarea id="skill-editor-content" rows="14" spellcheck="false"></textarea>
             <div class="prompt-actions">
@@ -252,34 +256,53 @@
     </section>
 
     <section id="chat-panel" class="chat-panel" aria-label="Chat" hidden>
-      <div id="status-line" class="status-line">LOA</div>
+      <header class="chat-topbar">
+        <div class="chat-topbar-info">
+          <strong id="active-chat-title">Chat</strong>
+          <span id="status-line" class="status-line">LOA</span>
+          <span id="connection-status" class="status" aria-live="polite"></span>
+          <span id="allow-all-indicator" class="allow-all-indicator" hidden>Allow All: On</span>
+        </div>
+        <div class="chat-topbar-actions">
+          <button id="active-chat-rename" class="quiet-button" type="button">Rename</button>
+          <button id="active-chat-delete" class="quiet-button" type="button">Delete</button>
+          <button id="home-toggle" class="quiet-button" type="button">Home</button>
+          <button id="chats-toggle" class="quiet-button" type="button" hidden>Chats</button>
+          <button id="settings-toggle" class="quiet-button" type="button" hidden>Settings</button>
+          <button id="logout-button" class="quiet-button" type="button" hidden>Exit</button>
+        </div>
+      </header>
       <div id="messages" class="messages" aria-live="polite"></div>
       <form id="chat-form" class="chat-form">
         <label class="visually-hidden" for="message-input">Message</label>
         <textarea id="message-input" rows="1" placeholder="Message LOA" required></textarea>
+        <div id="chat-controls" class="chat-controls">
+          <button id="send-button" class="primary-button" type="submit">Send</button>
+          <button id="break-loop-button" class="quiet-button" type="button"
+            aria-hidden="true" disabled>Stop</button>
+          <div class="composer-menu">
+            <button id="composer-menu-toggle" class="quiet-button" type="button"
+              aria-label="More message options" aria-expanded="false" aria-controls="composer-menu">...</button>
+            <div id="composer-menu" class="composer-popover" hidden>
+              <button id="add-file-button" class="file-button" type="button">Add File</button>
+              <label class="allow-all-option" title="Automatically approve actions in this chat until you reload or switch chats">
+                <input id="allow-all-toggle" type="checkbox">
+                Allow All
+              </label>
+            </div>
+          </div>
+        </div>
       </form>
       <div id="skill-command-hints" class="skill-command-hints" aria-label="Skill command suggestions"></div>
-      <div id="chat-controls" class="chat-controls">
-        <button id="send-button" class="primary-button" type="submit" form="chat-form">Send</button>
+      <div class="attachment-list">
         <input id="chat-files" class="visually-hidden" type="file" multiple aria-label="Files to attach">
-        <button id="add-file-button" class="file-button" type="button">
-          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><path d="M13 2v7h7M12 12v6M9 15h6"></path></svg>
-          Add File
-        </button>
         <span id="chat-file-names" class="chat-file-names" aria-live="polite"></span>
-        <button id="clear-chat-files" class="file-clear" type="button" aria-label="Remove selected files" hidden>×</button>
-        <button id="break-loop-button" class="quiet-button" type="button"
-          aria-hidden="true" disabled>Break Loop</button>
-        <button id="home-toggle" class="quiet-button" type="button">Home</button>
-        <button id="chats-toggle" class="quiet-button" type="button" hidden>Chats</button>
-        <button id="settings-toggle" class="quiet-button" type="button" hidden>Settings</button>
-        <button id="logout-button" class="quiet-button" type="button" hidden>Exit</button>
+        <button id="clear-chat-files" class="file-clear" type="button" aria-label="Remove selected files" hidden>Remove</button>
       </div>
       <div id="command-controls" class="command-controls" hidden>
         <button id="approve-command" class="primary-button" type="button">Run</button>
         <button id="cancel-command" class="quiet-button" type="button">Cancel</button>
       </div>
-      <p id="connection-status" class="status" aria-live="polite"></p>
     </section>
   </main>
   <dialog id="hidden-pin-dialog" aria-labelledby="hidden-pin-heading">
