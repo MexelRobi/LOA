@@ -3,6 +3,24 @@ set -eu
 
 cd "$(dirname "$0")"
 
+PLATFORM=$(uname -s)
+SIGN_IDENTITY=""
+if [ "$PLATFORM" = "Darwin" ]; then
+    SIGN_IDENTITY=${APPLE_SIGN_IDENTITY:-}
+    if [ -z "$SIGN_IDENTITY" ]; then
+        if IDENTITIES=$(security find-identity -v -p codesigning); then
+            SIGN_IDENTITY=$(printf '%s\n' "$IDENTITIES" | awk -F '"' '/"Developer ID Application/ { print $2; exit }')
+        else
+            printf '%s\n' "Warning: could not query code signing identities." >&2
+        fi
+    fi
+    if [ -z "$SIGN_IDENTITY" ]; then
+        printf '%s\n' "Warning: no Developer ID Application identity found; skipping code signing." >&2
+    fi
+else
+    printf '%s\n' "Warning: not running on macOS; skipping code signing." >&2
+fi
+
 PYTHON=${PYTHON:-python3}
 VENV_DIR=".venv"
 VENV_PYTHON="$VENV_DIR/bin/python"
@@ -13,9 +31,13 @@ fi
 
 "$VENV_PYTHON" -m pip install -r requirements.txt
 (
-    if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+    if [ "$PLATFORM" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
         cd loa_sd_runner
         swift build --configuration release --product loa-sd-runner
+        if [ -n "$SIGN_IDENTITY" ]; then
+            codesign --force --timestamp --options runtime --identifier "com.loa.sd-runner" \
+                --sign "$SIGN_IDENTITY" .build/release/loa-sd-runner
+        fi
     fi
 )
 
@@ -29,11 +51,22 @@ set -- \
     --collect-all ddgs \
     --collect-all huggingface_hub \
     --add-data "web:web"
-if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+if [ "$PLATFORM" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
     set -- "$@" --add-binary "loa_sd_runner/.build/release/loa-sd-runner:."
 fi
+if [ -n "$SIGN_IDENTITY" ]; then
+    set -- "$@" --codesign-identity "$SIGN_IDENTITY"
+fi
 "$VENV_PYTHON" -m PyInstaller "$@" loa.py
+if [ -n "$SIGN_IDENTITY" ]; then
+    codesign --force --timestamp --options runtime --entitlements "entitlements.plist" \
+        --identifier "com.loa.cli" --sign "$SIGN_IDENTITY" dist/loa
+fi
 cp loa_sd_runner/APPLE_ML_STABLE_DIFFUSION_LICENSE.md \
     dist/APPLE_ML_STABLE_DIFFUSION_LICENSE.md
+
+if [ -n "$SIGN_IDENTITY" ]; then
+    codesign --verify --verbose=2 dist/loa
+fi
 
 printf '\nBuild complete: %s/dist/loa\n' "$(pwd)"

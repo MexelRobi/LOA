@@ -77,6 +77,31 @@ def chat_attachments_directory_path() -> Path:
     return config_file_path().parent / "chat_attachments"
 
 
+def load_web_allow_all() -> bool:
+    path = config_file_path().parent / "web_approval.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Could not read web approval settings at {path}: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("allow_all"), bool):
+        raise RuntimeError(f"Web approval settings at {path} are invalid.")
+    return data["allow_all"]
+
+
+def save_web_allow_all(enabled: bool) -> None:
+    if not isinstance(enabled, bool):
+        raise ValueError("Allow All must be a boolean.")
+    path = config_file_path().parent / "web_approval.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.parent.chmod(0o700)
+        _atomic_write_json(path, {"allow_all": enabled})
+    except OSError as error:
+        raise RuntimeError(f"Could not save web approval settings at {path}: {error}") from error
+
+
 def ensure_skills_directory() -> Path:
     """Create the user skills directory with private permissions."""
     directory = skills_directory_path()

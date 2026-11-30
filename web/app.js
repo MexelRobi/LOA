@@ -680,10 +680,6 @@ function pendingActionText(action) {
 function showPendingAction(action) {
   commandPending = true;
   setStatus(elements.connectionStatus, "Approval required");
-  if (allowAll && !stopRequested) {
-    void respondToCommand(true);
-    return;
-  }
   const item = document.createElement("article");
   item.className = "message system";
   const block = document.createElement("details");
@@ -746,10 +742,42 @@ document.addEventListener("keydown", (event) => {
     elements.composerMenuToggle.focus();
   }
 });
-elements.allowAllToggle.addEventListener("change", () => {
-  updateAllowAll(elements.allowAllToggle.checked);
-  if (allowAll && commandPending) void respondToCommand(true);
+elements.allowAllToggle.addEventListener("change", async () => {
+  const enabled = elements.allowAllToggle.checked;
+  elements.allowAllToggle.disabled = true;
+  try {
+    const result = await api("/api/allow-all", { allow_all: enabled });
+    updateAllowAll(result.allow_all);
+    if (result.running && activeChatId) {
+      commandPending = false;
+      elements.commandControls.hidden = true;
+      setBusy(true);
+      void pollSession(activeChatId);
+    }
+  } catch (error) {
+    updateAllowAll(allowAll);
+    setStatus(elements.connectionStatus, error.message);
+  } finally {
+    elements.allowAllToggle.disabled = false;
+  }
 });
+setInterval(async () => {
+  if (!configured || !activeChatId || elements.allowAllToggle.disabled) return;
+  try {
+    const result = await api("/api/allow-all");
+    if (elements.allowAllToggle.disabled) return;
+    const changed = allowAll !== result.allow_all;
+    updateAllowAll(result.allow_all);
+    if (changed && allowAll && commandPending) {
+      commandPending = false;
+      elements.commandControls.hidden = true;
+      setBusy(true);
+      void pollSession(activeChatId);
+    }
+  } catch (error) {
+    setStatus(elements.connectionStatus, `Could not refresh Allow All: ${error.message}`);
+  }
+}, 3000);
 elements.addFileButton.addEventListener("click", () => {
   closeComposerMenu();
   elements.chatFiles.click();
@@ -886,7 +914,6 @@ async function showHome() {
   }
   hiddenChatsMode = false;
   sessionPollGeneration += 1;
-  updateAllowAll(false);
   activeChatId = null;
   selectedChatId = null;
   commandPending = false;
@@ -1129,6 +1156,7 @@ function closeSkillEditor() {
 async function loadAuthenticatedApplication() {
   try {
     const config = await api("/api/config");
+    updateAllowAll(config.allow_all);
     configured = config.configured;
     elements.statusLine.textContent = `${config.name} | ${config.model}`;
     showSettings(config, !configured, !configured);
@@ -1243,7 +1271,7 @@ async function showChats() {
 
 function showChatTranscript(result) {
   sessionPollGeneration += 1;
-  if (activeChatId !== result.active_chat_id) updateAllowAll(false);
+  if (typeof result.allow_all === "boolean") updateAllowAll(result.allow_all);
   activeChatId = result.active_chat_id;
   if (!activeChatId) {
     void showHome();
@@ -1286,6 +1314,7 @@ async function pollSession(chatId) {
     try {
       const result = await api(`/api/sessions/${encodeURIComponent(chatId)}`);
       if (activeChatId !== chatId || generation !== sessionPollGeneration) return;
+      if (!elements.allowAllToggle.disabled) updateAllowAll(result.allow_all);
       const transcript = result.transcript || [];
       const snapshot = JSON.stringify(transcript);
       if (snapshot !== displayedTranscript) {

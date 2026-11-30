@@ -11,6 +11,8 @@ Build the standalone macOS executable:
 ./dist/loa
 ```
 
+On macOS, the build signs with the first Developer ID Application identity in the keychain, or with the identity specified by `APPLE_SIGN_IDENTITY`. Signing is skipped with a warning if no identity is available. Use the same identity across updates to help preserve macOS privacy permissions. PyInstaller re-signs bundled binaries using that identity; the bundled runner's identifier is derived from its filename.
+
 The first launch asks for an Ollama model and connection settings. The assistant name is always LOA, and its base system prompt is fixed and identifies MexelRobi as its creator. Existing custom names and prompts are replaced with these fixed values; other settings are retained. Settings are saved in the user's application support directory. Later launches open the chat directly; use **Settings** or `/settings` to edit the remaining settings.
 
 ## MCP servers and user skills
@@ -45,7 +47,7 @@ Ask LOA to search for something online in ordinary language, for example, "Searc
 
 ## macOS shell actions
 
-When a request needs a local action, LOA proposes a zsh command with a reason. Review it before choosing **Run command**. Canceling returns an explicit cancellation result and waits for your next instruction instead of retrying the action. Approved commands run in a login zsh with a 30-second timeout, and LOA uses the result to explain what happened or propose a next step. Use **Stop** to cancel active work. The WebUI composer menu offers **Allow All**, which automatically approves actions for the current chat in this tab; it resets on reload or when switching chats.
+When a request needs a local action, LOA proposes a zsh command with a reason. Review it before choosing **Run command**. Canceling returns an explicit cancellation result and waits for your next instruction instead of retrying the action. Approved commands run in a login zsh with a 30-second timeout, and LOA uses the result to explain what happened or propose a next step. Use **Stop** to cancel active work. The WebUI composer menu offers **Allow All**, which automatically approves actions in all web chats, including when the browser is closed. This server-side setting persists across reloads, chat switches, and server restarts until switched off. Enabling it allows actions to execute without individual review.
 
 ## Files and macOS apps
 

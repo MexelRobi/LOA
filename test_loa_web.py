@@ -153,6 +153,13 @@ class ImageProgressTests(unittest.TestCase):
 
 class BackgroundSessionEndpointTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        config_path = patch.object(
+            loa_storage, "config_file_path", return_value=Path(directory.name) / "config.json"
+        )
+        config_path.start()
+        self.addCleanup(config_path.stop)
         self.chats = {}
         self.state = loa_web.WebChatState(loa_web.default_config())
         self.state._runtime_ready.set()
@@ -215,6 +222,165 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
                 return snapshot
             time.sleep(0.01)
         self.fail("Background chat did not finish")
+
+    def test_allow_all_persists_and_requires_a_boolean(self):
+        self.assertFalse(self.request("/api/bootstrap")[1]["allow_all"])
+        self.assertEqual(self.request("/api/allow-all", {"allow_all": "true"})[0], 400)
+        self.assertEqual(self.request("/api/allow-all", {"allow_all": True})[0], 200)
+        self.assertTrue(self.request("/api/allow-all", session="second")[1]["allow_all"])
+        self.assertTrue(loa_web.WebChatState(loa_web.default_config()).allow_all)
+        self.assertEqual(self.request("/api/allow-all", {"allow_all": False})[0], 200)
+        self.assertFalse(loa_web.WebChatState(loa_web.default_config()).allow_all)
+
+    def test_allow_all_runs_actions_without_a_browser_and_can_be_switched_off(self):
+        started = threading.Event()
+        action = {"type": "shell_command", "tool_name": "propose_shell_command",
+                  "command": "echo ok", "reason": "test"}
+        calls = 0
+
+        def reply(_config, messages, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                started.set()
+                self.assertTrue(self.release.wait(3))
+            next_action = action if calls < 3 else None
+            return {"history": deepcopy(messages), "text": "", "sources": [],
+                    "action": next_action, "command": None, "command_reason": None,
+                    "tasks": []}
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply), \
+             patch.object(loa_web, "execute_approved_action", return_value="ok") as execute:
+            self.request("/api/allow-all", {"allow_all": True})
+            chat_id = self.request("/api/chat", {"message": "hello"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            self.request("/api/chats", {"action": "new"})
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+            self.assertIsNone(finished["pending_approval"])
+            self.assertEqual(execute.call_count, 2)
+
+            self.request("/api/allow-all", {"allow_all": False})
+            calls = 0
+            chat_id = self.request("/api/chat", {"message": "another"})[1]["chat_id"]
+            self.assertEqual(self.wait_finished(chat_id)["pending_approval"], action)
+            self.assertEqual(execute.call_count, 2)
+
+    def test_enabling_allow_all_starts_a_pending_action(self):
+        chat = loa_storage.new_chat_session()
+        chat["messages"] = [{
+            "role": "assistant", "tool_calls": [{"function": {
+                "name": "propose_shell_command",
+                "arguments": {"command": "echo ok", "reason": "test"},
+            }}],
+        }]
+        self.chats[chat["id"]] = deepcopy(chat)
+        self.request("/api/chats", {"action": "open", "chat_id": chat["id"]})
+        with patch.object(loa_web, "execute_approved_action", return_value="ok") as execute, \
+             patch.object(loa_web, "get_assistant_reply", return_value={
+                 "history": [], "text": "", "sources": [], "action": None,
+                 "command": None, "command_reason": None, "tasks": [],
+             }):
+            status, result = self.request("/api/allow-all", {"allow_all": True})
+            self.assertEqual(status, 200)
+            self.assertTrue(result["running"])
+            self.assertIsNone(self.wait_finished(chat["id"])["pending_approval"])
+            execute.assert_called_once()
+
+    def test_changing_allow_all_while_thinking_controls_next_action(self):
+        action = {"type": "shell_command", "tool_name": "propose_shell_command",
+                  "command": "echo ok", "reason": "test"}
+        for initially_enabled in (False, True):
+            with self.subTest(initially_enabled=initially_enabled):
+                started = threading.Event()
+                self.release.clear()
+                self.request("/api/allow-all", {"allow_all": initially_enabled})
+
+                def reply(_config, messages, **_kwargs):
+                    started.set()
+                    self.assertTrue(self.release.wait(3))
+                    return {"history": deepcopy(messages), "text": "", "sources": [],
+                            "action": action, "command": None, "command_reason": None,
+                            "tasks": []}
+
+                with patch.object(loa_web, "get_assistant_reply", side_effect=reply), \
+                     patch.object(loa_web, "execute_approved_action", return_value="ok") as execute:
+                    chat_id = self.request("/api/chat", {"message": "hello"})[1]["chat_id"]
+                    self.assertTrue(started.wait(2))
+                    self.request("/api/allow-all", {"allow_all": not initially_enabled})
+                    if not initially_enabled:
+                        execute.side_effect = lambda *_args: self.request(
+                            "/api/allow-all", {"allow_all": False}
+                        ) and "ok"
+                    self.release.set()
+                    snapshot = self.wait_finished(chat_id)
+                    self.assertEqual(execute.call_count, 0 if initially_enabled else 1)
+                    self.assertEqual(snapshot["pending_approval"], action)
+                self.request("/api/break-loop", {"chat_id": chat_id})
+                self.request("/api/chats", {"action": "new"})
+
+    def test_allow_all_save_failure_does_not_change_state(self):
+        with patch.object(loa_web, "save_web_allow_all", side_effect=RuntimeError("disk error")):
+            status, result = self.request("/api/allow-all", {"allow_all": True})
+        self.assertEqual(status, 500)
+        self.assertIn("disk error", result["error"])
+        self.assertFalse(self.state.allow_all)
+
+    def test_allow_all_can_be_disabled_without_unlocking_a_hidden_chat(self):
+        self.request("/api/allow-all", {"allow_all": True})
+        chat = loa_storage.new_chat_session()
+        chat["hidden"] = True
+        self.state.session = chat
+        self.state.pending_action = {"type": "shell_command", "command": "private"}
+        self.assertEqual(self.request("/api/allow-all", {"allow_all": True}, session="second")[0], 403)
+        status, result = self.request("/api/allow-all", {"allow_all": False}, session="second")
+        self.assertEqual(status, 200)
+        self.assertEqual(result, {"allow_all": False})
+        self.assertFalse(self.state.allow_all)
+
+    def test_stop_interrupts_automatically_approved_action(self):
+        started = threading.Event()
+        action = {"type": "shell_command", "tool_name": "propose_shell_command",
+                  "command": "echo ok", "reason": "test"}
+
+        def execute(_action, cancellation):
+            started.set()
+            self.assertTrue(cancellation.event.wait(3))
+            cancellation.check()
+
+        with patch.object(loa_web, "get_assistant_reply", return_value={
+            "history": [], "text": "", "sources": [], "action": action,
+            "command": None, "command_reason": None, "tasks": [],
+        }) as reply, patch.object(loa_web, "execute_approved_action", side_effect=execute):
+            self.request("/api/allow-all", {"allow_all": True})
+            chat_id = self.request("/api/chat", {"message": "hello"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            self.assertEqual(self.request("/api/break-loop", {"chat_id": chat_id})[0], 200)
+            snapshot = self.wait_finished(chat_id)
+            self.assertTrue(snapshot["result"]["canceled"])
+            self.assertIsNone(snapshot["pending_approval"])
+            reply.assert_called_once()
+
+    def test_opening_saved_pending_action_uses_persisted_allow_all(self):
+        chat = loa_storage.new_chat_session()
+        chat["messages"] = [{
+            "role": "assistant", "tool_calls": [{"function": {
+                "name": "propose_shell_command",
+                "arguments": {"command": "echo ok", "reason": "test"},
+            }}],
+        }]
+        self.chats[chat["id"]] = deepcopy(chat)
+        self.request("/api/allow-all", {"allow_all": True})
+        with patch.object(loa_web, "execute_approved_action", return_value="ok") as execute, \
+             patch.object(loa_web, "get_assistant_reply", return_value={
+                 "history": [], "text": "", "sources": [], "action": None,
+                 "command": None, "command_reason": None, "tasks": [],
+             }):
+            status, result = self.request("/api/chats", {"action": "open", "chat_id": chat["id"]})
+            self.assertEqual(status, 200)
+            self.assertTrue(result["running"])
+            self.assertIsNone(self.wait_finished(chat["id"])["pending_approval"])
+            execute.assert_called_once()
 
     def test_bootstrap_and_inactive_session_track_worker_and_progress(self):
         started = threading.Event()

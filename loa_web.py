@@ -82,10 +82,12 @@ from loa_storage import (
     delete_chat_session,
     list_chat_sessions,
     load_chat_session,
+    load_web_allow_all,
     new_chat_session,
     rename_chat_session,
     save_chat_session,
     save_config,
+    save_web_allow_all,
     chat_attachments_directory_path,
     generated_images_directory_path,
     has_hidden_chat_pin,
@@ -213,8 +215,9 @@ class WebChatConflictError(RuntimeError):
 class WebChatState:
     """Shared settings and conversation state for the single-user web server."""
 
-    def __init__(self, config: AssistantConfig | None) -> None:
+    def __init__(self, config: AssistantConfig | None, *, allow_all: bool | None = None) -> None:
         self.config = {**(config or default_config()), "name": DEFAULT_NAME, "prompt": DEFAULT_PROMPT}
+        self.allow_all = load_web_allow_all() if allow_all is None else allow_all
         self.configured = config is not None
         self.mcp_status: list[dict[str, Any]] = []
         self._runtime_ready = threading.Event()
@@ -437,6 +440,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 if session and session["hidden"] and not self._hidden_unlocked():
                     session = None
                 self._send_json(self._session_snapshot(session))
+            elif path == "/api/allow-all":
+                self._send_json({"allow_all": self.server.state.allow_all})
             elif path.startswith("/api/sessions/"):
                 match = re.fullmatch(r"/api/sessions/([a-fA-F0-9-]{32,36})", path)
                 if match is None:
@@ -503,6 +508,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "default_ollama_host": DEFAULT_OLLAMA_HOST,
                         "default_prompt": DEFAULT_PROMPT,
                         "configured": self.server.state.configured,
+                        "allow_all": state.allow_all,
                         "profile": load_about_me(),
                         "brain_entries": list_brain_entries(),
                         "cron_jobs": list_cron_jobs(),
@@ -578,7 +584,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 self.server.state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
             with self.server.state.request_lock():
                 if (self._hidden_active_locked()
-                        and path not in {"/api/chats", "/auth/logout"}):
+                        and path not in {"/api/chats", "/auth/logout"}
+                        and not (path == "/api/allow-all"
+                                 and payload.get("allow_all") is False)):
                     self._send_json({"error": "Unlock hidden chats first."}, status=403)
                     return
                 if path == "/auth/logout":
@@ -587,6 +595,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._handle_chats(payload)
                 elif path == "/api/settings":
                     self._save_settings(payload)
+                elif path == "/api/allow-all":
+                    self._set_allow_all(payload)
                 elif path == "/api/skills":
                     self._handle_skills(payload)
                 elif path == "/api/mcp":
@@ -664,6 +674,25 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         session = self.server.state.session
         if session is None or session["id"] != chat_id:
             raise WebChatConflictError("The active chat changed. Reopen this chat and try again.")
+
+    def _set_allow_all(self, payload: dict[str, Any]) -> None:
+        enabled = payload.get("allow_all")
+        if not isinstance(enabled, bool):
+            raise ValueError("Allow All must be a boolean.")
+        state = self.server.state
+        if enabled and state.pending_action and state.session:
+            if not state.chat_operations.get(state.session["id"], {}).get("running"):
+                state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
+        save_web_allow_all(enabled)
+        state.allow_all = enabled
+        if enabled and state.pending_action and state.session:
+            operation = state.chat_operations.get(state.session["id"], {})
+            if not operation.get("running"):
+                self._start_pending_approval()
+        if self._hidden_active_locked():
+            self._send_json({"allow_all": enabled})
+        else:
+            self._send_json({"allow_all": enabled, **self._chat_status()})
 
     def _login(self, payload: dict[str, Any]) -> None:
         password = payload.get("password")
@@ -1157,6 +1186,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Wait for this chat's operation to finish first.")
             if operation == "open":
                 self._activate_chat(target)
+                if state.allow_all and state.pending_action:
+                    state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
+                    self._start_pending_approval()
             elif operation in {"hide", "unhide"}:
                 if operation == "hide" and not has_hidden_chat_pin():
                     raise ValueError("Set up a hidden chats PIN first.")
@@ -1288,6 +1320,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             action = None
         pending = public_action(action) if action else None
         return {
+            "allow_all": state.allow_all,
             "active_chat_id": chat_id,
             "chat_id": chat_id,
             "title": session["title"] if session else None,
@@ -1426,20 +1459,28 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             cancellation.cancel()
         self._send_json(response)
 
+    def _start_pending_approval(self) -> None:
+        state = self.server.state
+        action = deepcopy(state.pending_action)
+        self._start_chat_operation("approval", action)
+        state.pending_action = None
+        state.pending_command = None
+        state.pending_command_reason = None
+
     def _start_chat_operation(self, kind: str, action: dict[str, Any] | None = None) -> None:
         state = self.server.state
         chat_id = state.session["id"]
         if state.chat_operations.get(chat_id, {}).get("running"):
             raise ValueError("This chat is already running.")
 
-        worker_state = WebChatState(deepcopy(state.config))
+        worker_state = WebChatState(deepcopy(state.config), allow_all=state.allow_all)
         worker_state.lock = state.lock
         worker_state.session = deepcopy(state.session)
         worker_state.messages = deepcopy(state.messages)
         worker_state.transcript = deepcopy(state.transcript)
-        worker_state.pending_action = deepcopy(state.pending_action)
-        worker_state.pending_command = state.pending_command
-        worker_state.pending_command_reason = state.pending_command_reason
+        worker_state.pending_action = deepcopy(state.pending_action) if kind == "message" else None
+        worker_state.pending_command = state.pending_command if kind == "message" else None
+        worker_state.pending_command_reason = state.pending_command_reason if kind == "message" else None
         worker_state.operation_status = (
             "Thinking..." if kind == "message" else "Running action..."
         )
@@ -1463,16 +1504,30 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         worker._send_json = capture
 
         def run() -> None:
-            try:
-                if kind == "message":
-                    worker._run_message(cancellation)
-                else:
-                    worker._run_approved_action(action, cancellation)
-            except Exception as error:
-                logging.getLogger(__name__).exception("Background chat operation failed.")
-                operation["error"] = f"Could not complete the request: {error}"
-            finally:
+            next_action = action
+            first_message = kind == "message"
+            while True:
+                try:
+                    if first_message:
+                        first_message = False
+                        worker._run_message(cancellation)
+                    else:
+                        if next_action is None:
+                            raise ValueError("There is no action awaiting approval.")
+                        worker._run_approved_action(next_action, cancellation)
+                except Exception as error:
+                    logging.getLogger(__name__).exception("Background chat operation failed.")
+                    operation["error"] = f"Could not complete the request: {error}"
                 with state.lock:
+                    if (state.allow_all and not cancellation.event.is_set()
+                            and worker_state.pending_action is not None
+                            and operation["error"] is None):
+                        next_action = worker_state.pending_action
+                        worker_state.pending_action = None
+                        worker_state.pending_command = None
+                        worker_state.pending_command_reason = None
+                        worker_state.operation_status = "Running action..."
+                        continue
                     if (cancellation.event.is_set()
                             and operation["result"] is not None
                             and not operation["result"].get("canceled")):
@@ -1490,6 +1545,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         state.pending_command = worker_state.pending_command
                         state.pending_command_reason = worker_state.pending_command_reason
                     operation["running"] = False
+                    break
 
         try:
             threading.Thread(target=run, name=f"loa-chat-{chat_id}", daemon=True).start()
