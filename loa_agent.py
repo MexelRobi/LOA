@@ -1087,7 +1087,12 @@ def _request_assistant_message(
     plain_chat: bool = False,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
-    model_messages = [_model_message(message) for message in messages]
+    from loa_skills import enabled_skill_context
+
+    model_messages = [
+        _model_message(message) for message in messages
+        if enabled_skill_context(message, config.get("skill_states", {}))
+    ]
     system_message = {
         "role": "system",
         "content": build_system_prompt(
@@ -1868,6 +1873,8 @@ def get_assistant_reply(
                             "Cannot load a skill after suspicious external data; "
                             "ask the user to request it again in a new turn."
                         )
+                    if not isinstance(skill_name, str) or not config.get("skill_states", {}).get(skill_name, False):
+                        raise ValueError("Skill is not enabled.")
                     skill = load_markdown_skill(skill_name)
                     activate_loaded_skill(history, skill)
                     result = f"Loaded Markdown skill {skill['name']}."

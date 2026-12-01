@@ -38,6 +38,7 @@ class ChatSession(TypedDict):
     keywords: list[str]
     messages: list[dict[str, Any]]
     hidden: bool
+    archived: bool
 
 
 def config_file_path() -> Path:
@@ -125,11 +126,12 @@ def new_chat_session() -> ChatSession:
         "keywords": [],
         "messages": [],
         "hidden": False,
+        "archived": False,
     }
 
 
-def list_chat_sessions(hidden: bool = False) -> list[ChatSession]:
-    """Load visible or hidden chat sessions, newest first."""
+def list_chat_sessions(hidden: bool = False, archived: bool = False) -> list[ChatSession]:
+    """Load chats in the requested category, newest first."""
     directory = chats_directory_path()
     if not directory.exists():
         return []
@@ -138,6 +140,7 @@ def list_chat_sessions(hidden: bool = False) -> list[ChatSession]:
         for path in directory.glob("*.json")
         if path.is_file()
         if (session := _load_chat_file(path))["hidden"] == hidden
+        and session["archived"] == archived
     ]
     return sorted(sessions, key=lambda chat: chat["updated_at"], reverse=True)
 
@@ -190,6 +193,7 @@ def save_chat_session(session: ChatSession) -> None:
     if not isinstance(messages, list):
         raise ValueError("Chat messages must be a list.")
     session.setdefault("hidden", False)
+    session.setdefault("archived", False)
 
     now = _timestamp()
     session["updated_at"] = now
@@ -233,6 +237,7 @@ def build_chat_catalog(active_chat_id: str | None = None, limit: int = 15) -> st
         for entry in _read_chat_index()
         if isinstance(entry.get("id"), str) and entry.get("id") != active_chat_id
         and not entry.get("hidden", False)
+        and not entry.get("archived", False)
     ]
     entries.sort(
         key=lambda entry: str(entry.get("updated_at", "")),
@@ -265,7 +270,7 @@ def recall_past_chat(
     if resolved_chat_id is None:
         return f"No saved chat matches '{chat_id}'."
     session = load_chat_session(resolved_chat_id)
-    if session["hidden"]:
+    if session["hidden"] or session["archived"]:
         return f"No saved chat matches '{chat_id}'."
     query_words = set(_keywords(query))
     candidates: list[tuple[int, int, str]] = []
@@ -327,6 +332,7 @@ def _resolve_recall_chat_id(
         if isinstance(entry.get("id"), str)
         and entry.get("id") != exclude_chat_id
         and not entry.get("hidden", False)
+        and not entry.get("archived", False)
     ]
 
     if normalized_selector in {"latest", "newest"}:
@@ -433,6 +439,7 @@ def _load_chat_file(path: Path) -> ChatSession:
         ],
         "messages": data["messages"],
         "hidden": data.get("hidden") is True,
+        "archived": data.get("archived") is True,
     }
 
 
@@ -504,6 +511,7 @@ def find_saved_chat_id(chat_id: str) -> str | None:
             if isinstance(entry.get("id"), str)
             and entry["id"].casefold() == chat_id.casefold()
             and not entry.get("hidden", False)
+            and not entry.get("archived", False)
         ),
         None,
     )
@@ -517,6 +525,7 @@ def _update_chat_index(session: ChatSession) -> None:
         "summary": _compact_text(session["summary"], 15),
         "keywords": session["keywords"],
         "hidden": session["hidden"],
+        "archived": session["archived"],
     }
     entries = [
         existing
@@ -586,6 +595,7 @@ def load_config() -> AssistantConfig | None:
         "image_gen": _normalize_image_gen_config(data.get("image_gen")),
         "mcp_servers": data.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": data.get("skill_states", {}),
+        "menu_icons": data.get("menu_icons", False),
     }
     _validate_extension_config(config)
     needs_save = (
@@ -613,6 +623,7 @@ def save_config(config: AssistantConfig) -> None:
         "image_gen": _normalize_image_gen_config(config.get("image_gen")),
         "mcp_servers": config.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": config.get("skill_states", {}),
+        "menu_icons": config.get("menu_icons", False),
     }
     _validate_extension_config(saved_config)
     try:
@@ -624,6 +635,8 @@ def save_config(config: AssistantConfig) -> None:
 
 
 def _validate_extension_config(config: AssistantConfig) -> None:
+    if not isinstance(config.get("menu_icons"), bool):
+        raise ValueError("Menu icons must be a boolean.")
     image_gen = config.get("image_gen")
     if not isinstance(image_gen, dict):
         raise ValueError("Image generation settings must be an object.")

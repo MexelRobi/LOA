@@ -451,6 +451,9 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         _, private = self.request("/api/bootstrap", session="first")
         self.assertEqual(private["chat"]["title"], "Private")
         self.assertEqual(private["transcript"][0]["content"], "Secret")
+        self.assertTrue(private["read_only"])
+        self.assertFalse(private["running"])
+        self.assertIsNone(private["pending_approval"])
         self.assertEqual(self.request(f"/api/sessions/{hidden['id']}", session="first")[0], 200)
 
     def test_approval_decisions_run_or_cancel_and_invalid_decisions_do_not_consume_action(self):
@@ -1077,6 +1080,80 @@ class WebStartupTests(unittest.TestCase):
 
 
 class WebSkillSettingsTests(unittest.TestCase):
+    def test_delete_skill_persists_disabled_state_and_keeps_other_files(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        state.config["skill_states"] = {"review/SKILL.md": True, "other.md": True}
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        handler._send_json = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill_directory = root / "review"
+            skill_directory.mkdir()
+            skill = skill_directory / "SKILL.md"
+            skill.write_text("Instructions.", encoding="utf-8")
+            extra = skill_directory / "notes.txt"
+            extra.write_text("Keep.", encoding="utf-8")
+            config_path = root / "config.json"
+            with (
+                patch("loa_skills.ensure_skills_directory", return_value=root),
+                patch.object(loa_storage, "config_file_path", return_value=config_path),
+                patch.object(loa_web, "reload_skill_modules"),
+                patch.object(loa_web, "configure_runtime_tools") as configure,
+            ):
+                handler._handle_skills({"action": "delete", "name": "review/SKILL.md"})
+            self.assertFalse(skill.exists())
+            self.assertTrue(extra.exists())
+            self.assertEqual(json.loads(config_path.read_text())["skill_states"], {"other.md": True})
+            self.assertEqual(state.config["skill_states"], {"other.md": True})
+            self.assertEqual(handler._send_json.call_args.args[0]["skills"], [])
+            configure.assert_called_once()
+
+    def test_delete_rejects_busy_missing_and_failed_config_save(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        state.config["skill_states"] = {"example.md": True}
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        handler._send_json = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            skill = Path(directory) / "example.md"
+            skill.write_text("Instructions.", encoding="utf-8")
+            with (
+                patch("loa_skills.ensure_skills_directory", return_value=Path(directory)),
+                patch.object(loa_web, "save_config", side_effect=RuntimeError("save failed")),
+            ):
+                state.chat_operations["active"] = {"running": True}
+                with self.assertRaisesRegex(ValueError, "active chat operations"):
+                    handler._handle_skills({"action": "delete", "name": "example.md"})
+                state.chat_operations.clear()
+                with self.assertRaisesRegex(ValueError, "Skill not found"):
+                    handler._handle_skills({"action": "delete", "name": "missing.md"})
+                with self.assertRaisesRegex(RuntimeError, "save failed"):
+                    handler._handle_skills({"action": "delete", "name": "example.md"})
+            self.assertTrue(skill.exists())
+            self.assertTrue(state.config["skill_states"]["example.md"])
+
+    def test_delete_failure_reports_that_skill_was_disabled(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        state.config["skill_states"] = {"example.md": True}
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        handler._send_json = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            skill = Path(directory) / "example.md"
+            skill.write_text("Instructions.", encoding="utf-8")
+            with (
+                patch("loa_skills.ensure_skills_directory", return_value=Path(directory)),
+                patch.object(loa_web, "save_config"),
+                patch.object(loa_web, "reload_skill_modules"),
+                patch.object(loa_web, "configure_runtime_tools"),
+                patch.object(loa_web, "delete_user_skill", side_effect=RuntimeError("permission denied")),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "disabled but could not be deleted"):
+                    handler._handle_skills({"action": "delete", "name": "example.md"})
+            self.assertTrue(skill.exists())
+            self.assertNotIn("example.md", state.config["skill_states"])
+
     def test_command_only_edit_round_trips_and_rejects_non_boolean(self):
         state = loa_web.WebChatState(loa_web.default_config())
         handler = object.__new__(loa_web.LoaRequestHandler)
@@ -1105,6 +1182,28 @@ class WebSkillSettingsTests(unittest.TestCase):
 
 
 class WebSettingsTests(unittest.TestCase):
+    def test_skill_state_changes_wait_for_running_operations(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        state.config["skill_states"] = {"manual.md": True}
+        state.chat_operations["other"] = {"running": True}
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        handler._send_json = Mock()
+        payload = deepcopy(state.config)
+        payload["skill_states"]["manual.md"] = False
+        with patch.object(loa_web, "save_config") as save:
+            with self.assertRaisesRegex(ValueError, "active chat operations"):
+                handler._save_settings(payload)
+            save.assert_not_called()
+        with (
+            patch.object(loa_web, "list_user_skills", return_value=[{"name": "manual.md"}]),
+            patch.object(loa_web, "save_config") as save,
+        ):
+            with self.assertRaisesRegex(ValueError, "active chat operations"):
+                handler._handle_skills({"action": "toggle", "name": "manual.md", "enabled": False})
+            save.assert_not_called()
+        self.assertTrue(state.config["skill_states"]["manual.md"])
+
     def test_existing_custom_identity_is_migrated_without_changing_other_settings(self):
         config = loa_web.default_config()
         config.update(name="Old assistant", prompt="Old prompt", model="custom-model")
@@ -1159,6 +1258,7 @@ class WebSettingsTests(unittest.TestCase):
         payload.pop("name")
         payload.pop("prompt")
         payload["image_gen"]["model"] = "test-image-model"
+        payload["menu_icons"] = True
         handler = object.__new__(loa_web.LoaRequestHandler)
         handler.server = SimpleNamespace(state=state)
         handler._send_json = Mock()
@@ -1166,15 +1266,18 @@ class WebSettingsTests(unittest.TestCase):
             path = Path(directory) / "config.json"
             with (
                 patch.object(loa_storage, "config_file_path", return_value=path),
+                patch.object(loa_storage, "ensure_skills_directory"),
                 patch.object(loa_web, "reload_skill_modules"),
                 patch.object(loa_web, "configure_runtime_tools", return_value=[]),
                 patch.object(loa_web, "list_user_skills", return_value=[]),
             ):
                 handler._save_settings(payload)
+                self.assertTrue(loa_storage.load_config()["menu_icons"])
             saved = json.loads(path.read_text())
         self.assertEqual(saved["name"], loa_web.DEFAULT_NAME)
         self.assertEqual(saved["prompt"], loa_web.DEFAULT_PROMPT)
         self.assertEqual(saved["image_gen"]["model"], "test-image-model")
+        self.assertTrue(saved["menu_icons"])
 
     def test_settings_reject_changes_to_fixed_identity(self):
         state = loa_web.WebChatState(loa_web.default_config())

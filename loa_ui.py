@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from copy import deepcopy
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -15,6 +16,7 @@ from ddgs.exceptions import DDGSException
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical
+from textual.events import Resize
 from textual.theme import Theme
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
@@ -78,7 +80,6 @@ from loa_storage import (
 from loa_brain import (
     add_brain_entry,
     delete_brain_entry,
-    extract_chat_memories,
     list_brain_entries,
     load_about_me,
     save_about_me,
@@ -97,6 +98,7 @@ from loa_skills import (
     activate_skill_command,
     clear_command_only_skill_context,
     create_markdown_skill,
+    delete_user_skill,
     list_user_skills,
     read_user_skill,
     reload_skill_modules,
@@ -107,9 +109,9 @@ from loa_skills import (
 
 LOA_THEME = Theme(
     name="loa",
-    primary="#C8CDD2",
-    secondary="#8E969F",
-    accent="#C8CDD2",
+    primary="#86B7FF",
+    secondary="#A99BE8",
+    accent="#86B7FF",
     foreground="#E2E5E8",
     background="#17191C",
     surface="#202327",
@@ -120,6 +122,15 @@ LOA_THEME = Theme(
     error="#C49A9A",
     dark=True,
 )
+
+
+def _resize_menu(screen: Screen, menu_id: str, labels: dict[str, tuple[str, str]], compact: bool) -> None:
+    menu = screen.query_one(f"#{menu_id}")
+    menu.set_class(compact, "compact-menu")
+    for button_id, (label, icon) in labels.items():
+        button = screen.query_one(f"#{button_id}", Button)
+        button.label = Text(icon if compact else label)
+        button.tooltip = label
 
 
 class SettingsScreen(Screen):
@@ -177,6 +188,11 @@ class SettingsScreen(Screen):
                                     id="ollama_host",
                                 )
                                 yield Button("Reset Host", id="reset_host")
+                                yield Checkbox(
+                                    "Always use menu icons (labels appear on hover)",
+                                    value=self.config.get("menu_icons", False),
+                                    id="menu_icons",
+                                )
                         with TabPane("About Me", id="about-me-settings"):
                             with VerticalScroll(classes="settings-tab-scroll"):
                                 yield Label("Saved locally and included in LOA's context.")
@@ -212,6 +228,7 @@ class SettingsScreen(Screen):
                                 yield Horizontal(
                                     Button("Add memory", id="brain_add"),
                                     Button("Delete selected", id="brain_delete"),
+                                    id="brain_actions",
                                 )
                                 yield Label("", id="brain_status")
                         with TabPane("Cronjobs", id="cron-settings"):
@@ -288,6 +305,7 @@ class SettingsScreen(Screen):
                                 yield TextArea("", id="edit_skill_content")
                                 yield Checkbox("Command only", id="edit_skill_command_only")
                                 yield Button("Save skill", id="save_skill")
+                                yield Button("Delete selected skill", variant="error", id="delete_skill")
                                 yield Input(placeholder="New Markdown skill name", id="new_skill_name")
                                 yield TextArea("", id="new_skill_content")
                                 yield Checkbox("Command only", id="new_skill_command_only")
@@ -396,6 +414,18 @@ class SettingsScreen(Screen):
                         id="settings-actions",
                     )
 
+    def on_mount(self) -> None:
+        self._resize_brain_actions()
+
+    def on_resize(self, event: Resize) -> None:
+        self._resize_brain_actions()
+
+    def _resize_brain_actions(self) -> None:
+        _resize_menu(self, "brain_actions", {
+            "brain_add": ("Add memory", "[+]"),
+            "brain_delete": ("Delete selected", "[X]"),
+        }, self.config.get("menu_icons", False) or self.size.width < 65)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel_settings":
             if self.initial_setup:
@@ -457,6 +487,19 @@ class SettingsScreen(Screen):
                 self.query_one("#settings_error", Label).update(f"Editing {skill['name']}.")
             except (OSError, RuntimeError, ValueError) as error:
                 self.query_one("#settings_error", Label).update(str(error))
+            return
+        if event.button.id == "delete_skill":
+            selected = self.query_one("#edit_skill_select", Select).value
+            if selected is Select.BLANK:
+                self.query_one("#settings_error", Label).update("Select a skill to delete.")
+                return
+            name = str(selected)
+            self.app.push_screen(
+                ConfirmationScreen(
+                    f'Permanently delete "{name}"? Other files in its folder will be kept.'
+                ),
+                lambda confirmed: self._delete_skill(name) if confirmed else None,
+            )
             return
         if event.button.id == "save_skill":
             try:
@@ -702,6 +745,7 @@ class SettingsScreen(Screen):
             "image_gen": image_gen,
             "mcp_servers": mcp_servers,
             "skill_states": skill_states,
+            "menu_icons": self.query_one("#menu_icons", Checkbox).value,
         }
         if not all(config[key] for key in ("model", "ollama_host")):
             self.query_one("#settings_error", Label).update(
@@ -724,6 +768,53 @@ class SettingsScreen(Screen):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "brain_search":
             self._refresh_brain_entries(event.value)
+
+    def _delete_skill(self, name: str) -> None:
+        try:
+            draft_states = json.loads(self.query_one("#skill_states", TextArea).text)
+            if not isinstance(draft_states, dict):
+                raise ValueError("Skill states must be a JSON object.")
+            read_user_skill(name)
+            updated_config = deepcopy(self.config)
+            updated_config["skill_states"].pop(name, None)
+            save_config(updated_config)
+            self.config["skill_states"] = updated_config["skill_states"]
+            toggle_id = self.skill_toggle_ids.get(name)
+            if toggle_id:
+                self.query_one(f"#{toggle_id}", Checkbox).value = False
+            try:
+                reload_skill_modules()
+                configure_runtime_tools(self.config)
+                delete_user_skill(name)
+            except (OSError, RuntimeError, ValueError) as error:
+                raise RuntimeError(f"Skill was disabled but could not be deleted: {error}") from error
+            draft_states.pop(name, None)
+            self.query_one("#skill_states", TextArea).text = json.dumps(
+                draft_states, ensure_ascii=False, indent=2
+            )
+            if toggle_id:
+                self.query_one(f"#{toggle_id}", Checkbox).remove()
+                self.skill_toggle_ids.pop(name, None)
+            skills = list_user_skills(self.config.get("skill_states", {}))
+            self.query_one("#edit_skill_select", Select).set_options(
+                [(str(skill["name"]), str(skill["name"])) for skill in skills]
+            )
+            summary = ", ".join(
+                f"{skill['name']} {skill['command']} "
+                f"({'on' if skill['enabled'] else 'off'})"
+                f"{' (command-only)' if skill.get('command_only') else ''}"
+                for skill in skills
+            ) or "No user skills installed."
+            self.query_one("#skills_summary", Label).update(f"Installed skills: {summary}")
+            if self.editing_skill_name == name:
+                self.editing_skill_name = None
+                self.query_one("#edit_skill_content", TextArea).text = ""
+                self.query_one("#edit_skill_command_only", Checkbox).value = False
+            if isinstance(self.app, LoaApp):
+                self.app.refresh_chat_context()
+            self.query_one("#settings_error", Label).update(f"Deleted {name}.")
+        except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
+            self.query_one("#settings_error", Label).update(str(error))
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id != "image_gen_provider" or not isinstance(event.value, str):
@@ -975,8 +1066,10 @@ class StartScreen(Screen):
                 ),
                 Button("Settings", id="home_settings"),
                 Button("Hidden Chats", id="home_hidden_chats"),
+                Button("Archived Chats", id="home_archived_chats"),
                 Button("Exit", id="home_exit"),
                 classes="buttons",
+                id="home_actions",
             ),
             Label("Recent chats", classes="title"),
             Label(
@@ -990,6 +1083,20 @@ class StartScreen(Screen):
 
     def on_mount(self) -> None:
         self.refresh_sessions()
+        self._resize_actions()
+
+    def on_resize(self, event: Resize) -> None:
+        self._resize_actions()
+
+    def _resize_actions(self) -> None:
+        _resize_menu(self, "home_actions", {
+            "home_new_chat": ("New Chat", "[+]"),
+            "home_continue_chat": ("Continue Last Chat", "[>]"),
+            "home_settings": ("Settings", "[S]"),
+            "home_hidden_chats": ("Hidden Chats", "[H]"),
+            "home_archived_chats": ("Archived Chats", "[A]"),
+            "home_exit": ("Exit", "[X]"),
+        }, self.config.get("menu_icons", False) or self.size.width < 110)
 
     def refresh_sessions(self) -> None:
         try:
@@ -1051,6 +1158,8 @@ class StartScreen(Screen):
                     HiddenPinScreen(),
                     lambda unlocked: self.app.push_screen(ChatManagerScreen(hidden=True)) if unlocked else None,
                 )
+        elif event.button.id == "home_archived_chats":
+            self.app.push_screen(ChatManagerScreen(archived=True))
         elif event.button.id == "home_exit":
             self.app.exit()
 
@@ -1058,11 +1167,12 @@ class StartScreen(Screen):
 class ChatManagerScreen(ModalScreen[None]):
     """List saved chats and expose switching and maintenance actions."""
 
-    def __init__(self, hidden: bool = False) -> None:
+    def __init__(self, hidden: bool = False, archived: bool = False) -> None:
         super().__init__()
         self.hidden = hidden
+        self.archived = archived
         try:
-            self.sessions = list_chat_sessions(hidden=hidden)
+            self.sessions = list_chat_sessions(hidden=hidden, archived=archived)
             self.load_error = ""
         except (OSError, RuntimeError, ValueError) as error:
             self.sessions = []
@@ -1084,27 +1194,50 @@ class ChatManagerScreen(ModalScreen[None]):
         ]
         yield Container(
             Vertical(
-                Label("Hidden Chats" if self.hidden else "Chats", classes="title"),
+                Label("Hidden Chats" if self.hidden else "Archived Chats" if self.archived else "Chats", classes="title"),
                 Label(self.load_error, id="chat_manager_error"),
                 Input(placeholder="Search chats", id="chat_search"),
                 ListView(*rows, id="saved_chats"),
                 Input(placeholder="Title for Rename", id="chat_title"),
                 Horizontal(
-                    Button("Open / Switch", variant="primary", id="open_chat"),
-                    Button("New Chat", id="new_chat", disabled=self.hidden),
+                    Button("View" if self.hidden or self.archived else "Open / Switch", variant="primary", id="open_chat"),
+                    Button("New Chat", id="new_chat", disabled=self.hidden or self.archived),
                     Button("Rename", id="rename_chat"),
-                    Button("Unhide" if self.hidden else "Hide", id="toggle_hidden_chat"),
+                    Button("Unhide" if self.hidden else "Hide", id="toggle_hidden_chat", disabled=self.archived),
                     classes="buttons",
+                    id="chat_manager_primary",
                 ),
                 Horizontal(
-                    Button("Vectorize and delete", id="vectorize_chat"),
+                    Button("Restore" if self.archived else "Archive", id="archive_chat", disabled=self.hidden),
                     Button("Delete", variant="error", id="delete_chat"),
                     Button("Close", id="close_chat_manager"),
                     classes="buttons",
+                    id="chat_manager_secondary",
                 ),
                 id="chat-manager-container",
             )
         )
+
+    def on_mount(self) -> None:
+        self._resize_actions()
+
+    def on_resize(self, event: Resize) -> None:
+        self._resize_actions()
+
+    def _resize_actions(self) -> None:
+        compact = (isinstance(self.app, LoaApp) and self.app.config is not None
+                   and self.app.config.get("menu_icons", False)) or self.size.width < 85
+        _resize_menu(self, "chat_manager_primary", {
+            "open_chat": ("View" if self.hidden or self.archived else "Open / Switch", "[>]"),
+            "new_chat": ("New Chat", "[+]"),
+            "rename_chat": ("Rename", "[R]"),
+            "toggle_hidden_chat": ("Unhide" if self.hidden else "Hide", "[H]"),
+        }, compact)
+        _resize_menu(self, "chat_manager_secondary", {
+            "archive_chat": ("Restore" if self.archived else "Archive", "[A]"),
+            "delete_chat": ("Delete", "[X]"),
+            "close_chat_manager": ("Close", "[-]"),
+        }, compact)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         app = self.app
@@ -1135,6 +1268,9 @@ class ChatManagerScreen(ModalScreen[None]):
         try:
             if event.button.id == "open_chat":
                 loaded = load_chat_session(session["id"])
+                if loaded["hidden"] or loaded["archived"]:
+                    app.push_screen(ReadOnlyChatScreen(loaded))
+                    return
                 app.pop_screen()
                 if isinstance(app.screen, ChatScreen):
                     app.screen.load_session(loaded)
@@ -1158,25 +1294,26 @@ class ChatManagerScreen(ModalScreen[None]):
                 ):
                     app.screen.session["title"] = renamed["title"]
                     app.screen._save_chat()
-                app.push_screen(ChatManagerScreen(hidden=self.hidden))
+                app.push_screen(ChatManagerScreen(hidden=self.hidden, archived=self.archived))
             elif event.button.id == "delete_chat":
-                delete_chat_session(session["id"])
+                app.push_screen(
+                    ConfirmationScreen(f'Permanently delete "{session["title"]}"?'),
+                    lambda confirmed: self._delete_chat(session["id"]) if confirmed else None,
+                )
+            elif event.button.id == "archive_chat":
+                chat_screen = next((screen for screen in reversed(app.screen_stack)
+                                    if isinstance(screen, ChatScreen)), None)
+                if chat_screen and chat_screen.session["id"] == session["id"] and chat_screen.busy:
+                    raise ValueError("Wait for this chat's operation to finish first.")
+                loaded = load_chat_session(session["id"])
+                loaded["archived"] = not self.archived
+                save_chat_session(loaded)
                 app.pop_screen()
-                if isinstance(app.screen, ChatScreen):
-                    if app.screen.session["id"] == session["id"]:
-                        app.pop_screen()
+                if isinstance(app.screen, ChatScreen) and app.screen.session["id"] == session["id"]:
+                    app.pop_screen()
                 if isinstance(app.screen, StartScreen):
                     app.screen.refresh_sessions()
-                app.push_screen(ChatManagerScreen(hidden=self.hidden))
-            elif event.button.id == "vectorize_chat":
-                app.push_screen(
-                    ConfirmationScreen(
-                        f'Vectorize "{session["title"]}" into local Brain memories, '
-                        "then permanently delete its raw chat history? Its key facts "
-                        "and tokens will be saved first."
-                    ),
-                    lambda confirmed: self._vectorize(session["id"]) if confirmed else None,
-                )
+                app.push_screen(ChatManagerScreen(archived=self.archived))
         except (OSError, RuntimeError, ValueError) as error:
             self.query_one("#chat_manager_error", Label).update(str(error))
 
@@ -1211,9 +1348,30 @@ class ChatManagerScreen(ModalScreen[None]):
         )
         return chat_screen.session["id"] if chat_screen is not None else None
 
+    def _delete_chat(self, chat_id: str) -> None:
+        app = self.app
+        try:
+            chat_screen = next((screen for screen in reversed(app.screen_stack)
+                                if isinstance(screen, ChatScreen)), None)
+            if chat_screen and chat_screen.session["id"] == chat_id and chat_screen.busy:
+                raise ValueError("Wait for this chat's operation to finish first.")
+            delete_chat_session(chat_id)
+            app.pop_screen()
+            if isinstance(app.screen, ChatScreen) and app.screen.session["id"] == chat_id:
+                app.pop_screen()
+            if isinstance(app.screen, StartScreen):
+                app.screen.refresh_sessions()
+            app.push_screen(ChatManagerScreen(hidden=self.hidden, archived=self.archived))
+        except (OSError, RuntimeError, ValueError) as error:
+            self.query_one("#chat_manager_error", Label).update(str(error))
+
     def _set_hidden(self, chat_id: str) -> None:
         app = self.app
         try:
+            chat_screen = next((screen for screen in reversed(app.screen_stack)
+                                if isinstance(screen, ChatScreen)), None)
+            if chat_screen and chat_screen.session["id"] == chat_id and chat_screen.busy:
+                raise ValueError("Wait for this chat's operation to finish first.")
             session = load_chat_session(chat_id)
             session["hidden"] = not self.hidden
             save_chat_session(session)
@@ -1228,36 +1386,39 @@ class ChatManagerScreen(ModalScreen[None]):
         except (OSError, RuntimeError, ValueError) as error:
             self.query_one("#chat_manager_error", Label).update(str(error))
 
-    def _vectorize(self, chat_id: str) -> None:
-        app = self.app
-        if not isinstance(app, LoaApp):
-            return
-        try:
-            session = load_chat_session(chat_id)
-            memories = extract_chat_memories(session["messages"])
-            if not memories:
-                self.query_one("#chat_manager_error", Label).update(
-                    "No useful facts or tokens were found; the chat was kept."
-                )
-                return
-            delete_chat_session(chat_id)
-            app.pop_screen()
-            if isinstance(app.screen, ChatScreen) and app.screen.session["id"] == chat_id:
-                app.pop_screen()
-            if isinstance(app.screen, StartScreen):
-                app.screen.refresh_sessions()
-            manager = ChatManagerScreen(hidden=self.hidden)
-            manager.load_error = (
-                f"Saved {len(memories)} local Brain entries; raw chat deleted."
-            )
-            app.push_screen(manager)
-        except (OSError, RuntimeError, ValueError) as error:
-            self.query_one("#chat_manager_error", Label).update(str(error))
-
     @staticmethod
     def _refresh_manager(app: LoaApp) -> None:
         app.pop_screen()
         app.push_screen(ChatManagerScreen())
+
+
+class ReadOnlyChatScreen(Screen):
+    """Display a private conversation without activating the assistant."""
+
+    def __init__(self, session: ChatSession) -> None:
+        super().__init__()
+        self.session = session
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with Vertical(id="chat_layout"):
+            yield Label(f"{self.session['title']} - Read only", classes="title")
+            with VerticalScroll(id="conversation"):
+                for message in self.session["messages"]:
+                    role = message.get("role")
+                    if role in {"user", "assistant"} and message.get("content"):
+                        yield Static(f"{'You' if role == 'user' else 'LOA'}: {message['content']}", markup=False)
+                    elif role == "tool" and isinstance(message.get("ui"), dict):
+                        ui = message["ui"]
+                        yield Collapsible(
+                            Static(str(ui.get("details", message.get("content", ""))), markup=False),
+                            title=str(ui.get("summary", "Completed tool")),
+                        )
+            yield Button("Back", id="close_read_only")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "close_read_only":
+            self.app.pop_screen()
 
 
 class ChatScreen(Screen):
@@ -1269,6 +1430,8 @@ class ChatScreen(Screen):
         session: ChatSession,
     ) -> None:
         super().__init__()
+        if session["hidden"] or session["archived"]:
+            raise ValueError("Hidden and archived chats are read-only.")
         self.config = config
         configure_runtime_tools(config)
         self.session = session
@@ -1285,14 +1448,14 @@ class ChatScreen(Screen):
         self.busy = False
         self.current_cancellation: AgentCancellation | None = None
         self.operation_id = 0
+        self.skill_commands: list[str] = []
+        self._refresh_skill_commands()
+
+    def _refresh_skill_commands(self) -> None:
         self.skill_commands = [
             str(skill["command"])
-            + (
-                " (enable Python skill first)"
-                if skill["kind"] == "py" and not skill["enabled"]
-                else ""
-            )
-            for skill in list_user_skills(config.get("skill_states", {}))
+            for skill in list_user_skills(self.config.get("skill_states", {}))
+            if skill["enabled"] and skill["command_only"]
         ]
 
     def compose(self) -> ComposeResult:
@@ -1323,6 +1486,7 @@ class ChatScreen(Screen):
         )
 
     def on_mount(self) -> None:
+        self._resize_actions()
         cron_scheduler.set_executor(lambda job: run_scheduled_prompt(self.config, job))
         self.query_one("#command_controls").display = False
         self._update_break_loop_visibility()
@@ -1334,6 +1498,19 @@ class ChatScreen(Screen):
         self._update_skill_command_hints("")
         if self.pending_action is not None:
             self._show_pending_action(self.pending_action)
+
+    def on_resize(self, event: Resize) -> None:
+        self._resize_actions()
+
+    def _resize_actions(self) -> None:
+        _resize_menu(self, "chat_controls", {
+            "send_message": ("Send", "[>]"),
+            "break_loop": ("Stop", "[!]"),
+            "home": ("Home", "[H]"),
+            "open_chats": ("Chats", "[C]"),
+            "open_settings": ("Settings", "[S]"),
+            "exit_chat": ("Exit", "[X]"),
+        }, self.config.get("menu_icons", False) or self.size.width < 110)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "chat_input":
@@ -1678,6 +1855,8 @@ class ChatScreen(Screen):
 
     def load_session(self, session: ChatSession) -> None:
         """Switch this screen to a saved or newly created chat."""
+        if session["hidden"] or session["archived"]:
+            raise ValueError("Hidden and archived chats are read-only.")
         self.session = session
         self.messages = [message.copy() for message in session["messages"]]
         self.pending_action = restore_pending_action(self.messages)
@@ -1716,6 +1895,7 @@ class ChatScreen(Screen):
             if len(parts) == 2 and parts[1].casefold() == "reload":
                 reload_skill_modules()
                 configure_runtime_tools(self.config)
+                self._refresh_skill_commands()
                 self._write("Skills reloaded.")
                 return
             if len(parts) == 3 and parts[2].casefold() in {"on", "off"}:
@@ -1732,6 +1912,7 @@ class ChatScreen(Screen):
                 save_config(self.config)
                 reload_skill_modules()
                 configure_runtime_tools(self.config)
+                self._refresh_skill_commands()
                 self._refresh_system_prompt()
                 self._save_chat()
                 self._write(f"{skill_name} {'enabled' if skill_states[skill_name] else 'disabled'}.")
@@ -1835,6 +2016,9 @@ class ChatScreen(Screen):
         self.query_one("#conversation", VerticalScroll).scroll_end(animate=False)
 
     def _open_settings(self) -> None:
+        if self.busy:
+            self._write("Wait for the current operation to finish before opening settings.")
+            return
         if isinstance(self.app, LoaApp):
             self.app.push_screen(SettingsScreen(self.config))
 
@@ -1969,6 +2153,11 @@ class LoaApp(App[None]):
     Button {
         margin: 0 1;
     }
+    .compact-menu Button {
+        min-width: 5;
+        width: auto;
+        margin: 0 1;
+    }
     #chat_layout {
         height: 1fr;
         padding: 0 1;
@@ -2032,6 +2221,8 @@ class LoaApp(App[None]):
             for screen in self.screen_stack:
                 if isinstance(screen, ChatScreen):
                     screen.config = config
+                    screen._refresh_skill_commands()
+                    screen._resize_actions()
                     screen._refresh_system_prompt()
                     screen._save_chat()
                     screen.query_one("#status", Label).update(
@@ -2039,6 +2230,7 @@ class LoaApp(App[None]):
                     )
                 elif isinstance(screen, StartScreen):
                     screen.config = config
+                    screen._resize_actions()
 
         self.pop_screen()
         if initial_setup:
@@ -2047,5 +2239,6 @@ class LoaApp(App[None]):
     def refresh_chat_context(self) -> None:
         for screen in self.screen_stack:
             if isinstance(screen, ChatScreen):
+                screen._refresh_skill_commands()
                 screen._refresh_system_prompt()
                 screen._save_chat()

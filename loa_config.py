@@ -17,6 +17,7 @@ class AssistantConfig(TypedDict):
     image_gen: dict[str, object]
     mcp_servers: list[dict[str, object]]
     skill_states: dict[str, bool]
+    menu_icons: bool
 
 
 DEFAULT_NAME = "LOA"
@@ -153,14 +154,14 @@ def build_system_prompt(
 
     available_skills = list_user_skills(skill_states or {})
     skill_catalog = "\n".join(
-        f"- {skill['name']} ({skill['kind']}; "
-        f"{'enabled' if skill['enabled'] else 'disabled'}; {skill['command']})"
+        f"- {skill['name']} ({skill['kind']}; enabled; {skill['command']})"
         for skill in available_skills
+        if skill["enabled"]
     )
     skills = enabled_markdown_skill_instructions(skill_states or {})
     skill_context = (
         "\n\nInstalled user skills:\n"
-        f"{skill_catalog or '(No user skills are installed.)'}"
+        f"{skill_catalog or '(No enabled user skills.)'}"
         + (f"\n\nEnabled Markdown skill instructions:\n{skills}" if skills else "")
     )
     from loa_brain import list_brain_entries
@@ -192,4 +193,5 @@ def default_config() -> AssistantConfig:
         "image_gen": deepcopy(DEFAULT_IMAGE_GEN_CONFIG),
         "mcp_servers": deepcopy(DEFAULT_MCP_SERVERS),
         "skill_states": {},
+        "menu_icons": False,
     }

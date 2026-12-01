@@ -10,6 +10,20 @@ import loa_ui
 
 
 class SkillTurnTests(unittest.TestCase):
+    def test_suggestions_only_include_enabled_command_only_skills(self):
+        skills = [
+            {"command": "/manual", "enabled": True, "command_only": True},
+            {"command": "/disabled", "enabled": False, "command_only": True},
+            {"command": "/automatic", "enabled": True, "command_only": False},
+        ]
+        with (
+            patch.object(loa_ui, "configure_runtime_tools"),
+            patch.object(loa_ui, "build_system_prompt", return_value="base"),
+            patch.object(loa_ui, "list_user_skills", return_value=skills),
+        ):
+            screen = loa_ui.ChatScreen(loa_config.default_config(), loa_storage.new_chat_session())
+        self.assertEqual(screen.skill_commands, ["/manual"])
+
     def test_new_messages_clear_command_only_but_approval_continues_same_turn(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "manual.md"
@@ -19,7 +33,9 @@ class SkillTurnTests(unittest.TestCase):
                 patch.object(loa_ui, "configure_runtime_tools"),
                 patch.object(loa_ui, "build_system_prompt", return_value="base"),
             ):
-                screen = loa_ui.ChatScreen(loa_config.default_config(), loa_storage.new_chat_session())
+                config = loa_config.default_config()
+                config["skill_states"] = {"manual.md": True}
+                screen = loa_ui.ChatScreen(config, loa_storage.new_chat_session())
                 with (
                     patch.object(screen, "query_one", return_value=Mock()),
                     patch.object(screen, "_write"),
@@ -68,6 +84,74 @@ class FixedIdentitySettingsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(saved["prompt"], loa_config.DEFAULT_PROMPT)
                 self.assertEqual(saved["model"], "custom-model")
                 self.assertIsInstance(app.screen, loa_ui.StartScreen)
+
+    async def test_menu_icon_setting_applies_on_wide_terminal(self):
+        config = loa_config.default_config()
+        config["menu_icons"] = True
+        with (
+            patch.object(loa_ui.cron_scheduler, "set_executor"),
+            patch.object(loa_ui, "list_chat_sessions", return_value=[]),
+        ):
+            app = loa_ui.LoaApp(config)
+            async with app.run_test(size=(160, 50)):
+                self.assertEqual(str(app.screen.query_one("#home_settings").label), "[S]")
+                self.assertEqual(app.screen.query_one("#home_settings").tooltip, "Settings")
+
+    async def test_brain_delete_uses_icon_setting(self):
+        config = loa_config.default_config()
+        config["menu_icons"] = True
+        with (
+            patch.object(loa_ui.mcp_manager, "ensure_configured"),
+            patch.object(loa_ui.cron_scheduler, "set_executor"),
+            patch.object(loa_ui, "list_chat_sessions", return_value=[]),
+            patch.object(loa_ui, "list_user_skills", return_value=[]),
+            patch.object(loa_ui, "load_about_me", return_value={}),
+            patch.object(loa_ui, "list_brain_entries", return_value=[]),
+            patch.object(loa_ui, "list_cron_jobs", return_value=[]),
+        ):
+            app = loa_ui.LoaApp(config)
+            async with app.run_test(size=(160, 50)) as pilot:
+                await pilot.click("#home_settings")
+                button = app.screen.query_one("#brain_delete")
+                self.assertEqual(str(button.label), "[X]")
+                self.assertEqual(button.tooltip, "Delete selected")
+
+    async def test_delete_skill_confirms_and_removes_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = root / "manual.md"
+            skill.write_text("Instructions.", encoding="utf-8")
+            config = loa_config.default_config()
+            config["skill_states"] = {"manual.md": True}
+            with (
+                patch("loa_skills.ensure_skills_directory", return_value=root),
+                patch.object(loa_storage, "config_file_path", return_value=root / "config.json"),
+                patch.object(loa_ui.mcp_manager, "ensure_configured"),
+                patch.object(loa_ui.cron_scheduler, "set_executor"),
+                patch.object(loa_ui, "load_about_me", return_value={}),
+                patch.object(loa_ui, "list_brain_entries", return_value=[]),
+                patch.object(loa_ui, "list_cron_jobs", return_value=[]),
+                patch.object(loa_ui, "list_chat_sessions", return_value=[]),
+                patch.object(loa_ui, "configure_runtime_tools"),
+            ):
+                app = loa_ui.LoaApp(config)
+                async with app.run_test(size=(160, 50)) as pilot:
+                    await pilot.click("#home_settings")
+                    settings = app.screen
+                    settings.query_one("#edit_skill_select").value = "manual.md"
+                    settings.query_one("#delete_skill").press()
+                    await pilot.pause()
+                    self.assertIsInstance(app.screen, loa_ui.ConfirmationScreen)
+                    await pilot.click("#confirm_no")
+                    self.assertTrue(skill.exists())
+                    settings.query_one("#delete_skill").press()
+                    await pilot.pause()
+                    await pilot.click("#confirm_yes")
+                    await pilot.pause()
+                    self.assertFalse(skill.exists())
+                    self.assertNotIn("manual.md", config["skill_states"])
+                    self.assertNotIn("manual.md", settings.query_one("#skill_states").text)
+                    self.assertEqual(len(settings.query("#skill-toggle-0")), 0)
 
     async def test_skill_editor_saves_command_only_and_updates_badge(self):
         with tempfile.TemporaryDirectory() as directory:

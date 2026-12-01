@@ -1,14 +1,14 @@
 :root {
   color-scheme: dark;
   font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
-  background: #17191c;
+  background: #151a25;
   color: #e2e5e8;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --surface: #202327;
-  --border: #30343a;
-  --muted: #8e969f;
-  --button: #c8cdd2;
+  --surface: #202838;
+  --border: #38455c;
+  --muted: #a4b2c8;
+  --button: #86b7ff;
   --button-text: #17191c;
 }
 
@@ -33,9 +33,9 @@ select {
 button {
   min-height: 36px;
   padding: 0 12px;
-  border: 1px solid #3a3f46;
+  border: 1px solid #42536d;
   border-radius: 3px;
-  background: #292d32;
+  background: #29364a;
   color: #e2e5e8;
   cursor: pointer;
   transition:
@@ -47,8 +47,8 @@ button {
 }
 
 button:hover:not(:disabled) {
-  border-color: #59616a;
-  background: #30353b;
+  border-color: #86b7ff;
+  background: #344760;
 }
 
 button:active:not(:disabled) {
@@ -97,6 +97,7 @@ select:focus-visible {
 
 .chat-panel {
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex: 1;
   flex-direction: column;
@@ -109,6 +110,7 @@ select:focus-visible {
 
 .chat-topbar {
   display: flex;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -122,6 +124,19 @@ select:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.chat-topbar-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.chat-topbar-actions {
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
 }
 
 .chat-topbar-actions button {
@@ -617,9 +632,9 @@ textarea {
 }
 
 .primary-button {
-  border-color: #c8cdd2;
-  background: #c8cdd2;
-  color: #17191c;
+  border-color: #86b7ff;
+  background: #86b7ff;
+  color: #11233d;
   font-weight: 700;
 }
 
@@ -676,8 +691,8 @@ textarea {
 }
 
 .primary-button:hover:not(:disabled) {
-  border-color: #e2e5e8;
-  background: #e2e5e8;
+  border-color: #b6d4ff;
+  background: #b6d4ff;
   box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
 }
 
@@ -701,14 +716,15 @@ textarea {
   width: 100%;
   margin: 2px 0 6px;
   padding: 9px;
-  border: 1px solid #454a50;
+  border: 1px solid #526988;
   border-radius: 4px;
-  background: #202327;
+  background: #202838;
   box-shadow: 0 4px 14px rgb(0 0 0 / 10%);
 }
 
 .home-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   flex: 1;
   place-items: center;
@@ -717,11 +733,12 @@ textarea {
 }
 
 .home-card {
-  width: min(100%, 720px);
+  width: min(100%, 900px);
+  min-width: 0;
   padding: clamp(14px, 3vw, 26px);
-  border: 1px solid #454a50;
+  border: 1px solid #526988;
   border-radius: 6px;
-  background: #202327;
+  background: #202838;
   box-shadow: 0 5px 18px rgb(0 0 0 / 12%);
 }
 
@@ -748,7 +765,8 @@ textarea {
 
 .home-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
   gap: 6px;
   margin-top: 16px;
 }
@@ -814,7 +832,8 @@ textarea {
 
 .chat-manager-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
   gap: 5px;
   margin-top: 6px;
 }
@@ -857,8 +876,53 @@ textarea {
 }
 
 .settings-tab.is-active {
-  border-color: #c8cdd2;
-  background: #30353b;
+  border-color: #86b7ff;
+  background: #344e74;
+}
+
+.home-actions button,
+.chat-manager-actions button,
+.chat-topbar-actions button,
+.settings-tabs button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.icon-button svg {
+  display: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.menu-icons-only .icon-button,
+.always-menu-icons .icon-button {
+  padding: 0 9px;
+}
+
+.menu-icons-only .icon-button svg,
+.always-menu-icons .icon-button svg {
+  display: block;
+}
+
+.menu-icons-only .icon-button .menu-label,
+.always-menu-icons .icon-button .menu-label {
+  display: none;
+}
+
+.settings-tab-panel > .menu-icons-option {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-tab-panel > .menu-icons-option input {
+  width: auto;
 }
 
 .settings-tab-panel:not(.extension-settings) {
@@ -929,6 +993,22 @@ textarea {
   max-height: 34vh;
   overflow: auto;
   margin: 5px 0;
+}
+
+#brain-entries {
+  container: brain / inline-size;
+}
+
+@container brain (max-width: 480px) {
+  .icon-button[data-delete-brain] {
+    padding: 0 9px;
+  }
+  .icon-button[data-delete-brain] svg {
+    display: block;
+  }
+  .icon-button[data-delete-brain] .menu-label {
+    display: none;
+  }
 }
 
 .memory-entry {

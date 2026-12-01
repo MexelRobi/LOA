@@ -28,6 +28,7 @@
           </button>
           <button id="home-settings" class="quiet-button" type="button">Settings</button>
           <button id="home-hidden-chats" class="quiet-button" type="button">Hidden Chats</button>
+          <button id="home-archived-chats" class="quiet-button" type="button">Archived Chats</button>
           <button id="home-logout" class="quiet-button" type="button">Exit</button>
         </div>
         <h3>Recent chats</h3>
@@ -77,8 +78,13 @@
               placeholder="http://127.0.0.1:11434" autocomplete="url" required>
             <button id="reset-host" class="quiet-button" type="button">Reset Host</button>
           </div>
+          <label class="menu-icons-option">
+            <input id="menu-icons" type="checkbox">
+            Always use menu icons
+          </label>
+          <p>Hover over icons to see their names. Accessible names are available to assistive technology. Narrow screens use icons automatically.</p>
           <div class="prompt-actions">
-            <button class="primary-button" type="submit">Save settings</button>
+            <button id="save-settings" class="primary-button" type="submit">Save settings</button>
           </div>
         </div>
         <section class="settings-tab-panel" data-settings-panel="about-me" hidden>
@@ -249,7 +255,7 @@
         <button id="chat-new" class="quiet-button" type="button">New Chat</button>
         <button id="chat-rename" class="quiet-button" type="button">Rename</button>
         <button id="chat-hide" class="quiet-button" type="button">Hide</button>
-        <button id="chat-vectorize" class="quiet-button" type="button">Vectorize and delete</button>
+        <button id="chat-archive" class="quiet-button" type="button">Archive</button>
         <button id="chat-delete" class="quiet-button" type="button">Delete</button>
       </div>
       <p id="chats-status" class="status" aria-live="polite"></p>
@@ -264,8 +270,6 @@
           <span id="allow-all-indicator" class="allow-all-indicator" hidden>Allow All: On</span>
         </div>
         <div class="chat-topbar-actions">
-          <button id="active-chat-rename" class="quiet-button" type="button">Rename</button>
-          <button id="active-chat-delete" class="quiet-button" type="button">Delete</button>
           <button id="home-toggle" class="quiet-button" type="button">Home</button>
           <button id="chats-toggle" class="quiet-button" type="button" hidden>Chats</button>
           <button id="settings-toggle" class="quiet-button" type="button" hidden>Settings</button>
@@ -318,7 +322,7 @@
       </div>
       <p id="hidden-pin-status" class="status" aria-live="polite"></p>
       <div class="chat-manager-actions">
-        <button type="submit" class="primary-button">Continue</button>
+        <button id="hidden-pin-submit" type="submit" class="primary-button">Continue</button>
         <button type="button" id="hidden-pin-cancel" class="quiet-button">Cancel</button>
       </div>
     </form>

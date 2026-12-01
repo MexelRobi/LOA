@@ -18,6 +18,7 @@ class WebSkillTurnTests(unittest.TestCase):
                 "---\ncommand_only: true\n---\nOne-turn instructions.", encoding="utf-8"
             )
             state = loa_web.WebChatState(loa_web.default_config())
+            state.config["skill_states"] = {"manual.md": True}
             state.session = loa_storage.new_chat_session()
             state.messages = [{"role": "system", "content": "base"}]
             handler = object.__new__(loa_web.LoaRequestHandler)

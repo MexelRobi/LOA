@@ -23,6 +23,27 @@ class SkillCommandTests(unittest.TestCase):
         self.directory_patcher.stop()
         self.temporary_directory.cleanup()
 
+    def test_delete_removes_only_validated_skill_file(self) -> None:
+        nested = self.skills_directory / "review"
+        nested.mkdir()
+        skill = nested / "SKILL.md"
+        skill.write_text("Instructions.", encoding="utf-8")
+        extra = nested / "notes.txt"
+        extra.write_text("Keep.", encoding="utf-8")
+        linked = self.skills_directory / "linked.md"
+        linked.symlink_to(skill)
+        for invalid in ("../review/SKILL.md", "linked.md", "missing.md"):
+            with self.subTest(name=invalid), self.assertRaises(ValueError):
+                loa_skills.delete_user_skill(invalid)
+        self.assertTrue(skill.exists())
+        loa_skills.delete_user_skill("review/SKILL.md")
+        self.assertFalse(skill.exists())
+        self.assertEqual(extra.read_text(encoding="utf-8"), "Keep.")
+        python_skill = self.skills_directory / "utility.py"
+        python_skill.write_text("pass", encoding="utf-8")
+        loa_skills.delete_user_skill("utility.py")
+        self.assertFalse(python_skill.exists())
+
     def test_explicit_and_default_commands_forward_arguments(self) -> None:
         (self.skills_directory / "hardware.md").write_text(
             '---\ncommand: "/hw" # shortcut\ndescription: Hardware helper\n'
@@ -39,12 +60,12 @@ class SkillCommandTests(unittest.TestCase):
             [(skill["name"], skill["command"]) for skill in skills],
             [("hardware.md", "/hw"), ("wasauchimmer.md", "/wasauchimmer")],
         )
-        resolved = loa_skills.resolve_skill_command("/hw list --all", {})
+        resolved = loa_skills.resolve_skill_command("/hw list --all", {"hardware.md": True})
         self.assertIsNotNone(resolved)
         self.assertEqual(resolved["arguments"], "list --all")
         self.assertEqual(resolved["instructions"], "List hardware.")
 
-        inferred = loa_skills.resolve_skill_command("/wasauchimmer now", {})
+        inferred = loa_skills.resolve_skill_command("/wasauchimmer now", {"wasauchimmer.md": True})
         self.assertEqual(inferred["arguments"], "now")
 
     def test_skill_activation_replaces_previous_command_context(self) -> None:
@@ -82,7 +103,7 @@ class SkillCommandTests(unittest.TestCase):
         )
         (self.skills_directory / "ordinary.md").write_text("Persistent.", encoding="utf-8")
         for activate, skill in (
-            (loa_skills.activate_skill_command, loa_skills.resolve_skill_command("/manual now", {})),
+            (loa_skills.activate_skill_command, loa_skills.resolve_skill_command("/manual now", {"manual.md": True})),
             (loa_skills.activate_loaded_skill, loa_skills.load_markdown_skill("manual.md")),
         ):
             with self.subTest(activation=activate.__name__):
@@ -94,7 +115,7 @@ class SkillCommandTests(unittest.TestCase):
                 self.assertEqual(messages, [{"role": "system", "content": "base"}])
 
         for activate, skill in (
-            (loa_skills.activate_skill_command, loa_skills.resolve_skill_command("/ordinary", {})),
+            (loa_skills.activate_skill_command, loa_skills.resolve_skill_command("/ordinary", {"ordinary.md": True})),
             (loa_skills.activate_loaded_skill, loa_skills.load_markdown_skill("ordinary.md")),
         ):
             messages = [{"role": "system", "content": "base"}]
@@ -133,13 +154,61 @@ class SkillCommandTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        with self.assertRaisesRegex(ValueError, "Enable the Python skill"):
+        with self.assertRaisesRegex(ValueError, "Enable the skill"):
             loa_skills.resolve_skill_command("/local_tool run", {})
         enabled = loa_skills.resolve_skill_command(
             "/local_tool run",
             {"local_tool.py": True},
         )
         self.assertEqual(enabled["instructions"], "A local utility.")
+
+    def test_disabled_skill_is_excluded_from_model_and_slash_activation(self) -> None:
+        (self.skills_directory / "disabled.md").write_text(
+            "---\ncommand_only: true\n---\nPrivate skill directions.", encoding="utf-8"
+        )
+        (self.skills_directory / "enabled.md").write_text("Enabled directions.", encoding="utf-8")
+        states = {"disabled.md": False, "enabled.md": True}
+        with self.assertRaisesRegex(ValueError, "Enable the skill"):
+            loa_skills.resolve_skill_command("/disabled", states)
+        messages = [{"role": "system", "content": "base"}]
+        loa_skills.activate_loaded_skill(messages, loa_skills.load_markdown_skill("disabled.md"))
+        config = loa_config.default_config()
+        config["skill_states"] = states
+        client = Mock()
+        client.chat.return_value = {"message": {"content": "Done."}}
+        with (
+            patch("loa_storage.build_chat_catalog", return_value=""),
+            patch("loa_brain.about_me_context", return_value=""),
+            patch("loa_brain.list_brain_entries", return_value=[]),
+            patch("loa_agent.runtime_tool_catalog", return_value=""),
+        ):
+            loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
+        sent = str(client.chat.call_args.kwargs["messages"])
+        self.assertNotIn("disabled.md", sent)
+        self.assertNotIn("Private skill directions.", sent)
+        self.assertIn("enabled.md", sent)
+        self.assertIn("Enabled directions.", sent)
+
+    def test_load_skill_tool_rejects_disabled_markdown(self) -> None:
+        (self.skills_directory / "disabled.md").write_text(
+            "Private skill directions.", encoding="utf-8"
+        )
+        response = {"tool_calls": [
+            {"function": {"name": "load_skill", "arguments": {"name": "disabled.md"}}}
+        ]}
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", side_effect=[
+                (response, True), ({"content": "Done."}, True)
+            ]),
+        ):
+            result = loa_agent.get_assistant_reply(
+                loa_config.default_config(), [{"role": "user", "content": "Load a skill"}]
+            )
+        self.assertNotIn("Private skill directions.", str(result["history"]))
+        tool_result = next(item for item in result["history"] if item.get("tool_name") == "load_skill")
+        self.assertIn("Skill is not enabled", tool_result["content"])
 
     def test_command_only_is_excluded_from_automatic_context_but_explicitly_loads(self) -> None:
         (self.skills_directory / "manual.md").write_text(
@@ -157,7 +226,7 @@ class SkillCommandTests(unittest.TestCase):
         instructions = loa_skills.enabled_markdown_skill_instructions(states)
         self.assertIn("Automatic instructions.", instructions)
         self.assertNotIn("Secret instructions.", instructions)
-        resolved = loa_skills.resolve_skill_command("/manual now", {})
+        resolved = loa_skills.resolve_skill_command("/manual now", states)
         self.assertEqual(resolved["instructions"], "Secret instructions.")
         self.assertEqual(resolved["arguments"], "now")
         self.assertTrue(loa_skills.read_user_skill("manual.md")["command_only"])

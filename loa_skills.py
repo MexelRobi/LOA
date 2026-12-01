@@ -87,8 +87,8 @@ def resolve_skill_command(
     )
     if skill is None:
         return None
-    if skill["kind"] == "py" and not skill["enabled"]:
-        raise ValueError(f"Enable the Python skill {skill['name']} in Settings before using {command}.")
+    if not skill["enabled"]:
+        raise ValueError(f"Enable the skill {skill['name']} in Settings before using {command}.")
 
     path = _user_skill_path(str(skill["name"]))
     content = _read_skill_text(path)
@@ -197,6 +197,23 @@ def clear_command_only_skill_context(messages: list[dict[str, Any]]) -> None:
             return True
 
     messages[:] = [message for message in messages if not should_remove(message)]
+
+
+def enabled_skill_context(message: dict[str, Any], skill_states: dict[str, bool]) -> bool:
+    """Keep activated skill instructions out of model requests after disabling a skill."""
+    content = str(message.get("content", ""))
+    if message.get("role") != "system" or not content.startswith(SKILL_COMMAND_CONTEXT_MARKER):
+        return True
+    header = content.split("\n\n", 1)[0]
+    match = re.search(
+        r"(?:The user explicitly invoked the (.+?) skill using |"
+        r"The (.+?) skill was explicitly loaded using load_skill\.)",
+        header,
+    )
+    if match is None:
+        logging.getLogger(__name__).warning("Omitting unrecognized skill context from model request.")
+        return False
+    return skill_states.get(match.group(1) or match.group(2), False) is True
 
 
 def enabled_markdown_skill_instructions(skill_states: dict[str, bool]) -> str:
@@ -372,6 +389,15 @@ def save_user_skill(name: str, content: str, *, command_only: bool | None = None
         path.chmod(0o600)
     except OSError as error:
         raise RuntimeError(f"Could not save skill {name}: {error}") from error
+
+
+def delete_user_skill(name: str) -> None:
+    """Delete only the validated skill file, leaving other files untouched."""
+    path = _user_skill_path(name)
+    try:
+        path.unlink()
+    except OSError as error:
+        raise RuntimeError(f"Could not delete skill {name}: {error}") from error
 
 
 def _user_skill_path(name: str) -> Path:

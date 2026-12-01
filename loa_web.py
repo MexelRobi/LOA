@@ -54,7 +54,6 @@ from loa_agent import (
 from loa_brain import (
     add_brain_entry,
     delete_brain_entry,
-    extract_chat_memories,
     list_brain_entries,
     load_about_me,
     save_about_me,
@@ -99,6 +98,7 @@ from loa_skills import (
     activate_skill_command,
     clear_command_only_skill_context,
     create_markdown_skill,
+    delete_user_skill,
     list_user_skills,
     read_user_skill,
     reload_skill_modules,
@@ -459,7 +459,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json(self._session_snapshot(session))
             elif path == "/api/chats":
-                hidden = parse_qs(urlsplit(self.path).query).get("hidden") == ["1"]
+                query = parse_qs(urlsplit(self.path).query)
+                hidden = query.get("hidden") == ["1"]
+                archived = query.get("archived") == ["1"]
+                if hidden and archived:
+                    raise ValueError("Choose either hidden or archived chats.")
                 if hidden and not self._hidden_unlocked():
                     self._send_json({"error": "Unlock hidden chats first."}, status=403)
                     return
@@ -488,7 +492,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                                     and str(message.get("content") or "").strip()
                                 ),
                             }
-                            for chat in list_chat_sessions(hidden=hidden)
+                            for chat in list_chat_sessions(hidden=hidden, archived=archived)
                         ],
                     }
                 )
@@ -503,6 +507,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "image_gen": _public_image_gen_settings(state.config),
                         "mcp_servers": state.config.get("mcp_servers", []),
                         "skill_states": state.config.get("skill_states", {}),
+                        "menu_icons": state.config.get("menu_icons", False),
                         "skills": list_user_skills(state.config.get("skill_states", {})),
                         "mcp_status": mcp_manager.statuses(),
                         "default_ollama_host": DEFAULT_OLLAMA_HOST,
@@ -666,12 +671,14 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         return bool(session and session["hidden"] and not self._hidden_unlocked())
 
     def _check_active_chat_id(self, payload: dict[str, Any]) -> None:
+        session = self.server.state.session
+        if session and (session["hidden"] or session["archived"]):
+            raise WebChatConflictError("Hidden and archived chats are read-only.")
         if "chat_id" not in payload:
             return
         chat_id = payload["chat_id"]
         if not isinstance(chat_id, str) or not chat_id:
             raise ValueError("Chat id must be a non-empty string.")
-        session = self.server.state.session
         if session is None or session["id"] != chat_id:
             raise WebChatConflictError("The active chat changed. Reopen this chat and try again.")
 
@@ -680,6 +687,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(enabled, bool):
             raise ValueError("Allow All must be a boolean.")
         state = self.server.state
+        if enabled and state.session and (state.session["hidden"] or state.session["archived"]):
+            raise ValueError("Hidden and archived chats are read-only.")
         if enabled and state.pending_action and state.session:
             if not state.chat_operations.get(state.session["id"], {}).get("running"):
                 state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
@@ -883,7 +892,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "skill_states",
                 state.config.get("skill_states", {}),
             ),
+            "menu_icons": payload.get("menu_icons", state.config.get("menu_icons", False)),
         }
+        if (assistant_config["skill_states"] != state.config.get("skill_states", {})
+                and any(operation.get("running") for operation in state.chat_operations.values())):
+            raise ValueError("Wait for active chat operations to finish before changing enabled skills.")
         mcp_changed = assistant_config["mcp_servers"] != state.config.get("mcp_servers", [])
         save_config(assistant_config)
         reload_skill_modules()
@@ -939,6 +952,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
     def _handle_skills(self, payload: dict[str, Any]) -> None:
         state = self.server.state
         operation = payload.get("action")
+        runtime_updated = False
         if operation == "list":
             self._send_json(
                 {
@@ -982,13 +996,35 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Skill name and enabled state are required.")
             if not any(skill["name"] == name for skill in list_user_skills()):
                 raise ValueError(f"Skill not found: {name}")
+            if (state.config["skill_states"].get(name, False) != enabled
+                    and any(item.get("running") for item in state.chat_operations.values())):
+                raise ValueError("Wait for active chat operations to finish before changing enabled skills.")
             state.config["skill_states"][name] = enabled
             save_config(state.config)
+        elif operation == "delete":
+            name = payload.get("name")
+            if not isinstance(name, str):
+                raise ValueError("Skill name is required.")
+            if any(item.get("running") for item in state.chat_operations.values()):
+                raise ValueError("Wait for active chat operations to finish before deleting a skill.")
+            read_user_skill(name)
+            updated_config = deepcopy(state.config)
+            updated_config["skill_states"].pop(name, None)
+            save_config(updated_config)
+            state.config = updated_config
+            try:
+                reload_skill_modules()
+                configure_runtime_tools(state.config)
+                runtime_updated = True
+                delete_user_skill(name)
+            except (OSError, RuntimeError, ValueError) as error:
+                raise RuntimeError(f"Skill was disabled but could not be deleted: {error}") from error
         elif operation != "reload":
             raise ValueError("Unsupported skills operation.")
 
-        reload_skill_modules()
-        configure_runtime_tools(state.config)
+        if not runtime_updated:
+            reload_skill_modules()
+            configure_runtime_tools(state.config)
         if state.session is not None and state.messages and state.messages[0].get("role") == "system":
             state.messages[0]["content"] = build_system_prompt(
                 state.session["id"],
@@ -1124,7 +1160,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "home",
             "rename",
             "delete",
-            "vectorize",
+            "archive",
+            "unarchive",
             "set_pin",
             "unlock",
             "hide",
@@ -1185,11 +1222,17 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if operation not in {"open"} and state.chat_operations.get(chat_id, {}).get("running"):
                 raise ValueError("Wait for this chat's operation to finish first.")
             if operation == "open":
+                if target["hidden"] or target["archived"]:
+                    self._deactivate_chat()
+                    self._send_json(self._session_snapshot(target))
+                    return
                 self._activate_chat(target)
                 if state.allow_all and state.pending_action:
                     state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
                     self._start_pending_approval()
             elif operation in {"hide", "unhide"}:
+                if target["archived"]:
+                    raise ValueError("Restore the chat before hiding it.")
                 if operation == "hide" and not has_hidden_chat_pin():
                     raise ValueError("Set up a hidden chats PIN first.")
                 target["hidden"] = operation == "hide"
@@ -1197,6 +1240,17 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     state.session["hidden"] = target["hidden"]
                     _save_active_chat(state)
                     if target["hidden"]:
+                        self._deactivate_chat()
+                else:
+                    save_chat_session(target)
+            elif operation in {"archive", "unarchive"}:
+                if target["hidden"]:
+                    raise ValueError("Unhide the chat before archiving it.")
+                target["archived"] = operation == "archive"
+                if state.session is not None and state.session["id"] == chat_id:
+                    state.session["archived"] = target["archived"]
+                    _save_active_chat(state)
+                    if target["archived"]:
                         self._deactivate_chat()
                 else:
                     save_chat_session(target)
@@ -1213,33 +1267,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._deactivate_chat()
                 delete_chat_session(chat_id)
                 state.chat_operations.pop(chat_id, None)
-            elif operation == "vectorize":
-                session = load_chat_session(chat_id)
-                memories = extract_chat_memories(session["messages"])
-                if not memories:
-                    raise ValueError("No useful user facts or tokens were found; the chat was kept.")
-                if state.session is not None and state.session["id"] == chat_id:
-                    self._deactivate_chat()
-                delete_chat_session(chat_id)
-                state.chat_operations.pop(chat_id, None)
-                self._send_json(
-                    {
-                        "ok": True,
-                        "vectorized_count": len(memories),
-                        "active_chat_id": (
-                            state.session["id"] if state.session else None
-                        ),
-                        "transcript": state.transcript,
-                        "pending_action": (
-                            public_action(state.pending_action)
-                            if state.pending_action
-                            else None
-                        ),
-                        **self._chat_status(),
-                    }
-                )
-                return
-
         self._send_json(
             {
                 "ok": True,
@@ -1299,9 +1326,14 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
     def _session_snapshot(self, session: ChatSession | None) -> dict[str, Any]:
         state = self.server.state
         chat_id = session["id"] if session else None
+        read_only = bool(session and (session["hidden"] or session["archived"]))
         operation_status = self._operation_status(chat_id)
         active = state.session is not None and state.session["id"] == chat_id
-        if active and not operation_status["running"]:
+        if read_only and session is not None:
+            transcript = _session_transcript(session["messages"])
+            action = None
+            operation_status = {"running": False, "status": "", "error": None, "result": None}
+        elif active and not operation_status["running"]:
             transcript = state.transcript
             action = state.pending_action
         elif session is not None:
@@ -1321,6 +1353,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         pending = public_action(action) if action else None
         return {
             "allow_all": state.allow_all,
+            "read_only": read_only,
             "active_chat_id": chat_id,
             "chat_id": chat_id,
             "title": session["title"] if session else None,
@@ -1337,6 +1370,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _activate_chat(self, session: ChatSession, persist: bool = True) -> None:
+        if session["hidden"] or session["archived"]:
+            raise ValueError("Hidden and archived chats are read-only.")
         state = self.server.state
         state.session = session
         state.messages = [message.copy() for message in session["messages"]]

@@ -17,14 +17,13 @@ const elements = {
   homeNewChat: document.querySelector("#home-new-chat"),
   homeContinueChat: document.querySelector("#home-continue-chat"),
   homeHiddenChats: document.querySelector("#home-hidden-chats"),
+  homeArchivedChats: document.querySelector("#home-archived-chats"),
   homeSettings: document.querySelector("#home-settings"),
   homeLogout: document.querySelector("#home-logout"),
   homeRecentChats: document.querySelector("#home-recent-chats"),
   homeStatus: document.querySelector("#home-status"),
   chatPanel: document.querySelector("#chat-panel"),
   activeChatTitle: document.querySelector("#active-chat-title"),
-  activeChatRename: document.querySelector("#active-chat-rename"),
-  activeChatDelete: document.querySelector("#active-chat-delete"),
   composerMenuToggle: document.querySelector("#composer-menu-toggle"),
   composerMenu: document.querySelector("#composer-menu"),
   allowAllToggle: document.querySelector("#allow-all-toggle"),
@@ -66,12 +65,13 @@ const elements = {
   hiddenPinStatus: document.querySelector("#hidden-pin-status"),
   hiddenPinCancel: document.querySelector("#hidden-pin-cancel"),
   chatDelete: document.querySelector("#chat-delete"),
-  chatVectorize: document.querySelector("#chat-vectorize"),
+  chatArchive: document.querySelector("#chat-archive"),
   settingsHeading: document.querySelector("#settings-heading"),
   settingsForm: document.querySelector("#settings-form"),
   settingsStatus: document.querySelector("#settings-status"),
   modelName: document.querySelector("#model-name"),
   ollamaHost: document.querySelector("#ollama-host"),
+  menuIcons: document.querySelector("#menu-icons"),
   imageGenEnabled: document.querySelector("#image-gen-enabled"),
   imageGenProvider: document.querySelector("#image-gen-provider"),
   imageGenModel: document.querySelector("#image-gen-model"),
@@ -146,6 +146,8 @@ let commandPending = false;
 let activeChatId = null;
 let selectedChatId = null;
 let hiddenChatsMode = false;
+let archivedChatsMode = false;
+let readOnlyChat = false;
 let pinConfigured = false;
 let imageProgressCard = null;
 let currentSkillStates = {};
@@ -162,6 +164,110 @@ const copyTexts = new WeakMap();
 const copyTimers = new WeakMap();
 const copyIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path></svg>';
 const copiedIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l4 4L19 6"></path></svg>';
+
+const menuIcons = {
+  "home-new-chat": "M12 5v14M5 12h14",
+  "home-continue-chat": "M4 12a8 8 0 1 0 3-6M4 4v5h5M12 8v5l3 2",
+  "home-settings": "M12 3l2 2 3-.5 1 3 2 2-1 3 1 3-2 2-1 3-3-.5-2 2-2-2-3 .5-1-3-2-2 1-3-1-3 2-2 1-3 3 .5zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  "home-hidden-chats": "M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6zM9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0M4 4l16 16",
+  "home-archived-chats": "M3 5h18v4H3zM5 9v10h14V9M10 13h4",
+  "home-logout": "M10 4H5v16h5M14 8l4 4-4 4M8 12h10",
+  "chat-open": "M4 5h16v14H4zM8 12h8M13 9l3 3-3 3",
+  "chat-new": "M12 5v14M5 12h14",
+  "chat-rename": "M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3",
+  "chat-hide": "M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6zM9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0",
+  "chat-archive": "M3 5h18v4H3zM5 9v10h14V9M10 13h4",
+  "chat-delete": "M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7M14 10v7",
+  "home-toggle": "M3 11l9-8 9 8M5 10v10h14V10M10 20v-6h4v6",
+  "chats-toggle": "M4 5h16v12H9l-5 3z",
+  "settings-toggle": "M12 3v3M12 18v3M3 12h3M18 12h3M6 6l2 2M16 16l2 2M18 6l-2 2M8 16l-2 2M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  "logout-button": "M10 4H5v16h5M14 8l4 4-4 4M8 12h10",
+  "settings-close": "M5 5l14 14M19 5L5 19",
+  "chats-close": "M5 5l14 14M19 5L5 19",
+  "image-lightbox-close": "M5 5l14 14M19 5L5 19",
+  "send-button": "M3 4l18 8-18 8 3-8zM6 12h15",
+  "break-loop-button": "M6 6h12v12H6z",
+  "add-file-button": "M12 5v14M5 12h14",
+  "approve-command": "M5 12l4 4L19 6",
+  "cancel-command": "M5 5l14 14M19 5L5 19",
+  "brain-add": "M12 5v14M5 12h14",
+  "save-profile": "M5 4h12l3 3v13H4V4zM8 4v6h8V4M8 20v-6h8v6",
+  "reset-host": "M4 12a8 8 0 1 0 3-6M4 4v5h5",
+  "save-skill-edit": "M5 4h12l3 3v13H4V4zM8 4v6h8V4M8 20v-6h8v6",
+  "cancel-skill-edit": "M5 5l14 14M19 5L5 19",
+  "create-skill": "M12 5v14M5 12h14",
+  "reload-skills": "M4 12a8 8 0 1 0 3-6M4 4v5h5",
+  "cron-cancel-edit": "M5 5l14 14M19 5L5 19",
+  "image-gen-check": "M5 12l4 4L19 6",
+  "image-gen-save": "M5 4h12l3 3v13H4V4zM8 4v6h8V4M8 20v-6h8v6",
+  "save-settings": "M5 4h12l3 3v13H4V4zM8 4v6h8V4M8 20v-6h8v6",
+  "cron-save": "M5 4h12l3 3v13H4V4zM8 4v6h8V4M8 20v-6h8v6",
+  "refresh-mcp-controls": "M4 12a8 8 0 1 0 3-6M4 4v5h5",
+  "clear-chat-files": "M5 5l14 14M19 5L5 19",
+  "hidden-pin-submit": "M5 12l4 4L19 6",
+  "hidden-pin-cancel": "M5 5l14 14M19 5L5 19",
+};
+const tabIcons = {
+  general: "M4 7h16M4 17h16M8 4v6M16 14v6",
+  "about-me": "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M5 20a7 7 0 0 1 14 0",
+  brain: "M12 5a4 4 0 0 0-7 3 4 4 0 0 0 0 7 4 4 0 0 0 7 4 4 4 0 0 0 7-4 4 4 0 0 0 0-7 4 4 0 0 0-7-3v14",
+  cronjobs: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l4 2",
+  skills: "M12 3l2.5 5.5L20 9l-4 4 1 7-5-3-5 3 1-7-4-4 5.5-.5z",
+  mcp: "M8 3v5M16 3v5M6 8h12v3a6 6 0 0 1-6 6v4",
+  "image-gen": "M3 5h18v14H3zM5 17l5-5 3 3 2-2 4 4M16 9h.01",
+};
+
+function setMenuLabel(button, label) {
+  button.querySelector(".menu-label").textContent = label;
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  requestAnimationFrame(() => {
+    if (button.parentElement) updateMenuLayout(button.parentElement);
+  });
+}
+
+function updateMenuLayout(menu) {
+  if (!menu.matches(".home-actions, .chat-manager-actions, .chat-topbar-actions, .settings-tabs")) return;
+  if (!menu.clientWidth) return;
+  menu.classList.remove("menu-icons-only");
+  menu.classList.toggle("menu-icons-only", menu.scrollWidth > menu.clientWidth);
+}
+
+function addButtonIcon(button, path, accessibleLabel = button.getAttribute("aria-label") || button.textContent.trim()) {
+  if (!path) return;
+  const label = button.textContent.trim();
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const iconPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  iconPath.setAttribute("d", path);
+  svg.append(iconPath);
+  const text = document.createElement("span");
+  text.className = "menu-label";
+  button.replaceChildren(svg, text);
+  setMenuLabel(button, label);
+  button.classList.add("icon-button");
+  button.setAttribute("aria-label", accessibleLabel);
+  button.title = accessibleLabel;
+}
+
+for (const button of document.querySelectorAll("button")) {
+  addButtonIcon(button, menuIcons[button.id] || tabIcons[button.dataset.tab]);
+}
+
+const menuObserver = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    updateMenuLayout(target);
+  }
+});
+document.querySelectorAll(".home-actions, .chat-manager-actions, .chat-topbar-actions, .settings-tabs")
+  .forEach((menu) => menuObserver.observe(menu));
+
+function setAlwaysMenuIcons(enabled) {
+  document.body.classList.toggle("always-menu-icons", enabled);
+  document.querySelectorAll(".home-actions, .chat-manager-actions, .chat-topbar-actions, .settings-tabs")
+    .forEach(updateMenuLayout);
+}
 
 function setStatus(element, message) {
   element.textContent = message;
@@ -707,8 +813,6 @@ function setBusy(busy) {
   elements.settingsToggle.disabled = busy || commandPending;
   elements.chatsToggle.disabled = busy || commandPending;
   elements.logoutButton.disabled = busy || commandPending;
-  elements.activeChatRename.disabled = busy || commandPending;
-  elements.activeChatDelete.disabled = busy || commandPending;
   setBreakLoopVisible(busy || commandPending);
 }
 
@@ -813,6 +917,8 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.settingsClose.hidden = isSetup;
   elements.modelName.value = config.model;
   elements.ollamaHost.value = config.ollama_host || defaultOllamaHost;
+  elements.menuIcons.checked = config.menu_icons === true;
+  setAlwaysMenuIcons(elements.menuIcons.checked);
   elements.ollamaHost.placeholder = defaultOllamaHost;
   const imageGen = config.image_gen || {};
   elements.imageGenEnabled.checked = imageGen.enabled !== false;
@@ -913,6 +1019,8 @@ async function showHome() {
     }
   }
   hiddenChatsMode = false;
+  archivedChatsMode = false;
+  readOnlyChat = false;
   sessionPollGeneration += 1;
   activeChatId = null;
   selectedChatId = null;
@@ -955,6 +1063,7 @@ function renderBrainEntries(entries) {
     remove.className = "quiet-button";
     remove.textContent = "Delete";
     remove.dataset.deleteBrain = entry.id;
+    addButtonIcon(remove, menuIcons["chat-delete"], "Delete memory");
     row.append(text, remove);
     elements.brainEntries.append(row);
   }
@@ -1003,6 +1112,14 @@ function renderCronJobs(jobs) {
       button.textContent = label;
       button.dataset.cronAction = operation;
       button.dataset.jobId = job.id;
+      const icon = {
+        toggle: "M12 3v9M6 6a8 8 0 1 0 12 0",
+        edit: menuIcons["chat-rename"],
+        run: "M7 4l12 8-12 8z",
+        logs: "M5 4h14v16H5zM8 8h8M8 12h8M8 16h6",
+        delete: menuIcons["chat-delete"],
+      }[operation];
+      addButtonIcon(button, icon, `${label} ${job.name}`);
       if (operation === "run" && job.one_time && job.completed) {
         button.disabled = true;
       }
@@ -1051,7 +1168,7 @@ function renderMcpControls() {
 }
 
 function renderSkillControls(skills) {
-  currentSkillCommands = skills;
+  currentSkillCommands = skills.filter((skill) => skill.enabled && skill.command_only);
   renderSkillCommandHints();
   elements.skillsList.replaceChildren();
   if (!skills.length) {
@@ -1080,6 +1197,7 @@ function renderSkillControls(skills) {
     edit.className = "quiet-button";
     edit.dataset.editSkill = skill.name;
     edit.textContent = "Edit";
+    addButtonIcon(edit, menuIcons["chat-rename"], `Edit ${skill.name}`);
     row.append(checkbox, name, kind, command);
     if (skill.command_only) {
       const badge = document.createElement("span");
@@ -1088,6 +1206,13 @@ function renderSkillControls(skills) {
       row.append(badge);
     }
     row.append(edit);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet-button";
+    remove.dataset.deleteSkill = skill.name;
+    remove.textContent = "Delete";
+    addButtonIcon(remove, menuIcons["chat-delete"], `Delete ${skill.name}`);
+    row.append(remove);
     elements.skillsList.append(row);
   }
 }
@@ -1183,7 +1308,7 @@ async function loadAuthenticatedApplication() {
 }
 
 async function refreshChatList() {
-  const result = await api(hiddenChatsMode ? "/api/chats?hidden=1" : "/api/chats");
+  const result = await api(hiddenChatsMode ? "/api/chats?hidden=1" : archivedChatsMode ? "/api/chats?archived=1" : "/api/chats");
   pinConfigured = result.pin_configured;
   savedChatEntries = result.chats;
   activeChatId = result.active_chat_id;
@@ -1213,12 +1338,14 @@ async function refreshChatList() {
   elements.chatTitle.value = selected?.title || "";
   elements.chatOpen.disabled = !selected;
   elements.chatRename.disabled = !selected;
-  elements.chatHide.disabled = !selected;
-  elements.chatHide.textContent = hiddenChatsMode ? "Unhide" : "Hide";
-  elements.chatsHeading.textContent = hiddenChatsMode ? "Hidden Chats" : "Chats";
-  elements.chatNew.hidden = hiddenChatsMode;
+  elements.chatHide.disabled = !selected || archivedChatsMode;
+  setMenuLabel(elements.chatHide, hiddenChatsMode ? "Unhide" : "Hide");
+  setMenuLabel(elements.chatArchive, archivedChatsMode ? "Restore" : "Archive");
+  setMenuLabel(elements.chatOpen, hiddenChatsMode || archivedChatsMode ? "View" : "Open / Switch");
+  elements.chatsHeading.textContent = hiddenChatsMode ? "Hidden Chats" : archivedChatsMode ? "Archived Chats" : "Chats";
+  elements.chatNew.hidden = hiddenChatsMode || archivedChatsMode;
   elements.chatDelete.disabled = !selected;
-  elements.chatVectorize.disabled = !selected;
+  elements.chatArchive.disabled = !selected || hiddenChatsMode;
   applyChatSearch();
 }
 
@@ -1273,6 +1400,7 @@ function showChatTranscript(result) {
   sessionPollGeneration += 1;
   if (typeof result.allow_all === "boolean") updateAllowAll(result.allow_all);
   activeChatId = result.active_chat_id;
+  readOnlyChat = Boolean(result.read_only);
   if (!activeChatId) {
     void showHome();
     return;
@@ -1293,18 +1421,20 @@ function showChatTranscript(result) {
   elements.settingsPanel.hidden = true;
   elements.homePanel.hidden = true;
   elements.chatPanel.hidden = false;
-  elements.chatForm.hidden = false;
+  elements.chatForm.hidden = readOnlyChat;
+  document.querySelector(".attachment-list").hidden = readOnlyChat;
+  elements.skillCommandHints.hidden = readOnlyChat;
   elements.chatControls.hidden = false;
   elements.commandControls.hidden = true;
   setBusy(Boolean(result.running));
-  setStatus(elements.connectionStatus, result.status || "");
+  setStatus(elements.connectionStatus, readOnlyChat ? "Read only" : result.status || "");
   const pending = result.pending_approval || result.pending_action;
   if (pending) {
     showPendingAction(pending);
   } else if (result.running) {
     void pollSession(activeChatId);
   }
-  elements.messageInput.focus();
+  if (!readOnlyChat) elements.messageInput.focus();
 }
 
 async function pollSession(chatId) {
@@ -1346,28 +1476,6 @@ async function pollSession(chatId) {
     await new Promise((resolve) => setTimeout(resolve, 750));
   }
 }
-
-elements.activeChatRename.addEventListener("click", async () => {
-  if (!activeChatId) return;
-  const title = window.prompt("Rename chat", elements.activeChatTitle.textContent);
-  if (title === null || !title.trim()) return;
-  try {
-    await api("/api/chats", { action: "rename", chat_id: activeChatId, title: title.trim() });
-    elements.activeChatTitle.textContent = title.trim();
-  } catch (error) {
-    setStatus(elements.connectionStatus, error.message);
-  }
-});
-
-elements.activeChatDelete.addEventListener("click", async () => {
-  if (!activeChatId || !window.confirm("Delete this chat permanently?")) return;
-  try {
-    const result = await api("/api/chats", { action: "delete", chat_id: activeChatId });
-    showChatTranscript(result);
-  } catch (error) {
-    setStatus(elements.connectionStatus, error.message);
-  }
-});
 
 async function loadApplication() {
   const linkPassword = fragmentPassword;
@@ -1465,6 +1573,12 @@ elements.homeHiddenChats.addEventListener("click", async () => {
   }
 });
 
+elements.homeArchivedChats.addEventListener("click", async () => {
+  archivedChatsMode = true;
+  selectedChatId = null;
+  await showChats();
+});
+
 elements.homeNewChat.addEventListener("click", async () => {
   try {
     showChatTranscript(await api("/api/chats", { action: "new" }));
@@ -1538,9 +1652,9 @@ elements.savedChats.addEventListener("click", (event) => {
   elements.chatTitle.value = title?.textContent || "";
   elements.chatOpen.disabled = false;
   elements.chatRename.disabled = false;
-  elements.chatHide.disabled = false;
+  elements.chatHide.disabled = archivedChatsMode;
   elements.chatDelete.disabled = false;
-  elements.chatVectorize.disabled = false;
+  elements.chatArchive.disabled = hiddenChatsMode;
 });
 
 elements.chatSearch.addEventListener("input", applyChatSearch);
@@ -1609,6 +1723,8 @@ elements.chatDelete.addEventListener("click", async () => {
   if (!selectedChatId) {
     return;
   }
+  const selected = savedChatEntries.find((chat) => chat.id === selectedChatId);
+  if (!window.confirm(`Permanently delete "${selected?.title || "this chat"}"?`)) return;
   try {
     const result = await api("/api/chats", {
       action: "delete",
@@ -1621,33 +1737,17 @@ elements.chatDelete.addEventListener("click", async () => {
   }
 });
 
-elements.chatVectorize.addEventListener("click", async () => {
-  if (!selectedChatId) {
-    return;
-  }
-  const selected = savedChatEntries.find((chat) => chat.id === selectedChatId);
-  const title = selected?.title || "this chat";
-  if (!window.confirm(
-    `Vectorize "${title}" into local Brain memories, then permanently delete the raw chat history? Its key facts and tokens will be saved first.`,
-  )) {
-    return;
-  }
+elements.chatArchive.addEventListener("click", async () => {
+  if (!selectedChatId) return;
   try {
     const result = await api("/api/chats", {
-      action: "vectorize",
+      action: archivedChatsMode ? "unarchive" : "archive",
       chat_id: selectedChatId,
     });
-    selectedChatId = result.active_chat_id;
-    if (!result.active_chat_id) {
-      await showHome();
-      setStatus(elements.homeStatus, `Saved ${result.vectorized_count} entries to Brain; raw chat deleted.`);
-      return;
-    }
-    showChatTranscript(result);
-    appendMessage({
-      role: "system",
-      content: `Saved ${result.vectorized_count} entries to local Brain memory; raw chat history deleted.`,
-    });
+    activeChatId = result.active_chat_id;
+    selectedChatId = null;
+    await refreshChatList();
+    setStatus(elements.chatsStatus, archivedChatsMode ? "Chat restored." : "Chat archived.");
   } catch (error) {
     setStatus(elements.chatsStatus, error.message);
   }
@@ -1761,7 +1861,7 @@ elements.cronSave.addEventListener("click", async () => {
     elements.cronActionType.value = "prompt";
     elements.cronAutoApprove.checked = true;
     elements.cronOneTime.checked = false;
-    elements.cronSave.textContent = "Create scheduled job";
+    setMenuLabel(elements.cronSave, "Create scheduled job");
     elements.cronCancelEdit.hidden = true;
     setStatus(elements.cronStatus, editing ? "Scheduled job updated." : "Scheduled job created.");
   } catch (error) {
@@ -1777,7 +1877,7 @@ elements.cronCancelEdit.addEventListener("click", () => {
   elements.cronActionType.value = "prompt";
   elements.cronAutoApprove.checked = true;
   elements.cronOneTime.checked = false;
-  elements.cronSave.textContent = "Create scheduled job";
+  setMenuLabel(elements.cronSave, "Create scheduled job");
   elements.cronCancelEdit.hidden = true;
 });
 
@@ -1801,7 +1901,7 @@ elements.cronjobsList.addEventListener("click", async (event) => {
       elements.cronActionType.value = job.action_type || "prompt";
       elements.cronAutoApprove.checked = job.auto_approve !== false;
       elements.cronOneTime.checked = Boolean(job.one_time || job.run_once);
-      elements.cronSave.textContent = "Save scheduled job changes";
+      setMenuLabel(elements.cronSave, "Save scheduled job changes");
       elements.cronCancelEdit.hidden = false;
     } else if (operation === "logs") {
       const result = await api(`/api/cronjobs/${encodeURIComponent(job.id)}/history`);
@@ -1938,8 +2038,10 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       image_gen: imageGenSettingsPayload(),
       mcp_servers: mcpServers,
       skill_states: skillStates,
+      menu_icons: elements.menuIcons.checked,
     });
     currentSkillStates = skillStates;
+    setAlwaysMenuIcons(elements.menuIcons.checked);
     renderSkillControls(config.skills || []);
     configured = true;
     elements.statusLine.textContent = `${config.name} | ${elements.modelName.value.trim()}`;
@@ -1947,12 +2049,12 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     elements.chatsToggle.hidden = false;
     elements.settingsPanel.hidden = true;
     elements.chatsPanel.hidden = true;
-    elements.chatForm.hidden = false;
+    elements.chatForm.hidden = readOnlyChat;
     if (activeChatId) {
       elements.homePanel.hidden = true;
       elements.chatPanel.hidden = false;
       setBusy(false);
-      elements.messageInput.focus();
+      if (!readOnlyChat) elements.messageInput.focus();
     } else {
       await showHome();
     }
@@ -1983,10 +2085,35 @@ elements.mcpControls.addEventListener("change", (event) => {
     setStatus(elements.settingsStatus, `Invalid MCP server JSON: ${error.message}`);
   }
 });
-elements.skillsList.addEventListener("click", (event) => {
-  const button = event.target.closest?.("[data-edit-skill]");
-  if (button) {
-    openSkillEditor(button.dataset.editSkill);
+elements.skillsList.addEventListener("click", async (event) => {
+  const edit = event.target.closest?.("[data-edit-skill]");
+  if (edit) {
+    await openSkillEditor(edit.dataset.editSkill);
+    return;
+  }
+  const remove = event.target.closest?.("[data-delete-skill]");
+  if (!remove) return;
+  const name = remove.dataset.deleteSkill;
+  if (!window.confirm(`Permanently delete "${name}"? Other files in its folder will be kept.`)) return;
+  const draftStates = Object.fromEntries(
+    [...elements.skillsList.querySelectorAll("[data-skill-name]")]
+      .map((checkbox) => [checkbox.dataset.skillName, checkbox.checked]),
+  );
+  remove.disabled = true;
+  try {
+    const result = await api("/api/skills", { action: "delete", name });
+    currentSkillStates = { ...result.skill_states };
+    renderSkillControls(result.skills);
+    for (const checkbox of elements.skillsList.querySelectorAll("[data-skill-name]")) {
+      if (Object.hasOwn(draftStates, checkbox.dataset.skillName)) {
+        checkbox.checked = draftStates[checkbox.dataset.skillName];
+      }
+    }
+    if (editingSkillName === name) closeSkillEditor();
+    setStatus(elements.skillsStatus, `Deleted ${name}.`);
+  } catch (error) {
+    setStatus(elements.skillsStatus, error.message);
+    remove.disabled = false;
   }
 });
 elements.saveSkillEdit.addEventListener("click", async () => {
