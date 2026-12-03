@@ -158,6 +158,7 @@ let editingCronJobId = null;
 let allowAll = false;
 let sessionPollGeneration = 0;
 let displayedTranscript = "";
+let displayedTranscriptStreaming = false;
 let approvalInFlight = false;
 let stopRequested = false;
 const copyTexts = new WeakMap();
@@ -485,7 +486,7 @@ async function api(path, payload) {
   return result;
 }
 
-function appendGeneratedImage(message) {
+function appendGeneratedImage(message, autoScroll = true) {
   const ui = message.ui || {};
   const filename = ui.filename || "";
   const imageUrl = ui.image_url || "";
@@ -518,7 +519,7 @@ function appendGeneratedImage(message) {
   card.append(preview, caption, metadata, download);
   item.append(card);
   elements.messages.append(item);
-  elements.messages.scrollTop = elements.messages.scrollHeight;
+  if (autoScroll) scrollMessages(false);
   return true;
 }
 
@@ -601,11 +602,11 @@ async function pollImageGenerationProgress(shouldStop) {
   }
 }
 
-function appendMessage(message) {
+function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
   const item = document.createElement("article");
-  item.className = `message ${message.role}`;
+  item.className = `message ${message.role}${streaming ? " streaming" : ""}`;
   if (message.role === "tool" && message.ui?.type === "image") {
-    if (appendGeneratedImage(message)) {
+    if (appendGeneratedImage(message, autoScroll)) {
       return;
     }
   }
@@ -619,7 +620,7 @@ function appendMessage(message) {
     block.append(summary, details);
     item.append(block);
     elements.messages.append(item);
-    elements.messages.scrollTop = elements.messages.scrollHeight;
+    if (autoScroll) scrollMessages(false);
     return;
   }
   if (message.role === "tool") {
@@ -631,7 +632,7 @@ function appendMessage(message) {
     block.append(summary, details);
     item.append(block);
     elements.messages.append(item);
-    elements.messages.scrollTop = elements.messages.scrollHeight;
+    if (autoScroll) scrollMessages(false);
     return;
   }
   const author = {
@@ -640,7 +641,13 @@ function appendMessage(message) {
   }[message.role];
   if (message.role === "assistant") {
     const codeTexts = [];
-    item.innerHTML = `<span class="message-author">${escapeHTML(author)}:</span><div class="markdown-body">${renderMarkdown(message.content || "", codeTexts)}</div>`;
+    const authorLabel = document.createElement("span");
+    authorLabel.className = "message-author";
+    authorLabel.textContent = `${author}:`;
+    const body = document.createElement("div");
+    body.className = "markdown-body";
+    body.innerHTML = renderMarkdown(message.content || "", codeTexts);
+    item.append(authorLabel, body);
     item.querySelectorAll(".copy-code").forEach((button, index) => {
       copyTexts.set(button, codeTexts[index]);
     });
@@ -664,7 +671,20 @@ function appendMessage(message) {
     elements.messages.append(item);
   }
 
-  elements.messages.scrollTop = elements.messages.scrollHeight;
+  if (autoScroll) scrollMessages(false);
+}
+
+function isNearMessagesBottom() {
+  return elements.messages.scrollHeight
+    - elements.messages.scrollTop
+    - elements.messages.clientHeight < 120;
+}
+
+function scrollMessages(smooth) {
+  elements.messages.scrollTo({
+    top: elements.messages.scrollHeight,
+    behavior: smooth ? "smooth" : "auto",
+  });
 }
 
 async function copyText(text) {
@@ -1414,6 +1434,7 @@ function showChatTranscript(result) {
     appendMessage(message);
   }
   displayedTranscript = JSON.stringify(result.transcript || []);
+  displayedTranscriptStreaming = false;
   if (!result.transcript?.length) {
     appendMessage({ role: "system", content: "New chat started." });
   }
@@ -1441,17 +1462,36 @@ async function pollSession(chatId) {
   const generation = ++sessionPollGeneration;
   void pollImageGenerationProgress(() => generation !== sessionPollGeneration || !chatBusy);
   while (activeChatId === chatId && generation === sessionPollGeneration) {
+    let pollInterval = 750;
     try {
       const result = await api(`/api/sessions/${encodeURIComponent(chatId)}`);
       if (activeChatId !== chatId || generation !== sessionPollGeneration) return;
+      if (result.running) pollInterval = 120;
       if (!elements.allowAllToggle.disabled) updateAllowAll(result.allow_all);
       const transcript = result.transcript || [];
       const snapshot = JSON.stringify(transcript);
-      if (snapshot !== displayedTranscript) {
+      const lastMessage = transcript[transcript.length - 1];
+      const streamingAssistant = Boolean(result.running && lastMessage?.role === "assistant");
+      if (
+        snapshot !== displayedTranscript
+        || streamingAssistant !== displayedTranscriptStreaming
+      ) {
+        const shouldAutoScroll = isNearMessagesBottom();
         clearImageGenerationProgress();
         elements.messages.replaceChildren();
-        for (const message of transcript) appendMessage(message);
+        transcript.forEach((message, index) => {
+          appendMessage(message, {
+            streaming: Boolean(
+              streamingAssistant
+              && index === transcript.length - 1
+              && message.role === "assistant"
+            ),
+            autoScroll: false,
+          });
+        });
+        if (shouldAutoScroll) scrollMessages(true);
         displayedTranscript = snapshot;
+        displayedTranscriptStreaming = streamingAssistant;
       }
       if (result.chat?.title) elements.activeChatTitle.textContent = result.chat.title;
       setStatus(elements.connectionStatus, result.status || "");
@@ -1473,7 +1513,7 @@ async function pollSession(chatId) {
     } catch (error) {
       setStatus(elements.connectionStatus, `Could not refresh chat: ${error.message}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 750));
+    await new Promise((resolve) => setTimeout(resolve, pollInterval));
   }
 }
 

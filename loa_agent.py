@@ -1085,6 +1085,8 @@ def _request_assistant_message(
     active_chat_id: str | None = None,
     tools_enabled: bool = True,
     plain_chat: bool = False,
+    cancellation: AgentCancellation | None = None,
+    on_token: Callable[[str], None] | None = None,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
     from loa_skills import enabled_skill_context
@@ -1114,38 +1116,154 @@ def _request_assistant_message(
     else:
         model_messages[system_index] = system_message
     if plain_chat:
-        response = client.chat(
-            model=config["model"],
-            messages=model_messages,
-            tools=None,
-            keep_alive=MODEL_KEEP_ALIVE,
+        message = _request_ollama_chat(
+            client,
+            {
+                "model": config["model"],
+                "messages": model_messages,
+                "tools": None,
+                "keep_alive": MODEL_KEEP_ALIVE,
+            },
+            cancellation,
+            on_token,
         )
-        return response["message"], False
+        return message, False
     if not tools_enabled:
-        response = client.chat(
-            model=config["model"],
-            messages=_with_tool_fallback_instruction(model_messages),
-            keep_alive=MODEL_KEEP_ALIVE,
+        message = _request_ollama_chat(
+            client,
+            {
+                "model": config["model"],
+                "messages": _with_tool_fallback_instruction(model_messages),
+                "keep_alive": MODEL_KEEP_ALIVE,
+            },
+            cancellation,
+            on_token,
         )
-        return response["message"], False
+        return message, False
 
     try:
-        response = client.chat(
-            model=config["model"],
-            messages=model_messages,
-            tools=TOOLS,
-            keep_alive=MODEL_KEEP_ALIVE,
+        message = _request_ollama_chat(
+            client,
+            {
+                "model": config["model"],
+                "messages": model_messages,
+                "tools": TOOLS,
+                "keep_alive": MODEL_KEEP_ALIVE,
+            },
+            cancellation,
+            on_token,
         )
     except ollama.ResponseError as error:
         if not _is_tool_compatibility_error(error):
             raise
-        response = client.chat(
-            model=config["model"],
-            messages=_with_tool_fallback_instruction(model_messages),
-            keep_alive=MODEL_KEEP_ALIVE,
+        message = _request_ollama_chat(
+            client,
+            {
+                "model": config["model"],
+                "messages": _with_tool_fallback_instruction(model_messages),
+                "keep_alive": MODEL_KEEP_ALIVE,
+            },
+            cancellation,
+            on_token,
         )
-        return response["message"], False
-    return response["message"], True
+        return message, False
+    return message, True
+
+
+def _request_ollama_chat(
+    client: ollama.Client,
+    parameters: dict[str, Any],
+    cancellation: AgentCancellation | None,
+    on_token: Callable[[str], None] | None,
+) -> object:
+    tokens_emitted = False
+
+    def consume(response: object) -> object:
+        nonlocal tokens_emitted
+        message = _field(response, "message")
+        if message is not None:
+            return message
+
+        content: list[str] = []
+        streamed_calls: dict[object, dict[str, Any]] = {}
+        iterator = iter(response)  # type: ignore[arg-type]
+        while True:
+            _check_cancellation(cancellation)
+            try:
+                chunk = next(iterator)
+            except StopIteration:
+                break
+            chunk_message = _field(chunk, "message", {})
+            token = _field(chunk_message, "content")
+            if token:
+                token = str(token)
+                content.append(token)
+                if on_token is not None:
+                    on_token(token)
+                    tokens_emitted = True
+            for position, call in enumerate(_field(chunk_message, "tool_calls") or []):
+                index = _field(call, "index", position)
+                call_id = _field(call, "id")
+                key = call_id if call_id is not None else index
+                streamed_call = streamed_calls.setdefault(
+                    key,
+                    {"function": {"name": "", "arguments": {}}},
+                )
+                function = _field(call, "function", {})
+                name = _field(function, "name")
+                if name:
+                    streamed_call["function"]["name"] = str(name)
+                arguments = _field(function, "arguments")
+                existing = streamed_call["function"]["arguments"]
+                if isinstance(arguments, dict):
+                    if not isinstance(existing, dict):
+                        existing = {}
+                        streamed_call["function"]["arguments"] = existing
+                    existing.update(arguments)
+                elif isinstance(arguments, str):
+                    if not isinstance(existing, str):
+                        existing = ""
+                    streamed_call["function"]["arguments"] = existing + arguments
+        _check_cancellation(cancellation)
+        tool_calls = list(streamed_calls.values())
+        for call in tool_calls:
+            arguments = call["function"]["arguments"]
+            if isinstance(arguments, str):
+                try:
+                    call["function"]["arguments"] = json.loads(arguments)
+                except json.JSONDecodeError:
+                    pass
+        result: dict[str, Any] = {"role": "assistant", "content": "".join(content)}
+        if tool_calls:
+            result["tool_calls"] = tool_calls
+        return result
+
+    def streaming_unsupported(error: Exception) -> bool:
+        message = str(error).casefold()
+        return "stream" in message and any(
+            phrase in message
+            for phrase in (
+                "not support",
+                "doesn't support",
+                "unsupported",
+                "not supported",
+                "not allowed",
+                "disabled",
+                "unexpected keyword",
+            )
+        )
+
+    try:
+        _check_cancellation(cancellation)
+        response = client.chat(**parameters, stream=True)
+        if isinstance(response, dict) or _field(response, "message") is not None:
+            return consume(response)
+        return consume(iter(response))
+    except (TypeError, ollama.ResponseError) as error:
+        if tokens_emitted or not streaming_unsupported(error):
+            raise
+        _check_cancellation(cancellation)
+        return consume(client.chat(**parameters))
 
 
 def _is_tool_compatibility_error(error: ollama.ResponseError) -> bool:
@@ -1620,6 +1738,7 @@ def get_assistant_reply(
     active_chat_id: str | None = None,
     cancellation: AgentCancellation | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    on_token: Callable[[str], None] | None = None,
 ) -> AssistantReply:
     """Answer with bounded native tool calls and return any command for approval."""
     configure_runtime_tools(config)
@@ -1674,6 +1793,8 @@ def get_assistant_reply(
                 client,
                 active_chat_id=active_chat_id,
                 tools_enabled=tools_enabled,
+                cancellation=cancellation,
+                on_token=on_token,
             )
         except Exception:
             _check_cancellation(cancellation)
@@ -1698,6 +1819,8 @@ def get_assistant_reply(
                     active_chat_id=active_chat_id,
                     tools_enabled=False,
                     plain_chat=True,
+                    cancellation=cancellation,
+                    on_token=on_token,
                 )
             except Exception:
                 _check_cancellation(cancellation)

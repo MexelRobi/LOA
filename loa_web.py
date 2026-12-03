@@ -25,7 +25,7 @@ from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -243,6 +243,8 @@ class WebChatState:
         self.pending_command_reason: str | None = None
         self.chat_operations: dict[str, dict[str, Any]] = {}
         self.operation_status = ""
+        self.streaming_text = ""
+        self.on_token: Callable[[str], None] | None = None
 
     def start_runtime(self) -> None:
         with self._runtime_lifecycle_lock:
@@ -1339,13 +1341,15 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         elif session is not None:
             if active:
                 session = load_chat_session(chat_id)
-            transcript = _session_transcript(session["messages"])
             operation = state.chat_operations.get(chat_id)
             if operation_status["running"]:
+                transcript = operation["state"].transcript
                 action = None
             elif operation is not None:
+                transcript = _session_transcript(session["messages"])
                 action = operation["state"].pending_action
             else:
+                transcript = _session_transcript(session["messages"])
                 action = restore_pending_action(session["messages"])
         else:
             transcript = []
@@ -1523,9 +1527,21 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         worker_state.active_cancellation = cancellation
         operation: dict[str, Any] = {
             "running": True, "cancellation": cancellation, "state": worker_state,
-            "result": None, "error": None,
+            "result": None, "error": None, "streaming_text": "",
         }
         state.chat_operations[chat_id] = operation
+
+        def publish_token(token: str) -> None:
+            with worker_state.lock:
+                operation["streaming_text"] += token
+                worker_state.streaming_text = operation["streaming_text"]
+                worker_state.transcript = _session_transcript(worker_state.messages)
+                if worker_state.streaming_text:
+                    worker_state.transcript.append(
+                        {"role": "assistant", "content": worker_state.streaming_text}
+                    )
+
+        worker_state.on_token = publish_token
         worker = object.__new__(LoaRequestHandler)
         worker.server = SimpleNamespace(state=worker_state)
 
@@ -1670,6 +1686,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 active_chat_id=state.session["id"],
                 cancellation=cancellation,
                 progress_callback=state.set_image_progress,
+                on_token=state.on_token,
             )
             if not self._finish_operation(cancellation):
                 raise AgentCancelled()
@@ -1693,7 +1710,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             ValueError,
         ) as error:
             state.messages.pop()
-            state.transcript.pop()
+            state.transcript = _session_transcript(state.messages)
             _save_active_chat(state)
             self._send_json(
                 {
@@ -1850,6 +1867,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 active_chat_id=state.session["id"],
                 cancellation=cancellation,
                 progress_callback=state.set_image_progress,
+                on_token=state.on_token,
             )
             if not self._finish_operation(cancellation):
                 raise AgentCancelled()

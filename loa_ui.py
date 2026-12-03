@@ -1448,6 +1448,9 @@ class ChatScreen(Screen):
         self.busy = False
         self.current_cancellation: AgentCancellation | None = None
         self.operation_id = 0
+        self._streaming_assistant_widget: Static | None = None
+        self._streaming_assistant_author: Static | None = None
+        self._streaming_assistant_text = ""
         self.skill_commands: list[str] = []
         self._refresh_skill_commands()
 
@@ -1624,6 +1627,7 @@ class ChatScreen(Screen):
         operation_id = self.operation_id
         cancellation = AgentCancellation()
         self.current_cancellation = cancellation
+        self._begin_streaming_assistant()
         self.app.run_worker(
             partial(
                 self._request_assistant,
@@ -1644,11 +1648,19 @@ class ChatScreen(Screen):
         operation_id: int,
     ) -> None:
         try:
+            def on_token(chunk: str) -> None:
+                self.app.call_from_thread(
+                    self._append_assistant_token,
+                    chunk,
+                    operation_id,
+                )
+
             reply = get_assistant_reply(
                 self.config,
                 messages,
                 active_chat_id=active_chat_id,
                 cancellation=cancellation,
+                on_token=on_token,
             )
         except AgentCancelled:
             self.app.call_from_thread(self._assistant_canceled, operation_id)
@@ -1690,7 +1702,9 @@ class ChatScreen(Screen):
             if assistant is not None:
                 assistant.setdefault("ui", {})["sources"] = reply["sources"]
         if answer:
-            self._write_assistant(answer)
+            self._finish_streaming_assistant(answer)
+        else:
+            self._finish_streaming_assistant("")
 
         action = reply["action"]
         if action is not None:
@@ -1721,6 +1735,7 @@ class ChatScreen(Screen):
         if operation_id != self.operation_id:
             return
         self.current_cancellation = None
+        self._close_streaming_assistant()
         self._set_busy(False)
         self._write(message)
         self.query_one("#command_controls").display = False
@@ -1835,6 +1850,7 @@ class ChatScreen(Screen):
         if self.current_cancellation is not None:
             self.current_cancellation.cancel()
             self.current_cancellation = None
+        self._close_streaming_assistant()
         self.operation_id += 1
         action = self.pending_action
         if action is not None:
@@ -2055,6 +2071,63 @@ class ChatScreen(Screen):
             Static(Markdown(text)),
         )
         conversation.scroll_end(animate=False)
+
+    def _begin_streaming_assistant(self) -> None:
+        self._close_streaming_assistant()
+        conversation = self.query_one("#conversation", VerticalScroll)
+        author = Static(f"{self.config['name']}:", markup=False)
+        content = Static("", markup=False)
+        content.add_class("streaming")
+        conversation.mount(author, content)
+        conversation.scroll_end(animate=False)
+        self._streaming_assistant_author = author
+        self._streaming_assistant_widget = content
+        self._streaming_assistant_text = ""
+
+    def _append_assistant_token(self, chunk: str, operation_id: int) -> None:
+        if (
+            operation_id != self.operation_id
+            or self._streaming_assistant_widget is None
+        ):
+            return
+        self._streaming_assistant_text += chunk
+        self._streaming_assistant_widget.update(self._streaming_assistant_text)
+        self.query_one("#conversation", VerticalScroll).scroll_end(animate=False)
+
+    def _finish_streaming_assistant(self, text: str) -> None:
+        from rich.markdown import Markdown
+
+        widget = self._streaming_assistant_widget
+        author = self._streaming_assistant_author
+        if widget is None:
+            if text:
+                self._write_assistant(text)
+            return
+        widget.remove_class("streaming")
+        if text:
+            widget.update(Markdown(text))
+        else:
+            widget.remove()
+            if author is not None:
+                author.remove()
+        self.query_one("#conversation", VerticalScroll).scroll_end(animate=False)
+        self._streaming_assistant_widget = None
+        self._streaming_assistant_author = None
+        self._streaming_assistant_text = ""
+
+    def _close_streaming_assistant(self) -> None:
+        widget = self._streaming_assistant_widget
+        author = self._streaming_assistant_author
+        if widget is not None:
+            if self._streaming_assistant_text:
+                widget.remove_class("streaming")
+            else:
+                widget.remove()
+                if author is not None:
+                    author.remove()
+        self._streaming_assistant_widget = None
+        self._streaming_assistant_author = None
+        self._streaming_assistant_text = ""
 
 
 class LoaApp(App[None]):

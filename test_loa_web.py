@@ -223,6 +223,40 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("Background chat did not finish")
 
+    def test_session_poll_returns_partial_assistant_text_while_worker_runs(self):
+        token_sent = threading.Event()
+
+        def reply(_config, messages, **kwargs):
+            kwargs["on_token"]("Live response")
+            token_sent.set()
+            self.assertTrue(self.release.wait(3))
+            history = deepcopy(messages) + [
+                {"role": "assistant", "content": "Live response"},
+            ]
+            return {
+                "history": history,
+                "text": "Live response",
+                "sources": [],
+                "action": None,
+                "command": None,
+                "command_reason": None,
+                "tasks": [],
+            }
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply):
+            chat_id = self.request("/api/chat", {"message": "hello"})[1]["chat_id"]
+            self.assertTrue(token_sent.wait(2))
+            status, snapshot = self.request(f"/api/sessions/{chat_id}")
+            self.assertEqual(status, 200)
+            self.assertTrue(snapshot["running"])
+            self.assertEqual(
+                snapshot["transcript"][-1],
+                {"role": "assistant", "content": "Live response"},
+            )
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+            self.assertEqual(finished["transcript"][-1]["content"], "Live response")
+
     def test_allow_all_persists_and_requires_a_boolean(self):
         self.assertFalse(self.request("/api/bootstrap")[1]["allow_all"])
         self.assertEqual(self.request("/api/allow-all", {"allow_all": "true"})[0], 400)
@@ -385,7 +419,15 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
     def test_bootstrap_and_inactive_session_track_worker_and_progress(self):
         started = threading.Event()
 
-        def reply(_config, messages, *, active_chat_id, cancellation, progress_callback):
+        def reply(
+            _config,
+            messages,
+            *,
+            active_chat_id,
+            cancellation,
+            progress_callback,
+            on_token,
+        ):
             progress_callback({"active": True, "status": "Generating", "step": 2, "step_count": 8})
             started.set()
             self.assertTrue(self.release.wait(3))

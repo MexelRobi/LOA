@@ -176,6 +176,99 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertIn("Prefers short replies.", prompt)
 
 
+class StreamingChatTests(unittest.TestCase):
+    def test_streamed_text_and_tool_call_chunks_are_assembled(self):
+        config = loa_config.default_config()
+        client = Mock()
+        client.chat.return_value = iter([
+            {"message": {"content": "Live "}},
+            {
+                "message": {
+                    "content": "response",
+                    "tool_calls": [{
+                        "index": 0,
+                        "function": {
+                            "name": "web_search",
+                            "arguments": {"query": "live"},
+                        },
+                    }],
+                }
+            },
+            {
+                "message": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "function": {"arguments": {"count": 2}},
+                    }]
+                }
+            },
+        ])
+        tokens = []
+        with patch("loa_agent.build_system_prompt", return_value="system"):
+            message, tools_enabled = loa_agent._request_assistant_message(
+                config,
+                [{"role": "user", "content": "Search"}],
+                client,
+                on_token=tokens.append,
+            )
+
+        self.assertEqual(tokens, ["Live ", "response"])
+        self.assertEqual(message["content"], "Live response")
+        self.assertEqual(
+            message["tool_calls"][0]["function"],
+            {"name": "web_search", "arguments": {"query": "live", "count": 2}},
+        )
+        self.assertTrue(tools_enabled)
+        self.assertTrue(client.chat.call_args.kwargs["stream"])
+
+    def test_streaming_is_retried_without_stream_when_client_rejects_it(self):
+        config = loa_config.default_config()
+        client = Mock()
+        client.chat.side_effect = [
+            TypeError("unexpected keyword argument 'stream'"),
+            {"message": {"content": "Fallback response"}},
+        ]
+        with patch("loa_agent.build_system_prompt", return_value="system"):
+            message, _ = loa_agent._request_assistant_message(
+                config,
+                [{"role": "user", "content": "Hello"}],
+                client,
+                plain_chat=True,
+            )
+
+        self.assertEqual(message["content"], "Fallback response")
+        self.assertTrue(client.chat.call_args_list[0].kwargs["stream"])
+        self.assertNotIn("stream", client.chat.call_args_list[1].kwargs)
+
+    def test_cancellation_stops_stream_before_reading_another_chunk(self):
+        config = loa_config.default_config()
+        cancellation = loa_agent.AgentCancellation()
+        client = Mock()
+        read_next = Mock()
+
+        def chunks():
+            yield {"message": {"content": "First"}}
+            read_next()
+            yield {"message": {"content": "Second"}}
+
+        client.chat.return_value = chunks()
+
+        def cancel_after_first(_token):
+            cancellation.cancel()
+
+        with patch("loa_agent.build_system_prompt", return_value="system"):
+            with self.assertRaises(loa_agent.AgentCancelled):
+                loa_agent._request_assistant_message(
+                    config,
+                    [{"role": "user", "content": "Hello"}],
+                    client,
+                    cancellation=cancellation,
+                    on_token=cancel_after_first,
+                )
+
+        read_next.assert_not_called()
+
+
 class ImageGenerationTests(unittest.TestCase):
     def test_model_message_sends_images_and_extracted_text_without_model_filtering(self):
         config = loa_config.default_config()
