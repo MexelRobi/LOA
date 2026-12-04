@@ -1200,7 +1200,7 @@ class ChatManagerScreen(ModalScreen[None]):
                 ListView(*rows, id="saved_chats"),
                 Input(placeholder="Title for Rename", id="chat_title"),
                 Horizontal(
-                    Button("View" if self.hidden or self.archived else "Open / Switch", variant="primary", id="open_chat"),
+                    Button("View" if self.archived else "Open / Switch", variant="primary", id="open_chat"),
                     Button("New Chat", id="new_chat", disabled=self.hidden or self.archived),
                     Button("Rename", id="rename_chat"),
                     Button("Unhide" if self.hidden else "Hide", id="toggle_hidden_chat", disabled=self.archived),
@@ -1228,7 +1228,7 @@ class ChatManagerScreen(ModalScreen[None]):
         compact = (isinstance(self.app, LoaApp) and self.app.config is not None
                    and self.app.config.get("menu_icons", False)) or self.size.width < 85
         _resize_menu(self, "chat_manager_primary", {
-            "open_chat": ("View" if self.hidden or self.archived else "Open / Switch", "[>]"),
+            "open_chat": ("View" if self.archived else "Open / Switch", "[>]"),
             "new_chat": ("New Chat", "[+]"),
             "rename_chat": ("Rename", "[R]"),
             "toggle_hidden_chat": ("Unhide" if self.hidden else "Hide", "[H]"),
@@ -1268,7 +1268,7 @@ class ChatManagerScreen(ModalScreen[None]):
         try:
             if event.button.id == "open_chat":
                 loaded = load_chat_session(session["id"])
-                if loaded["hidden"] or loaded["archived"]:
+                if loaded["archived"]:
                     app.push_screen(ReadOnlyChatScreen(loaded))
                     return
                 app.pop_screen()
@@ -1430,8 +1430,8 @@ class ChatScreen(Screen):
         session: ChatSession,
     ) -> None:
         super().__init__()
-        if session["hidden"] or session["archived"]:
-            raise ValueError("Hidden and archived chats are read-only.")
+        if session["archived"]:
+            raise ValueError("Archived chats are read-only.")
         self.config = config
         configure_runtime_tools(config)
         self.session = session
@@ -1871,8 +1871,8 @@ class ChatScreen(Screen):
 
     def load_session(self, session: ChatSession) -> None:
         """Switch this screen to a saved or newly created chat."""
-        if session["hidden"] or session["archived"]:
-            raise ValueError("Hidden and archived chats are read-only.")
+        if session["archived"]:
+            raise ValueError("Archived chats are read-only.")
         self.session = session
         self.messages = [message.copy() for message in session["messages"]]
         self.pending_action = restore_pending_action(self.messages)

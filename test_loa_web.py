@@ -493,8 +493,8 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         _, private = self.request("/api/bootstrap", session="first")
         self.assertEqual(private["chat"]["title"], "Private")
         self.assertEqual(private["transcript"][0]["content"], "Secret")
-        self.assertTrue(private["read_only"])
-        self.assertFalse(private["running"])
+        self.assertFalse(private["read_only"])
+        self.assertTrue(private["running"])
         self.assertIsNone(private["pending_approval"])
         self.assertEqual(self.request(f"/api/sessions/{hidden['id']}", session="first")[0], 200)
 

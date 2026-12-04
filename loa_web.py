@@ -674,8 +674,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
 
     def _check_active_chat_id(self, payload: dict[str, Any]) -> None:
         session = self.server.state.session
-        if session and (session["hidden"] or session["archived"]):
-            raise WebChatConflictError("Hidden and archived chats are read-only.")
+        if session and session["archived"]:
+            raise WebChatConflictError("Archived chats are read-only.")
+        if session and session["hidden"] and not self._hidden_unlocked():
+            raise WebChatConflictError("Unlock hidden chats first.")
         if "chat_id" not in payload:
             return
         chat_id = payload["chat_id"]
@@ -689,8 +691,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(enabled, bool):
             raise ValueError("Allow All must be a boolean.")
         state = self.server.state
-        if enabled and state.session and (state.session["hidden"] or state.session["archived"]):
-            raise ValueError("Hidden and archived chats are read-only.")
+        if enabled and state.session and state.session["archived"]:
+            raise ValueError("Archived chats are read-only.")
+        if enabled and state.session and state.session["hidden"] and not self._hidden_unlocked():
+            raise ValueError("Unlock hidden chats first.")
         if enabled and state.pending_action and state.session:
             if not state.chat_operations.get(state.session["id"], {}).get("running"):
                 state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
@@ -1224,7 +1228,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if operation not in {"open"} and state.chat_operations.get(chat_id, {}).get("running"):
                 raise ValueError("Wait for this chat's operation to finish first.")
             if operation == "open":
-                if target["hidden"] or target["archived"]:
+                if target["archived"]:
                     self._deactivate_chat()
                     self._send_json(self._session_snapshot(target))
                     return
@@ -1272,6 +1276,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         self._send_json(
             {
                 "ok": True,
+                "read_only": False,
                 "active_chat_id": state.session["id"] if state.session else None,
                 "chat": (
                     {
@@ -1328,10 +1333,14 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
     def _session_snapshot(self, session: ChatSession | None) -> dict[str, Any]:
         state = self.server.state
         chat_id = session["id"] if session else None
-        read_only = bool(session and (session["hidden"] or session["archived"]))
+        read_only = bool(session and session["archived"])
         operation_status = self._operation_status(chat_id)
         active = state.session is not None and state.session["id"] == chat_id
-        if read_only and session is not None:
+        if session and session["hidden"] and not self._hidden_unlocked():
+            transcript = []
+            action = None
+            operation_status = {"running": False, "status": "", "error": None, "result": None}
+        elif read_only and session is not None:
             transcript = _session_transcript(session["messages"])
             action = None
             operation_status = {"running": False, "status": "", "error": None, "result": None}
@@ -1374,8 +1383,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _activate_chat(self, session: ChatSession, persist: bool = True) -> None:
-        if session["hidden"] or session["archived"]:
-            raise ValueError("Hidden and archived chats are read-only.")
+        if session["archived"]:
+            raise ValueError("Archived chats are read-only.")
         state = self.server.state
         state.session = session
         state.messages = [message.copy() for message in session["messages"]]

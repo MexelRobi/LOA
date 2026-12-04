@@ -117,17 +117,47 @@ class HiddenChatWebTests(HiddenChatTestCase):
         self.assertEqual(request("/api/chats", {"action": "unlock", "pin": "0000"})[0], 401)
         self.assertEqual(request("/api/chats", {"action": "unlock", "pin": "1234"})[0], 200)
         self.assertEqual(request("/api/chats?hidden=1")[1]["chats"][0]["id"], chat_id)
-        with patch.object(loa_web, "build_system_prompt") as prompt:
+        with patch.object(loa_web, "build_system_prompt", return_value="system") as prompt:
             status, result = request("/api/chats", {"action": "open", "chat_id": chat_id})
             self.assertEqual(status, 200)
-            self.assertTrue(result["read_only"])
+            self.assertFalse(result["read_only"])
             self.assertIn("Secret", str(result["transcript"]))
-            prompt.assert_not_called()
-        self.assertEqual(request("/api/history")[1]["transcript"], [])
+            prompt.assert_called_once()
+        self.assertIn("Secret", str(request("/api/history")[1]["transcript"]))
         self.assertEqual(request("/api/history", session="second")[1]["transcript"], [])
         self.assertEqual(request("/api/chats?hidden=1", session="second")[0], 403)
         self.assertEqual(request("/api/chats", {"action": "rename", "chat_id": chat_id,
                                                 "title": "Leaked"}, session="second")[0], 400)
+        state._runtime_ready.set()
+        reply_finished = threading.Event()
+
+        def reply(_config, messages, **_kwargs):
+            reply_finished.set()
+            return {
+                "history": [*messages, {"role": "assistant", "content": "Private reply"}],
+                "text": "Private reply",
+                "sources": [],
+                "action": None,
+                "command": None,
+                "command_reason": None,
+                "tasks": [],
+            }
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply):
+            status, result = request(
+                "/api/chat", {"chat_id": chat_id, "message": "Continue privately"}
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(reply_finished.wait(2))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                status, snapshot = request(f"/api/sessions/{chat_id}")
+                if not snapshot["running"]:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(status, 200)
+            self.assertFalse(snapshot["read_only"])
+            self.assertEqual(snapshot["transcript"][-1]["content"], "Private reply")
         self.assertEqual(request("/api/chats", {"action": "home"})[0], 200)
         self.assertEqual(request("/api/chats?hidden=1")[0], 403)
         self.assertEqual(request("/api/chats", {"action": "unlock", "pin": "1234"})[0], 200)
@@ -257,8 +287,14 @@ class HiddenChatTerminalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsInstance(app.screen, loa_ui.ChatManagerScreen)
                 self.assertEqual(app.screen.sessions[0]["id"], hidden_id)
                 await pilot.click("#open_chat")
-                self.assertIsInstance(app.screen, loa_ui.ReadOnlyChatScreen)
+                self.assertIsInstance(app.screen, loa_ui.ChatScreen)
                 self.assertEqual(app.screen.session["id"], hidden_id)
+                chat_screen = app.screen
+                with patch.object(loa_ui.ChatScreen, "_start_assistant_request"):
+                    chat_screen.query_one("#chat_input", loa_ui.Input).value = "Continue privately"
+                    await pilot.click("#send_message")
+                self.assertEqual(chat_screen.messages[-1]["content"], "Continue privately")
+                self.assertTrue(chat_screen.session["hidden"])
 
     async def test_terminal_archive_view_and_restore(self):
         with tempfile.TemporaryDirectory() as directory, \
