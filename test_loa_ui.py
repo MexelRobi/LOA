@@ -1,3 +1,4 @@
+import json
 import unittest
 import tempfile
 from pathlib import Path
@@ -60,6 +61,71 @@ class SkillTurnTests(unittest.TestCase):
 
 
 class FixedIdentitySettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cron_event_job_can_be_edited_and_saved(self):
+        job = {
+            "id": "cron-job-1",
+            "name": "Folder monitor",
+            "schedule": "",
+            "payload": "Review changed documents",
+            "one_time": False,
+            "run_once": False,
+            "completed": False,
+            "action_type": "prompt",
+            "auto_approve": True,
+            "trigger_type": "folder_change",
+            "trigger_config": {
+                "path": "~/Documents",
+                "pattern": "*.pdf",
+                "operations": ["create", "delete"],
+            },
+            "cooldown_seconds": 60,
+            "enabled": True,
+        }
+        config = loa_config.default_config()
+        with (
+            patch.object(loa_ui.mcp_manager, "ensure_configured"),
+            patch.object(loa_ui.cron_scheduler, "set_executor"),
+            patch.object(loa_ui, "list_chat_sessions", return_value=[]),
+            patch.object(loa_ui, "list_user_skills", return_value=[]),
+            patch.object(loa_ui, "load_about_me", return_value={}),
+            patch.object(loa_ui, "list_brain_entries", return_value=[]),
+            patch.object(loa_ui, "list_cron_jobs", return_value=[job]),
+            patch.object(loa_ui, "inspect_shell_session", return_value=[]),
+            patch.object(loa_ui, "update_cron_job") as update_job,
+        ):
+            app = loa_ui.LoaApp(config)
+            async with app.run_test(size=(160, 50)) as pilot:
+                await pilot.click("#home_settings")
+                settings = app.screen
+                settings.query_one("#settings-tabs").active = "cron-settings"
+                settings.query_one("#cron_jobs").index = 0
+                settings.query_one("#cron_edit").press()
+                await pilot.pause()
+
+                self.assertEqual(settings.editing_cron_job_id, job["id"])
+                self.assertEqual(settings.query_one("#cron_name").value, job["name"])
+                self.assertEqual(
+                    settings.query_one("#cron_trigger_type").value, "folder_change"
+                )
+                self.assertEqual(
+                    json.loads(settings.query_one("#cron_trigger_config").value),
+                    job["trigger_config"],
+                )
+                self.assertEqual(
+                    str(settings.query_one("#cron_create").label), "Save changes"
+                )
+
+                settings.query_one("#cron_create").press()
+                await pilot.pause()
+                self.assertIn("Update job", str(app.screen.query_one("#confirmation_message").render()))
+                app.screen.query_one("#confirm_yes").press()
+                await pilot.pause()
+
+                update_job.assert_called_once()
+                self.assertEqual(update_job.call_args.args[0], job["id"])
+                self.assertEqual(update_job.call_args.kwargs["trigger_config"], job["trigger_config"])
+                self.assertIsNone(settings.editing_cron_job_id)
+
     async def test_initial_setup_saves_model_with_fixed_identity(self):
         with (
             patch.object(loa_ui.mcp_manager, "ensure_configured"),
@@ -97,9 +163,8 @@ class FixedIdentitySettingsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(str(app.screen.query_one("#home_settings").label), "[S]")
                 self.assertEqual(app.screen.query_one("#home_settings").tooltip, "Settings")
 
-    async def test_brain_delete_uses_icon_setting(self):
+    async def test_delete_buttons_are_icon_only(self):
         config = loa_config.default_config()
-        config["menu_icons"] = True
         with (
             patch.object(loa_ui.mcp_manager, "ensure_configured"),
             patch.object(loa_ui.cron_scheduler, "set_executor"),
@@ -112,9 +177,20 @@ class FixedIdentitySettingsTests(unittest.IsolatedAsyncioTestCase):
             app = loa_ui.LoaApp(config)
             async with app.run_test(size=(160, 50)) as pilot:
                 await pilot.click("#home_settings")
-                button = app.screen.query_one("#brain_delete")
+                for button_id, tooltip in (
+                    ("#brain_delete", "Delete selected"),
+                    ("#cron_delete", "Delete selected"),
+                    ("#delete_skill", "Delete selected skill"),
+                ):
+                    button = app.screen.query_one(button_id)
+                    self.assertEqual(str(button.label), "[X]")
+                    self.assertEqual(button.tooltip, tooltip)
+                await pilot.click("#cancel_settings")
+                app.push_screen(loa_ui.ChatManagerScreen())
+                await pilot.pause()
+                button = app.screen.query_one("#delete_chat")
                 self.assertEqual(str(button.label), "[X]")
-                self.assertEqual(button.tooltip, "Delete selected")
+                self.assertEqual(button.tooltip, "Delete")
 
     async def test_delete_skill_confirms_and_removes_state(self):
         with tempfile.TemporaryDirectory() as directory:

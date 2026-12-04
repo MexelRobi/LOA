@@ -67,6 +67,7 @@ from loa_cron import (
     toggle_cron_job,
     update_cron_job,
 )
+from loa_shell import shell_sessions
 from loa_config import (
     AssistantConfig,
     build_system_prompt,
@@ -553,6 +554,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"profile": load_about_me()})
             elif path == "/api/cronjobs":
                 self._send_json({"jobs": list_cron_jobs()})
+            elif path == "/api/shell-sessions":
+                self._send_json({"sessions": shell_sessions.inspect(action="list")})
             elif path.startswith("/api/cronjobs/") and path.endswith("/history"):
                 job_id = path.removeprefix("/api/cronjobs/").removesuffix("/history").strip("/")
                 self._send_json(
@@ -578,6 +581,17 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 return
             if not self._authorized():
                 self._send_json({"error": "Unauthorized"}, status=401)
+                return
+            event_match = re.fullmatch(r"/api/events/([A-Za-z0-9_.-]{1,80})", path)
+            if event_match is not None:
+                started = cron_scheduler.trigger_external_event(
+                    event_match.group(1),
+                    payload,
+                )
+                self._send_json(
+                    {"ok": True, "event_name": event_match.group(1), "started_jobs": started},
+                    status=202,
+                )
                 return
             if path == "/api/image-gen/check":
                 with self.server.state.request_lock():
@@ -1112,14 +1126,25 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
     def _handle_cronjobs(self, payload: dict[str, Any]) -> None:
         operation = payload.get("action")
         if operation == "create":
+            trigger_type = payload.get("trigger_type", "schedule")
+            schedule_value = payload.get("schedule")
+            if trigger_type == "schedule":
+                schedule_value = _required_string(payload, "schedule")
+            elif schedule_value is None:
+                schedule_value = ""
+            if not isinstance(schedule_value, str):
+                raise ValueError("Cronjob schedule must be text.")
             job = create_cron_job(
                 _required_string(payload, "name"),
-                _required_string(payload, "schedule"),
+                schedule_value,
                 _required_string(payload, "payload"),
                 one_time=payload.get("one_time"),
                 run_once=payload.get("run_once"),
                 action_type=payload.get("action_type", "prompt"),
                 auto_approve=payload.get("auto_approve", True),
+                trigger_type=trigger_type,
+                trigger_config=payload.get("trigger_config"),
+                cooldown_seconds=payload.get("cooldown_seconds", 60),
             )
         elif operation == "update":
             job_id = _required_string(payload, "job_id")
@@ -1132,6 +1157,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 run_once=payload.get("run_once"),
                 action_type=_optional_string(payload, "action_type"),
                 auto_approve=payload.get("auto_approve"),
+                trigger_type=_optional_string(payload, "trigger_type"),
+                trigger_config=payload.get("trigger_config"),
+                cooldown_seconds=payload.get("cooldown_seconds"),
             )
         elif operation == "toggle":
             enabled = payload.get("enabled")

@@ -91,8 +91,10 @@ from loa_cron import (
     get_cron_job_history,
     list_cron_jobs,
     toggle_cron_job,
+    update_cron_job,
 )
 from loa_agent import run_scheduled_prompt
+from loa_shell import inspect_shell_session
 from loa_mcp import mcp_manager
 from loa_skills import (
     activate_skill_command,
@@ -124,13 +126,63 @@ LOA_THEME = Theme(
 )
 
 
-def _resize_menu(screen: Screen, menu_id: str, labels: dict[str, tuple[str, str]], compact: bool) -> None:
+def _resize_menu(
+    screen: Screen,
+    menu_id: str,
+    labels: dict[str, tuple[str, str]],
+    compact: bool,
+    icon_only: set[str] | None = None,
+) -> None:
     menu = screen.query_one(f"#{menu_id}")
     menu.set_class(compact, "compact-menu")
+    icon_only = icon_only or set()
     for button_id, (label, icon) in labels.items():
         button = screen.query_one(f"#{button_id}", Button)
-        button.label = Text(icon if compact else label)
-        button.tooltip = label
+        button.label = Text(icon if compact or button_id in icon_only else label)
+        button.tooltip = label[len(icon) + 1:] if label.startswith(f"{icon} ") else label
+
+
+def _cron_trigger_label(job: dict[str, object]) -> str:
+    trigger_type = str(job.get("trigger_type", "schedule"))
+    config = job.get("trigger_config")
+    config = config if isinstance(config, dict) else {}
+    if trigger_type == "folder_new_file":
+        return f"Folder: New File ({config.get('path', '~/Downloads')}, {config.get('pattern', '*')})"
+    if trigger_type == "folder_change":
+        operations = config.get("operations")
+        if not isinstance(operations, list) or not operations or any(
+            not isinstance(operation, str) for operation in operations
+        ):
+            operations = ["create", "modify", "delete", "rename"]
+        return (
+            f"Folder Changes ({config.get('path', '~/Downloads')}, "
+            f"{config.get('pattern', '*')}; operations: {', '.join(operations)})"
+        )
+    if trigger_type == "device_connected":
+        return f"Device Connected ({config.get('match', 'iPhone')})"
+    if trigger_type == "webhook":
+        return f"Webhook ({config.get('event_name', 'custom_event')})"
+    return f"Schedule (Cron): {job.get('schedule', '')}"
+
+
+_CRON_TRIGGER_CONFIGS = {
+    "schedule": (
+        "Cron expression or @every 15m",
+        "Schedule uses a five-field cron expression or interval.",
+    ),
+    "folder_change": (
+        '{"path":"~/Downloads","pattern":"*","operations":["create","modify","delete","rename"]}',
+        "Folder Changes configuration JSON; operations: create, modify, delete, rename.",
+    ),
+    "device_connected": (
+        '{"match":"iPhone"}',
+        "Device Connected configuration JSON.",
+    ),
+    "webhook": (
+        '{"event_name":"custom_event"}',
+        "Webhook configuration JSON.",
+    ),
+}
 
 
 class SettingsScreen(Screen):
@@ -146,6 +198,9 @@ class SettingsScreen(Screen):
         self.editing_skill_name: str | None = None
         self.brain_entries: list[dict[str, object]] = []
         self.cron_jobs: list[dict[str, object]] = []
+        self.shell_sessions: list[dict[str, object]] = []
+        self.editing_cron_job_id: str | None = None
+        self._programmatic_cron_trigger_type: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -227,7 +282,7 @@ class SettingsScreen(Screen):
                                 yield Input(value="fact", placeholder="Category", id="brain_category")
                                 yield Horizontal(
                                     Button("Add memory", id="brain_add"),
-                                    Button("Delete selected", id="brain_delete"),
+                                    Button(Text("[X]"), id="brain_delete"),
                                     id="brain_actions",
                                 )
                                 yield Label("", id="brain_status")
@@ -239,23 +294,51 @@ class SettingsScreen(Screen):
                                     "cron or @every 15m."
                                 )
                                 yield ListView(
-                                    *[
-                                        ListItem(Static(
-                                            f"{job['name']}"
-                                            f"{' | [ONE-TIME]' if job['one_time'] else ''} | "
-                                            f"{'Completed' if job['completed'] else job['schedule']} | "
-                                            f"{'enabled' if job['enabled'] else 'disabled'} | "
-                                            f"Action: {job['action_type']} | "
-                                            f"Pre-approved: {'Yes' if job['auto_approve'] else 'No'}\n"
-                                            f"{job['payload']}",
-                                            markup=False,
-                                        ))
-                                        for job in self.cron_jobs
-                                    ],
+                                    *(
+                                        [
+                                            ListItem(Static(
+                                                f"{job['name']}"
+                                                f"{' | [ONE-TIME]' if job['one_time'] else ''} | "
+                                                f"{'Completed' if job['completed'] else _cron_trigger_label(job)} | "
+                                                f"{'Enabled' if job['enabled'] else 'Disabled'} | "
+                                                f"Action: {job['action_type']} | "
+                                                f"Pre-approved: {'Yes' if job['auto_approve'] else 'No'} | "
+                                                f"Cooldown: {job['cooldown_seconds']} seconds\n"
+                                                f"{job['payload']}",
+                                                markup=False,
+                                            ))
+                                            for job in self.cron_jobs
+                                        ]
+                                        or [ListItem(Static("No jobs configured.", markup=False))]
+                                    ),
                                     id="cron_jobs",
                                 )
                                 yield Input(placeholder="Job name", id="cron_name")
                                 yield Input(placeholder="Cron expression or @every 15m", id="cron_schedule")
+                                yield Select(
+                                    [
+                                        ("Schedule (Cron)", "schedule"),
+                                        ("Folder Changes", "folder_change"),
+                                        ("Device Connected", "device_connected"),
+                                        ("Webhook", "webhook"),
+                                    ],
+                                    value="schedule",
+                                    id="cron_trigger_type",
+                                )
+                                yield Label(
+                                    "Event configuration JSON; examples are shown when selecting a trigger.",
+                                    id="cron_trigger_config_label",
+                                )
+                                yield Input(
+                                    value="{}",
+                                    placeholder='{"path":"~/Downloads","pattern":"*"}',
+                                    id="cron_trigger_config",
+                                )
+                                yield Input(
+                                    value="60",
+                                    placeholder="Cooldown in seconds",
+                                    id="cron_cooldown",
+                                )
                                 yield TextArea("", id="cron_payload")
                                 yield Select(
                                     [("Prompt", "prompt"), ("Shell script (zsh)", "shell")],
@@ -273,12 +356,24 @@ class SettingsScreen(Screen):
                                 )
                                 yield Horizontal(
                                     Button("Create job", id="cron_create"),
+                                    Button("Cancel edit", id="cron_cancel_edit", disabled=True),
+                                    Button("Edit selected", id="cron_edit"),
+                                )
+                                yield Horizontal(
                                     Button("Toggle selected", id="cron_toggle"),
-                                    Button("Delete selected", variant="error", id="cron_delete"),
+                                    Button(Text("[X]"), variant="error", id="cron_delete"),
                                     Button("Run now", id="cron_run"),
                                     Button("View history", id="cron_history_button"),
                                 )
                                 yield Label("", id="cron_status")
+                        with TabPane("Shell sessions", id="shell-session-settings"):
+                            with VerticalScroll(classes="settings-tab-scroll"):
+                                yield Label(
+                                    "Persistent shell sessions keep their working directory, "
+                                    "environment, and running processes between approved commands."
+                                )
+                                yield ListView(id="shell_sessions")
+                                yield Button("Refresh sessions", id="shell_sessions_refresh")
                         with TabPane("Skills", id="skills-settings"):
                             with VerticalScroll(classes="settings-tab-scroll"):
                                 yield Label("Installed skill toggles:")
@@ -305,7 +400,11 @@ class SettingsScreen(Screen):
                                 yield TextArea("", id="edit_skill_content")
                                 yield Checkbox("Command only", id="edit_skill_command_only")
                                 yield Button("Save skill", id="save_skill")
-                                yield Button("Delete selected skill", variant="error", id="delete_skill")
+                                yield Button(
+                                    Text("[X]"),
+                                    variant="error",
+                                    id="delete_skill",
+                                )
                                 yield Input(placeholder="New Markdown skill name", id="new_skill_name")
                                 yield TextArea("", id="new_skill_content")
                                 yield Checkbox("Command only", id="new_skill_command_only")
@@ -416,6 +515,10 @@ class SettingsScreen(Screen):
 
     def on_mount(self) -> None:
         self._resize_brain_actions()
+        self.query_one("#cron_delete", Button).tooltip = "Delete selected"
+        self.query_one("#delete_skill", Button).tooltip = "Delete selected skill"
+        self._refresh_shell_sessions()
+        self.set_interval(3, self._refresh_shell_sessions)
 
     def on_resize(self, event: Resize) -> None:
         self._resize_brain_actions()
@@ -423,8 +526,8 @@ class SettingsScreen(Screen):
     def _resize_brain_actions(self) -> None:
         _resize_menu(self, "brain_actions", {
             "brain_add": ("Add memory", "[+]"),
-            "brain_delete": ("Delete selected", "[X]"),
-        }, self.config.get("menu_icons", False) or self.size.width < 65)
+            "brain_delete": ("[X] Delete selected", "[X]"),
+        }, self.config.get("menu_icons", False) or self.size.width < 65, {"brain_delete"})
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel_settings":
@@ -575,6 +678,16 @@ class SettingsScreen(Screen):
             except (OSError, RuntimeError, ValueError) as error:
                 self.query_one("#settings_error", Label).update(str(error))
             return
+        if event.button.id == "cron_cancel_edit":
+            self._reset_cron_form()
+            return
+        if event.button.id == "cron_edit":
+            index = self.query_one("#cron_jobs", ListView).index
+            if index is None or index >= len(self.cron_jobs):
+                self.query_one("#cron_status", Label).update("Select a job first.")
+                return
+            self._begin_cron_edit(self.cron_jobs[index])
+            return
         if event.button.id == "brain_add":
             try:
                 add_brain_entry(
@@ -598,8 +711,23 @@ class SettingsScreen(Screen):
                 self.query_one("#brain_status", Label).update(str(error))
             return
         if event.button.id == "cron_create":
-            name = self.query_one("#cron_name", Input).value.strip()
-            schedule = self.query_one("#cron_schedule", Input).value.strip()
+            try:
+                name = self.query_one("#cron_name", Input).value.strip()
+                trigger_type = str(self.query_one("#cron_trigger_type", Select).value)
+                schedule = self.query_one("#cron_schedule", Input).value.strip()
+                trigger_config = json.loads(
+                    self.query_one("#cron_trigger_config", Input).value or "{}"
+                )
+                if not isinstance(trigger_config, dict):
+                    raise ValueError("Cronjob trigger configuration must be a JSON object.")
+                cooldown_seconds = int(
+                    self.query_one("#cron_cooldown", Input).value or "60"
+                )
+            except (ValueError, json.JSONDecodeError) as error:
+                self.query_one("#cron_status", Label).update(
+                    f"Invalid trigger configuration: {error}"
+                )
+                return
             payload = self.query_one("#cron_payload", TextArea).text.strip()
             one_time = self.query_one("#cron_one_time", Checkbox).value
             action_type = str(self.query_one("#cron_action_type", Select).value)
@@ -608,25 +736,41 @@ class SettingsScreen(Screen):
                 "Yes (runs automatically without further prompts)"
                 if auto_approve else "No"
             )
+            job_id = self.editing_cron_job_id
+            operation_label = "Update" if job_id else "Create"
             self.app.push_screen(
                 ConfirmationScreen(
-                    f"Create scheduled job '{name}'?\n\nSchedule: {schedule}\n"
+                    f"{operation_label} job '{name}'?\n\n"
+                    f"Trigger: {_cron_trigger_label({'trigger_type': trigger_type, 'trigger_config': trigger_config, 'schedule': schedule})}\n"
+                    f"Cooldown: {cooldown_seconds} seconds\n"
                     f"Target action / prompt: {payload}\n"
                     f"Action type: {action_type}\n"
                     f"Pre-approved execution: {approval_label}\n"
                     f"One-time: {'[ONE-TIME] Yes; disable after first execution' if one_time else 'No'}\n\n"
                     "WARNING: If approved, it will run automatically in the background."
                 ),
-                lambda approved: self._create_cron_job(
-                    name, schedule, payload, one_time, action_type, auto_approve
+                lambda approved: self._save_cron_job(
+                    name,
+                    schedule if trigger_type == "schedule" else "",
+                    payload,
+                    one_time,
+                    action_type,
+                    auto_approve,
+                    trigger_type,
+                    trigger_config,
+                    cooldown_seconds,
+                    job_id,
                 )
                 if approved else None,
             )
             return
+        if event.button.id == "shell_sessions_refresh":
+            self._refresh_shell_sessions()
+            return
         if event.button.id in {"cron_toggle", "cron_delete", "cron_run", "cron_history_button"}:
             index = self.query_one("#cron_jobs", ListView).index
             if index is None or index >= len(self.cron_jobs):
-                self.query_one("#cron_status", Label).update("Select a scheduled job first.")
+                self.query_one("#cron_status", Label).update("Select a job first.")
                 return
             job = self.cron_jobs[index]
             job_id = str(job["id"])
@@ -651,10 +795,20 @@ class SettingsScreen(Screen):
                     self.query_one("#cron_status", Label).update(str(error))
                 return
             operation = event.button.id.removeprefix("cron_")
+            operation_label = {
+                "toggle": "Disable" if job["enabled"] else "Enable",
+                "delete": "Delete",
+                "run": "Run",
+            }[operation]
             self.app.push_screen(
                 ConfirmationScreen(
-                    f"{operation.capitalize()} scheduled job '{job['name']}'?\n\n"
-                    f"Schedule: {job['schedule']}\nTarget action / prompt: {job['payload']}\n\n"
+                    f"{operation_label} job '{job['name']}'?\n\n"
+                    f"Trigger: {_cron_trigger_label(job)}\n"
+                    f"Cooldown: {job['cooldown_seconds']} seconds\n"
+                    f"Action type: {job['action_type']}\n"
+                    f"Pre-approved execution: "
+                    f"{'Yes (runs automatically without further prompts)' if job['auto_approve'] else 'No'}\n"
+                    f"Target action / prompt: {job['payload']}\n\n"
                     f"One-time: {'[ONE-TIME] Yes' if job['one_time'] else 'No'}\n"
                     "WARNING: An enabled job runs automatically in the background."
                 ),
@@ -817,6 +971,12 @@ class SettingsScreen(Screen):
             self.query_one("#settings_error", Label).update(str(error))
 
     def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "cron_trigger_type" and isinstance(event.value, str):
+            if self._programmatic_cron_trigger_type == event.value:
+                self._programmatic_cron_trigger_type = None
+                return
+            self._set_cron_trigger_fields(event.value)
+            return
         if event.select.id != "image_gen_provider" or not isinstance(event.value, str):
             return
         default_models = {
@@ -827,6 +987,16 @@ class SettingsScreen(Screen):
         current_model = self.query_one("#image_gen_model", Input).value.strip()
         if current_model in default_models.values():
             self.query_one("#image_gen_model", Input).value = default_models[event.value]
+
+    def _set_cron_trigger_fields(self, trigger_type: str) -> None:
+        placeholder, label = _CRON_TRIGGER_CONFIGS.get(
+            trigger_type, _CRON_TRIGGER_CONFIGS["schedule"]
+        )
+        self.query_one("#cron_schedule", Input).disabled = trigger_type != "schedule"
+        config = self.query_one("#cron_trigger_config", Input)
+        config.placeholder = placeholder
+        config.value = "{}" if trigger_type == "schedule" else placeholder
+        self.query_one("#cron_trigger_config_label", Label).update(label)
 
     def _refresh_brain_entries(self, query: str = "") -> None:
         try:
@@ -850,21 +1020,74 @@ class SettingsScreen(Screen):
         self.cron_jobs = list_cron_jobs()
         list_view = self.query_one("#cron_jobs", ListView)
         list_view.clear()
+        if not self.cron_jobs:
+            list_view.append(ListItem(Static("No jobs configured.", markup=False)))
+            return
         list_view.extend(
             ListItem(Static(
                 f"{job['name']}"
                 f"{' | [ONE-TIME]' if job['one_time'] else ''} | "
-                f"{'Completed' if job['completed'] else job['schedule']} | "
-                f"{'enabled' if job['enabled'] else 'disabled'} | "
+                f"{'Completed' if job['completed'] else _cron_trigger_label(job)} | "
+                f"{'Enabled' if job['enabled'] else 'Disabled'} | "
                 f"Action: {job['action_type']} | "
-                f"Pre-approved: {'Yes' if job['auto_approve'] else 'No'}\n"
+                f"Pre-approved: {'Yes' if job['auto_approve'] else 'No'} | "
+                f"Cooldown: {job['cooldown_seconds']} seconds\n"
                 f"{job['payload']}",
                 markup=False,
             ))
             for job in self.cron_jobs
         )
 
-    def _create_cron_job(
+    def _begin_cron_edit(self, job: dict[str, object]) -> None:
+        self.editing_cron_job_id = str(job["id"])
+        trigger_type = str(job.get("trigger_type", "schedule"))
+        trigger_config = job.get("trigger_config")
+        trigger_config = dict(trigger_config) if isinstance(trigger_config, dict) else {}
+        if trigger_type == "folder_new_file":
+            trigger_type = "folder_change"
+            trigger_config.setdefault("operations", ["create"])
+
+        self.query_one("#cron_name", Input).value = str(job["name"])
+        self.query_one("#cron_schedule", Input).value = str(job.get("schedule", ""))
+        trigger_select = self.query_one("#cron_trigger_type", Select)
+        if trigger_select.value != trigger_type:
+            self._programmatic_cron_trigger_type = trigger_type
+        trigger_select.value = trigger_type
+        self._set_cron_trigger_fields(trigger_type)
+        self.query_one("#cron_trigger_config", Input).value = json.dumps(
+            trigger_config, ensure_ascii=False
+        )
+        self.query_one("#cron_cooldown", Input).value = str(job.get("cooldown_seconds", 60))
+        self.query_one("#cron_payload", TextArea).text = str(job["payload"])
+        self.query_one("#cron_action_type", Select).value = str(
+            job.get("action_type", "prompt")
+        )
+        self.query_one("#cron_auto_approve", Checkbox).value = bool(
+            job.get("auto_approve", True)
+        )
+        self.query_one("#cron_one_time", Checkbox).value = bool(
+            job.get("one_time", job.get("run_once", False))
+        )
+        self.query_one("#cron_create", Button).label = "Save changes"
+        self.query_one("#cron_cancel_edit", Button).disabled = False
+        self.query_one("#cron_status", Label).update(f"Editing job: {job['name']}")
+
+    def _reset_cron_form(self) -> None:
+        self.editing_cron_job_id = None
+        self._programmatic_cron_trigger_type = None
+        self.query_one("#cron_name", Input).value = ""
+        self.query_one("#cron_schedule", Input).value = ""
+        self.query_one("#cron_trigger_type", Select).value = "schedule"
+        self._set_cron_trigger_fields("schedule")
+        self.query_one("#cron_cooldown", Input).value = "60"
+        self.query_one("#cron_payload", TextArea).text = ""
+        self.query_one("#cron_action_type", Select).value = "prompt"
+        self.query_one("#cron_auto_approve", Checkbox).value = True
+        self.query_one("#cron_one_time", Checkbox).value = False
+        self.query_one("#cron_create", Button).label = "Create job"
+        self.query_one("#cron_cancel_edit", Button).disabled = True
+
+    def _save_cron_job(
         self,
         name: str,
         schedule: str,
@@ -872,25 +1095,68 @@ class SettingsScreen(Screen):
         one_time: bool,
         action_type: str,
         auto_approve: bool,
+        trigger_type: str,
+        trigger_config: dict[str, object],
+        cooldown_seconds: int,
+        job_id: str | None = None,
     ) -> None:
         try:
-            job = create_cron_job(
-                name,
-                schedule,
-                payload,
-                one_time=one_time,
-                action_type=action_type,
-                auto_approve=auto_approve,
-            )
-            self.cron_jobs.insert(0, job)
+            if job_id:
+                update_cron_job(
+                    job_id,
+                    name=name,
+                    schedule=schedule,
+                    payload=payload,
+                    one_time=one_time,
+                    action_type=action_type,
+                    auto_approve=auto_approve,
+                    trigger_type=trigger_type,
+                    trigger_config=trigger_config,
+                    cooldown_seconds=cooldown_seconds,
+                )
+            else:
+                create_cron_job(
+                    name,
+                    schedule,
+                    payload,
+                    one_time=one_time,
+                    action_type=action_type,
+                    auto_approve=auto_approve,
+                    trigger_type=trigger_type,
+                    trigger_config=trigger_config,
+                    cooldown_seconds=cooldown_seconds,
+                )
             self._refresh_cron_jobs()
+            self._reset_cron_form()
             self.query_one("#cron_status", Label).update(
-                "One-time job saved; it disables after its first execution."
-                if one_time
-                else "Scheduled job saved; it runs automatically while the LOA web service is running."
+                f"Job {'updated' if job_id else 'created'}."
             )
         except (OSError, RuntimeError, ValueError) as error:
             self.query_one("#cron_status", Label).update(str(error))
+
+    def _refresh_shell_sessions(self) -> None:
+        try:
+            sessions = inspect_shell_session("list")
+            self.shell_sessions = sessions if isinstance(sessions, list) else []
+            list_view = self.query_one("#shell_sessions", ListView)
+            list_view.clear()
+            if not self.shell_sessions:
+                list_view.append(ListItem(Static("No active shell sessions.", markup=False)))
+                return
+            list_view.extend(
+                ListItem(Static(
+                    f"{session['session_name']} | {session['status']} | "
+                    f"{session['pwd'] or 'Working directory unavailable'}\n"
+                    f"{session['output'] or 'No output captured.'}",
+                    markup=False,
+                ))
+                for session in self.shell_sessions
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            self.query_one("#shell_sessions", ListView).clear()
+            self.query_one("#shell_sessions", ListView).append(
+                ListItem(Static(f"Could not read shell sessions: {error}", markup=False))
+            )
 
     def _apply_cron_action(self, operation: str, job_id: str, enabled: bool) -> None:
         try:
@@ -1209,7 +1475,7 @@ class ChatManagerScreen(ModalScreen[None]):
                 ),
                 Horizontal(
                     Button("Restore" if self.archived else "Archive", id="archive_chat", disabled=self.hidden),
-                    Button("Delete", variant="error", id="delete_chat"),
+                    Button(Text("[X]"), variant="error", id="delete_chat"),
                     Button("Close", id="close_chat_manager"),
                     classes="buttons",
                     id="chat_manager_secondary",
@@ -1235,9 +1501,9 @@ class ChatManagerScreen(ModalScreen[None]):
         }, compact)
         _resize_menu(self, "chat_manager_secondary", {
             "archive_chat": ("Restore" if self.archived else "Archive", "[A]"),
-            "delete_chat": ("Delete", "[X]"),
+            "delete_chat": ("[X] Delete", "[X]"),
             "close_chat_manager": ("Close", "[-]"),
-        }, compact)
+        }, compact, {"delete_chat"})
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         app = self.app
@@ -2206,6 +2472,37 @@ class LoaApp(App[None]):
     }
     Label {
         margin-top: 1;
+    }
+    ToggleButton {
+        border: round $panel;
+        padding: 0 1;
+        background: $surface;
+    }
+    ToggleButton > .toggle--button {
+        color: $foreground;
+        background: $panel;
+    }
+    ToggleButton.-on > .toggle--button {
+        color: $background;
+        background: $accent;
+    }
+    ToggleButton:focus {
+        border: round $accent;
+    }
+    Select {
+        color: $foreground;
+    }
+    Select > SelectCurrent {
+        border: round $panel;
+        background: $surface;
+    }
+    Select:focus > SelectCurrent {
+        border: round $accent;
+        background: $surface;
+    }
+    Select > SelectOverlay {
+        border: round $accent;
+        background: $surface;
     }
     TextArea {
         height: 8;

@@ -119,7 +119,15 @@ const elements = {
   brainStatus: document.querySelector("#brain-status"),
   cronjobsList: document.querySelector("#cronjobs-list"),
   cronName: document.querySelector("#cron-name"),
+  cronTriggerType: document.querySelector("#cron-trigger-type"),
+  cronScheduleField: document.querySelector("#cron-schedule-field"),
   cronSchedule: document.querySelector("#cron-schedule"),
+  cronTriggerConfig: document.querySelector("#cron-trigger-config"),
+  cronFolderPath: document.querySelector("#cron-folder-path"),
+  cronFolderPattern: document.querySelector("#cron-folder-pattern"),
+  cronDeviceMatch: document.querySelector("#cron-device-match"),
+  cronWebhookEvent: document.querySelector("#cron-webhook-event"),
+  cronCooldown: document.querySelector("#cron-cooldown"),
   cronPayload: document.querySelector("#cron-payload"),
   cronActionType: document.querySelector("#cron-action-type"),
   cronAutoApprove: document.querySelector("#cron-auto-approve"),
@@ -137,9 +145,18 @@ const elements = {
   loginForm: document.querySelector("#login-form"),
   webPassword: document.querySelector("#web-password"),
   loginStatus: document.querySelector("#login-status"),
+  shellSessionsPanel: document.querySelector("#shell-sessions-panel"),
+  shellSessionsCount: document.querySelector("#shell-sessions-count"),
+  shellSessionsList: document.querySelector("#shell-sessions-list"),
+  settingsShellSessionsPanel: document.querySelector('[data-settings-panel="shell-sessions"]'),
+  settingsShellSessionsCount: document.querySelector("#settings-shell-sessions-count"),
+  settingsShellSessionsList: document.querySelector("#settings-shell-sessions-list"),
+  settingsShellSessionsStatus: document.querySelector("#settings-shell-sessions-status"),
+  settingsShellSessionsRefresh: document.querySelector("#settings-shell-sessions-refresh"),
 };
 
 let configured = false;
+let shellSessionRefreshInFlight = false;
 let chatBusy = false;
 let defaultOllamaHost = "http://127.0.0.1:11434";
 let commandPending = false;
@@ -773,7 +790,7 @@ elements.imageLightbox.addEventListener("click", (event) => {
 function pendingActionText(action) {
   const sections = [`Reason: ${action.reason || "Review this action before approving it."}`];
   if (action.type === "shell_command") {
-    sections.push(`Command:\n${action.command || ""}`);
+    sections.push(`Shell session: ${action.shell_session || "default"}\nCommand:\n${action.command || ""}`);
   } else if (action.type === "applescript") {
     sections.push(`AppleScript:\n${action.script || ""}`);
   } else if (action.type === "file_write") {
@@ -795,7 +812,7 @@ function pendingActionText(action) {
       : "";
     const preApproved = args.auto_approve !== false;
     sections.push(
-      `Operation: ${args.operation || "scheduled job"}\nName: ${args.name || "existing job"}\nSchedule: ${args.schedule || "not specified"}\nTarget action / prompt:\n${args.payload || "Not specified"}\nAction type: ${args.action_type || "prompt"}\nPre-approved execution: ${
+      `Operation: ${args.operation || "scheduled job"}\nName: ${args.name || "existing job"}\nTrigger: ${cronTriggerDescription(args)}\nCooldown: ${args.cooldown_seconds ?? 60} seconds\nTarget action / prompt:\n${args.payload || "Not specified"}\nAction type: ${args.action_type || "prompt"}\nPre-approved execution: ${
         preApproved ? "Yes (runs automatically without further prompts)" : "No"
       }\n${args.one_time || args.run_once ? "[ONE-TIME] Yes; disable after first execution." : "One-time: No"}${enabledState}\n\nWARNING: If approved, this job may run automatically in the background.`,
     );
@@ -920,6 +937,9 @@ function selectSettingsTab(name) {
   }
   for (const panel of elements.settingsPanel.querySelectorAll("[data-settings-panel]")) {
     panel.hidden = panel.dataset.settingsPanel !== name;
+  }
+  if (name === "shell-sessions") {
+    void refreshShellSessions();
   }
 }
 
@@ -1080,7 +1100,7 @@ function renderBrainEntries(entries) {
     text.append(content, meta);
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "quiet-button";
+    remove.className = "quiet-button always-icon-button";
     remove.textContent = "Delete";
     remove.dataset.deleteBrain = entry.id;
     addButtonIcon(remove, menuIcons["chat-delete"], "Delete memory");
@@ -1102,17 +1122,20 @@ function renderCronJobs(jobs) {
     const name = document.createElement("strong");
     name.textContent = job.name;
     const schedule = document.createElement("small");
-    schedule.textContent = `${job.completed ? "Completed" : job.enabled ? "Enabled" : "Disabled"} · ${job.schedule}`;
+    schedule.textContent = `${job.completed ? "Completed" : job.enabled ? "Enabled" : "Disabled"} · ${cronTriggerDescription(job)}`;
+    const triggerBadge = document.createElement("span");
+    triggerBadge.className = "cron-trigger-badge";
+    triggerBadge.textContent = cronTriggerLabel(job.trigger_type);
     const execution = document.createElement("small");
     execution.textContent = `Action: ${job.action_type || "prompt"} · Pre-approved execution: ${
       job.auto_approve ? "Yes (runs automatically without further prompts)" : "No"
-    }`;
+    } · Cooldown: ${job.cooldown_seconds ?? 60}s`;
     const oneTimeBadge = document.createElement("span");
     oneTimeBadge.className = "cron-one-time-badge";
     oneTimeBadge.textContent = "One-time";
     const action = document.createElement("p");
     action.textContent = job.payload;
-    details.append(name, schedule, execution);
+    details.append(name, triggerBadge, schedule, execution);
     if (job.one_time || job.run_once) {
       details.append(oneTimeBadge);
     }
@@ -1128,7 +1151,9 @@ function renderCronJobs(jobs) {
     ]) {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "quiet-button";
+      button.className = operation === "delete"
+        ? "quiet-button always-icon-button"
+        : "quiet-button";
       button.textContent = label;
       button.dataset.cronAction = operation;
       button.dataset.jobId = job.id;
@@ -1149,6 +1174,177 @@ function renderCronJobs(jobs) {
     elements.cronjobsList.append(row);
   }
 }
+
+function cronTriggerLabel(type) {
+  return ({
+    schedule: "Schedule (Cron)",
+    folder_new_file: "Folder: New File",
+    folder_change: "Folder Changes",
+    device_connected: "Device Connected",
+    webhook: "Webhook",
+  })[type] || "Schedule (Cron)";
+}
+
+function cronTriggerDescription(job) {
+  const config = job.trigger_config || {};
+  switch (job.trigger_type || "schedule") {
+    case "folder_new_file":
+      return `Folder: New File · ${config.path || "~/Downloads"} · ${config.pattern || "*"}`;
+    case "folder_change": {
+      const operations = Array.isArray(config.operations)
+        ? config.operations.join(", ")
+        : "create, modify, delete, rename";
+      return `Folder Changes · ${config.path || "~/Downloads"} · ${config.pattern || "*"} · ${operations}`;
+    }
+    case "device_connected":
+      return `Device Connected · Name contains ${config.match || "iPhone"}`;
+    case "webhook":
+      return `Webhook · Event: ${config.event_name || "custom_event"}`;
+    default:
+      return `Schedule (Cron) · ${job.schedule || "not specified"}`;
+  }
+}
+
+function updateCronTriggerFields() {
+  const type = elements.cronTriggerType.value;
+  elements.cronScheduleField.hidden = type !== "schedule";
+  elements.cronSchedule.required = type === "schedule";
+  elements.cronTriggerConfig.hidden = type === "schedule";
+  for (const section of elements.cronTriggerConfig.querySelectorAll("[data-trigger-config]")) {
+    section.hidden = section.dataset.triggerConfig !== type;
+  }
+}
+
+function currentCronTriggerConfig() {
+  switch (elements.cronTriggerType.value) {
+    case "folder_change":
+      return {
+        path: elements.cronFolderPath.value.trim(),
+        pattern: elements.cronFolderPattern.value.trim(),
+        operations: Array.from(
+          elements.cronTriggerConfig.querySelectorAll(
+            '[data-trigger-config="folder_change"] input[type="checkbox"]:checked',
+          ),
+          (input) => input.value,
+        ),
+      };
+    case "device_connected":
+      return { match: elements.cronDeviceMatch.value.trim() };
+    case "webhook":
+      return { event_name: elements.cronWebhookEvent.value.trim() };
+    default:
+      return {};
+  }
+}
+
+function fillCronTriggerConfig(config = {}) {
+  elements.cronFolderPath.value = config.path || "~/Downloads";
+  elements.cronFolderPattern.value = config.pattern || "*";
+  const operations = Array.isArray(config.operations)
+    ? config.operations
+    : ["create", "modify", "delete", "rename"];
+  for (const input of elements.cronTriggerConfig.querySelectorAll(
+    '[data-trigger-config="folder_change"] input[type="checkbox"]',
+  )) {
+    input.checked = operations.includes(input.value);
+  }
+  elements.cronDeviceMatch.value = config.match || "iPhone";
+  elements.cronWebhookEvent.value = config.event_name || "custom_event";
+}
+
+function updateShellSessionCount(element, count) {
+  const nextCount = String(count);
+  if (element.textContent === nextCount) {
+    return;
+  }
+  element.textContent = nextCount;
+  element.classList.remove("is-updating");
+  void element.offsetWidth;
+  element.classList.add("is-updating");
+  window.setTimeout(() => element.classList.remove("is-updating"), 450);
+}
+
+function renderShellSessionList(list, sessions) {
+  list.replaceChildren();
+  if (!sessions.length) {
+    list.textContent = "No active shell sessions.";
+    return;
+  }
+  for (const session of sessions) {
+    const entry = document.createElement("article");
+    entry.className = "shell-session-entry";
+    const title = document.createElement("strong");
+    title.textContent = session.session_name;
+    const status = document.createElement("small");
+    status.textContent = `${session.status} · ${session.pwd || "Working directory unavailable"}`;
+    const output = document.createElement("pre");
+    output.textContent = session.output || "No output captured.";
+    entry.append(title, status, output);
+    list.append(entry);
+  }
+}
+
+function renderShellSessions(sessions) {
+  if (!Array.isArray(sessions)) {
+    throw new Error("Shell session response is invalid.");
+  }
+  const count = sessions.length;
+  if (!elements.chatPanel.hidden) {
+    updateShellSessionCount(elements.shellSessionsCount, count);
+  }
+  const settingsVisible = !elements.settingsPanel.hidden
+    && !elements.settingsShellSessionsPanel.hidden;
+  if (settingsVisible) {
+    updateShellSessionCount(elements.settingsShellSessionsCount, count);
+  }
+  if (!elements.chatPanel.hidden && elements.shellSessionsPanel.open) {
+    renderShellSessionList(elements.shellSessionsList, sessions);
+  }
+  if (settingsVisible) {
+    renderShellSessionList(elements.settingsShellSessionsList, sessions);
+  }
+}
+
+elements.cronTriggerType.addEventListener("change", updateCronTriggerFields);
+updateCronTriggerFields();
+
+async function refreshShellSessions() {
+  const chatVisible = !elements.chatPanel.hidden;
+  const settingsVisible = !elements.settingsPanel.hidden
+    && !elements.settingsShellSessionsPanel.hidden;
+  if (!configured || (!chatVisible && !settingsVisible) || shellSessionRefreshInFlight) {
+    return;
+  }
+  shellSessionRefreshInFlight = true;
+  try {
+    const result = await api("/api/shell-sessions");
+    renderShellSessions(result.sessions);
+    if (settingsVisible) {
+      setStatus(elements.settingsShellSessionsStatus, "");
+    }
+  } catch (error) {
+    if (chatVisible && elements.shellSessionsPanel.open) {
+      elements.shellSessionsList.textContent = `Could not refresh shell sessions: ${error.message}`;
+    }
+    if (settingsVisible) {
+      setStatus(elements.settingsShellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
+    }
+  } finally {
+    shellSessionRefreshInFlight = false;
+  }
+}
+
+elements.shellSessionsPanel.addEventListener("toggle", () => {
+  if (elements.shellSessionsPanel.open) {
+    void refreshShellSessions();
+  }
+});
+elements.settingsShellSessionsRefresh.addEventListener("click", () => {
+  void refreshShellSessions();
+});
+setInterval(() => {
+  void refreshShellSessions();
+}, 3000);
 
 function applyChatSearch() {
   const query = elements.chatSearch.value.trim().toLocaleLowerCase();
@@ -1228,7 +1424,7 @@ function renderSkillControls(skills) {
     row.append(edit);
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "quiet-button";
+    remove.className = "quiet-button always-icon-button";
     remove.dataset.deleteSkill = skill.name;
     remove.textContent = "Delete";
     addButtonIcon(remove, menuIcons["chat-delete"], `Delete ${skill.name}`);
@@ -1872,7 +2068,10 @@ elements.cronSave.addEventListener("click", async () => {
   const payload = {
     action: editing ? "update" : "create",
     name: elements.cronName.value,
-    schedule: elements.cronSchedule.value,
+    schedule: elements.cronTriggerType.value === "schedule" ? elements.cronSchedule.value : "",
+    trigger_type: elements.cronTriggerType.value,
+    trigger_config: currentCronTriggerConfig(),
+    cooldown_seconds: Number(elements.cronCooldown.value),
     payload: elements.cronPayload.value,
     action_type: elements.cronActionType.value,
     auto_approve: elements.cronAutoApprove.checked,
@@ -1887,7 +2086,7 @@ elements.cronSave.addEventListener("click", async () => {
   const approvalNotice = payload.auto_approve
     ? "Yes (runs automatically without further prompts)"
     : "No";
-  const warning = `This job will run automatically in the background when enabled.\n\nSchedule: ${payload.schedule}\nAction type: ${payload.action_type}\nPre-approved execution: ${approvalNotice}\nAction: ${payload.payload}${oneTimeNotice}\n\n${editing ? "Apply these changes?" : "Create this job?"}`;
+  const warning = `This job will run automatically in the background when enabled.\n\nTrigger: ${cronTriggerDescription(payload)}\nCooldown: ${payload.cooldown_seconds} seconds\nAction type: ${payload.action_type}\nPre-approved execution: ${approvalNotice}\nAction: ${payload.payload}${oneTimeNotice}\n\n${editing ? "Apply these changes?" : "Create this job?"}`;
   if (!window.confirm(warning)) {
     return;
   }
@@ -1897,13 +2096,17 @@ elements.cronSave.addEventListener("click", async () => {
     editingCronJobId = null;
     elements.cronName.value = "";
     elements.cronSchedule.value = "";
+    elements.cronTriggerType.value = "schedule";
+    fillCronTriggerConfig();
+    elements.cronCooldown.value = "60";
+    updateCronTriggerFields();
     elements.cronPayload.value = "";
     elements.cronActionType.value = "prompt";
     elements.cronAutoApprove.checked = true;
     elements.cronOneTime.checked = false;
-    setMenuLabel(elements.cronSave, "Create scheduled job");
+    setMenuLabel(elements.cronSave, "Create job");
     elements.cronCancelEdit.hidden = true;
-    setStatus(elements.cronStatus, editing ? "Scheduled job updated." : "Scheduled job created.");
+    setStatus(elements.cronStatus, editing ? "Job updated." : "Job created.");
   } catch (error) {
     setStatus(elements.cronStatus, error.message);
   }
@@ -1913,11 +2116,15 @@ elements.cronCancelEdit.addEventListener("click", () => {
   editingCronJobId = null;
   elements.cronName.value = "";
   elements.cronSchedule.value = "";
+  elements.cronTriggerType.value = "schedule";
+  fillCronTriggerConfig();
+  elements.cronCooldown.value = "60";
+  updateCronTriggerFields();
   elements.cronPayload.value = "";
   elements.cronActionType.value = "prompt";
   elements.cronAutoApprove.checked = true;
   elements.cronOneTime.checked = false;
-  setMenuLabel(elements.cronSave, "Create scheduled job");
+  setMenuLabel(elements.cronSave, "Create job");
   elements.cronCancelEdit.hidden = true;
 });
 
@@ -1929,7 +2136,7 @@ elements.cronjobsList.addEventListener("click", async (event) => {
   try {
     const job = (await api("/api/cronjobs")).jobs.find((item) => item.id === button.dataset.jobId);
     if (!job) {
-      setStatus(elements.cronStatus, "Scheduled job no longer exists.");
+      setStatus(elements.cronStatus, "Job no longer exists.");
       return;
     }
     const operation = button.dataset.cronAction;
@@ -1937,11 +2144,22 @@ elements.cronjobsList.addEventListener("click", async (event) => {
       editingCronJobId = job.id;
       elements.cronName.value = job.name;
       elements.cronSchedule.value = job.schedule;
+      const triggerType = job.trigger_type || "schedule";
+      elements.cronTriggerType.value = triggerType === "folder_new_file"
+        ? "folder_change"
+        : triggerType;
+      const triggerConfig = { ...(job.trigger_config || {}) };
+      if (triggerType === "folder_new_file" && !Array.isArray(triggerConfig.operations)) {
+        triggerConfig.operations = ["create"];
+      }
+      fillCronTriggerConfig(triggerConfig);
+      elements.cronCooldown.value = String(job.cooldown_seconds ?? 60);
+      updateCronTriggerFields();
       elements.cronPayload.value = job.payload;
       elements.cronActionType.value = job.action_type || "prompt";
       elements.cronAutoApprove.checked = job.auto_approve !== false;
       elements.cronOneTime.checked = Boolean(job.one_time || job.run_once);
-      setMenuLabel(elements.cronSave, "Save scheduled job changes");
+      setMenuLabel(elements.cronSave, "Save job changes");
       elements.cronCancelEdit.hidden = false;
     } else if (operation === "logs") {
       const result = await api(`/api/cronjobs/${encodeURIComponent(job.id)}/history`);
@@ -1950,7 +2168,7 @@ elements.cronjobsList.addEventListener("click", async (event) => {
         : "No execution history.";
     } else if (operation === "toggle") {
       if (!window.confirm(
-        `${job.enabled ? "Disable" : "Enable"} "${job.name}" (${job.schedule})? Enabled jobs run automatically in the background.\n\nAction type: ${job.action_type || "prompt"}\nPre-approved execution: ${
+        `${job.enabled ? "Disable" : "Enable"} "${job.name}" (${cronTriggerDescription(job)})? Enabled jobs run automatically in the background.\n\nCooldown: ${job.cooldown_seconds ?? 60} seconds\nAction type: ${job.action_type || "prompt"}\nPre-approved execution: ${
           job.auto_approve
             ? "Yes (runs automatically without further prompts)"
             : "No"
@@ -1966,7 +2184,7 @@ elements.cronjobsList.addEventListener("click", async (event) => {
       renderCronJobs(result.jobs || []);
     } else if (operation === "run") {
       if (!window.confirm(
-        `Run "${job.name}" now?\n\nSchedule: ${job.schedule}\nAction: ${job.payload}\n${job.one_time || job.run_once ? "[ONE-TIME] Yes; this first execution will complete and disable the job." : "One-time: No"}\n\nThis runs the prompt now; any proposed external action still needs approval.`,
+        `Run "${job.name}" now?\n\nTrigger: ${cronTriggerDescription(job)}\nAction: ${job.payload}\n${job.one_time || job.run_once ? "[ONE-TIME] Yes; this first execution will complete and disable the job." : "One-time: No"}\n\nThis runs the prompt now; any proposed external action still needs approval.`,
       )) {
         return;
       }
@@ -1977,13 +2195,13 @@ elements.cronjobsList.addEventListener("click", async (event) => {
         .join("\n\n");
     } else if (operation === "delete") {
       if (!window.confirm(
-        `Permanently delete "${job.name}" and its execution history?\n\nSchedule: ${job.schedule}\nAction: ${job.payload}\n${job.one_time || job.run_once ? "[ONE-TIME] Yes" : "One-time: No"}`,
+        `Permanently delete "${job.name}" and its execution history?\n\nTrigger: ${cronTriggerDescription(job)}\nAction: ${job.payload}\n${job.one_time || job.run_once ? "[ONE-TIME] Yes" : "One-time: No"}`,
       )) {
         return;
       }
       const result = await api("/api/cronjobs", { action: "delete", job_id: job.id });
       renderCronJobs(result.jobs || []);
-      setStatus(elements.cronStatus, "Scheduled job deleted.");
+      setStatus(elements.cronStatus, "Job deleted.");
     }
   } catch (error) {
     setStatus(elements.cronStatus, error.message);

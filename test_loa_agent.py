@@ -104,14 +104,51 @@ class ScheduledActionExecutionTests(unittest.TestCase):
                 "operation": "create",
                 "action_type": "shell",
                 "auto_approve": True,
+                "trigger_type": "folder_new_file",
+                "trigger_config": {
+                    "path": "~/Downloads",
+                    "pattern": "*.pdf",
+                },
+                "cooldown_seconds": 120,
             },
         })
 
         self.assertIn("Action type: shell", details)
+        self.assertIn("Folder: New File", details)
+        self.assertIn("~/Downloads", details)
+        self.assertIn("Cooldown: 120 seconds", details)
         self.assertIn(
             "Pre-approved execution: Yes (runs automatically without further prompts)",
             details,
         )
+
+    def test_cron_folder_change_approval_lists_selected_operations(self):
+        details = loa_agent.action_details({
+            "type": "cron_job",
+            "arguments": {
+                "operation": "create",
+                "trigger_type": "folder_change",
+                "trigger_config": {
+                    "path": "~/Documents",
+                    "pattern": "*.pdf",
+                    "operations": ["create", "rename"],
+                },
+            },
+        })
+
+        self.assertIn("Folder Changes", details)
+        self.assertIn("operations: create, rename", details)
+
+    def test_shell_approval_details_show_target_session(self):
+        details = loa_agent.action_details({
+            "type": "shell_command",
+            "shell_session": "build",
+            "wait_seconds": 12,
+            "command": "make test",
+        })
+
+        self.assertIn("Shell session: build", details)
+        self.assertIn("Wait: 12 seconds", details)
 
 
 class RuntimeContextTests(unittest.TestCase):

@@ -106,6 +106,74 @@ class ChatFileUploadTests(unittest.TestCase):
             server.server_close()
 
 
+class EventAndShellSessionRoutesTests(unittest.TestCase):
+    def test_shell_sessions_endpoint_is_authenticated_and_returns_sessions(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        server = loa_web.LoaHTTPServer(
+            ("127.0.0.1", 0), loa_web.LoaRequestHandler, state
+        )
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.server_address[1], timeout=5
+        )
+        try:
+            with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=False):
+                connection.request("GET", "/api/shell-sessions")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 401)
+                response.read()
+            with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True):
+                connection.request("GET", "/api/shell-sessions")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIn("sessions", json.loads(response.read()))
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_event_endpoint_passes_json_context_to_scheduler(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        server = loa_web.LoaHTTPServer(
+            ("127.0.0.1", 0), loa_web.LoaRequestHandler, state
+        )
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.server_address[1], timeout=5
+        )
+        try:
+            with (
+                patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True),
+                patch.object(
+                    loa_web.cron_scheduler,
+                    "trigger_external_event",
+                    return_value=["job-id"],
+                ) as trigger,
+            ):
+                body = json.dumps({"source": "script", "value": "Hello"})
+                connection.request(
+                    "POST",
+                    "/api/events/custom_event",
+                    body,
+                    {"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                result = json.loads(response.read())
+                self.assertEqual(response.status, 202)
+                self.assertEqual(result["started_jobs"], ["job-id"])
+                trigger.assert_called_once_with(
+                    "custom_event", json.loads(body)
+                )
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+
 class ImageProgressTests(unittest.TestCase):
     def test_progress_endpoint_bypasses_the_chat_request_lock(self):
         state = loa_web.WebChatState(loa_web.default_config())

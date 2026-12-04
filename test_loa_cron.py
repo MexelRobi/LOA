@@ -1,4 +1,5 @@
 import sqlite3
+import threading
 import tempfile
 import time
 import unittest
@@ -30,6 +31,15 @@ class CronOneTimeTests(unittest.TestCase):
     def tearDown(self):
         self.path_patcher.stop()
         self.temp_dir.cleanup()
+
+    def _wait_for_completion(self, job_id):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            history = get_cron_job_history(job_id)
+            if history and history[0]["status"] != "running":
+                return history[0]
+            time.sleep(0.01)
+        self.fail(f"Cronjob {job_id} did not finish in time.")
 
     def test_database_open_error_includes_runtime_diagnostics(self):
         with patch(
@@ -79,6 +89,152 @@ class CronOneTimeTests(unittest.TestCase):
         self.assertFalse(job["completed"])
         self.assertEqual(job["action_type"], "prompt")
         self.assertTrue(job["auto_approve"])
+        self.assertEqual(job["trigger_type"], "schedule")
+        self.assertEqual(job["trigger_config"], {})
+        self.assertEqual(job["cooldown_seconds"], 60)
+        self.assertEqual(job["last_event_state"], "")
+
+    def test_event_job_configuration_is_saved_and_updated(self):
+        job = create_cron_job(
+            "new downloads",
+            "",
+            "Review new files",
+            trigger_type="folder_new_file",
+            trigger_config={"path": "~/Downloads", "pattern": "*.pdf"},
+            cooldown_seconds=120,
+        )
+        self.assertEqual(job["trigger_type"], "folder_new_file")
+        self.assertEqual(job["trigger_config"], {
+            "path": "~/Downloads",
+            "pattern": "*.pdf",
+            "operations": ["create"],
+        })
+        self.assertEqual(job["cooldown_seconds"], 120)
+
+        updated = update_cron_job(
+            job["id"],
+            trigger_type="webhook",
+            trigger_config={"event_name": "invoice_ready"},
+            cooldown_seconds=10,
+        )
+        self.assertEqual(updated["trigger_type"], "webhook")
+        self.assertEqual(updated["trigger_config"], {"event_name": "invoice_ready"})
+        self.assertEqual(updated["cooldown_seconds"], 10)
+
+    def test_folder_event_runs_for_new_matching_files_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "existing.txt").write_text("old")
+            job = create_cron_job(
+                "folder watcher",
+                "",
+                "Review files",
+                trigger_type="folder_new_file",
+                trigger_config={"path": directory, "pattern": "*.txt"},
+                cooldown_seconds=0,
+            )
+            scheduler = CronScheduler()
+            started = threading.Event()
+            received = []
+
+            def execute(event_job):
+                received.append(event_job["event_data"])
+                started.set()
+                return "done"
+
+            scheduler.set_executor(execute)
+            scheduler._check_event_jobs(time.time())
+            (folder / "new.txt").write_text("new")
+            scheduler._check_event_jobs(time.time() + 1)
+
+            self.assertTrue(started.wait(2))
+            self.assertEqual(self._wait_for_completion(job["id"])["status"], "completed")
+            scheduler._check_event_jobs(time.time() + 2)
+            self.assertEqual(received[0]["new_files"], [str((folder / "new.txt").resolve())])
+            self.assertEqual(len(received), 1)
+
+    def test_folder_change_trigger_detects_create_modify_rename_and_delete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            job = create_cron_job(
+                "folder change watcher",
+                "",
+                "Review folder changes",
+                trigger_type="folder_change",
+                trigger_config={
+                    "path": directory,
+                    "pattern": "*.txt",
+                    "operations": ["create", "modify", "delete", "rename"],
+                },
+                cooldown_seconds=0,
+            )
+            scheduler = CronScheduler()
+            received = []
+            scheduler.set_executor(lambda event_job: (received.append(event_job["event_data"]), "done")[1])
+            scheduler._check_event_jobs(time.time())
+
+            def wait_for_event_count(count):
+                deadline = time.monotonic() + 2
+                while len(received) < count and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertGreaterEqual(len(received), count)
+                self.assertEqual(self._wait_for_completion(job["id"])["status"], "completed")
+
+            changed_path = folder / "first.txt"
+            changed_path.write_text("first")
+            scheduler._check_event_jobs(time.time() + 1)
+            wait_for_event_count(1)
+            self.assertEqual(received[-1]["operations"], ["create"])
+
+            changed_path.write_text("modified content")
+            scheduler._check_event_jobs(time.time() + 2)
+            wait_for_event_count(2)
+            self.assertEqual(received[-1]["operations"], ["modify"])
+
+            renamed_path = folder / "renamed.txt"
+            changed_path.rename(renamed_path)
+            scheduler._check_event_jobs(time.time() + 3)
+            wait_for_event_count(3)
+            self.assertEqual(received[-1]["operations"], ["rename"])
+            self.assertEqual(received[-1]["renamed_files"], [{
+                "from": str(changed_path.resolve()),
+                "to": str(renamed_path.resolve()),
+            }])
+
+            renamed_path.unlink()
+            scheduler._check_event_jobs(time.time() + 4)
+            wait_for_event_count(4)
+            self.assertEqual(received[-1]["operations"], ["delete"])
+
+    def test_webhook_trigger_matches_event_name_and_deduplicates_event_id(self):
+        job = create_cron_job(
+            "custom webhook",
+            "",
+            "Handle webhook",
+            trigger_type="webhook",
+            trigger_config={"event_name": "custom_event"},
+            cooldown_seconds=0,
+        )
+        scheduler = CronScheduler()
+        started = threading.Event()
+        scheduler.set_executor(lambda _job: (started.set(), "done")[1])
+
+        self.assertEqual(
+            scheduler.trigger_external_event(
+                "custom_event",
+                {"payload": "event data", "id": "event-1"},
+            ),
+            [job["id"]],
+        )
+        self.assertTrue(started.wait(2))
+        self.assertEqual(self._wait_for_completion(job["id"])["status"], "completed")
+        self.assertEqual(
+            scheduler.trigger_external_event(
+                "custom_event",
+                {"payload": "event data", "id": "event-1"},
+            ),
+            [],
+        )
 
     def test_create_and_update_persist_action_settings(self):
         job = create_cron_job(

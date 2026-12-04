@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 import logging
+import fnmatch
+import json
 import os
 import re
 import stat
@@ -23,6 +25,14 @@ from ddgs.exceptions import DDGSException
 
 
 _INTERVAL_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_TRIGGER_TYPES = {
+    "schedule",
+    "folder_new_file",
+    "folder_change",
+    "device_connected",
+    "webhook",
+}
+_FOLDER_OPERATIONS = {"create", "modify", "delete", "rename"}
 _SCHEDULED_ACTION = Callable[[dict[str, Any]], str]
 
 
@@ -86,6 +96,16 @@ def _connect() -> sqlite3.Connection:
             connection.execute(
                 "ALTER TABLE cron_jobs ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 1"
             )
+        for column, declaration in (
+            ("trigger_type", "TEXT NOT NULL DEFAULT 'schedule'"),
+            ("trigger_config", "TEXT NOT NULL DEFAULT '{}'"),
+            ("cooldown_seconds", "INTEGER NOT NULL DEFAULT 60"),
+            ("last_event_state", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in columns:
+                connection.execute(
+                    f"ALTER TABLE cron_jobs ADD COLUMN {column} {declaration}"
+                )
         connection.execute(
             """CREATE TABLE IF NOT EXISTS cron_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -210,6 +230,10 @@ def _next_run(schedule: str, now: float | None = None) -> float:
 
 def _job(row: sqlite3.Row) -> dict[str, Any]:
     one_time = bool(row["one_time"])
+    try:
+        trigger_config = json.loads(row["trigger_config"])
+    except (TypeError, json.JSONDecodeError):
+        trigger_config = {}
     return {
         "id": row["id"],
         "name": row["name"],
@@ -224,6 +248,10 @@ def _job(row: sqlite3.Row) -> dict[str, Any]:
         "completed": bool(row["completed"]),
         "action_type": row["action_type"],
         "auto_approve": bool(row["auto_approve"]),
+        "trigger_type": row["trigger_type"],
+        "trigger_config": trigger_config,
+        "cooldown_seconds": row["cooldown_seconds"],
+        "last_event_state": row["last_event_state"],
     }
 
 
@@ -258,22 +286,118 @@ def _validate_action_settings(action_type: str, auto_approve: bool) -> None:
         raise ValueError("Cronjob auto_approve must be a boolean.")
 
 
+def _normalize_trigger(
+    trigger_type: str,
+    trigger_config: dict[str, Any] | str | None,
+    cooldown_seconds: int,
+) -> tuple[str, dict[str, Any], int]:
+    if not isinstance(trigger_type, str) or trigger_type not in _TRIGGER_TYPES:
+        raise ValueError("Cronjob trigger_type is not supported.")
+    if isinstance(trigger_config, str):
+        try:
+            trigger_config = json.loads(trigger_config)
+        except json.JSONDecodeError as error:
+            raise ValueError("Cronjob trigger_config must be valid JSON.") from error
+    if trigger_config is None:
+        trigger_config = {}
+    if not isinstance(trigger_config, dict):
+        raise ValueError("Cronjob trigger_config must be an object.")
+    if (
+        not isinstance(cooldown_seconds, int)
+        or isinstance(cooldown_seconds, bool)
+        or not 0 <= cooldown_seconds <= 31_536_000
+    ):
+        raise ValueError("Cronjob cooldown_seconds must be an integer from 0 to 31536000.")
+    defaults: dict[str, dict[str, Any]] = {
+        "schedule": {},
+        "folder_new_file": {"path": "~/Downloads", "pattern": "*"},
+        "folder_change": {
+            "path": "~/Downloads",
+            "pattern": "*",
+            "operations": ["create", "modify", "delete", "rename"],
+        },
+        "device_connected": {"match": "iPhone"},
+        "webhook": {"event_name": "custom_event"},
+    }
+    config = defaults[trigger_type] | trigger_config
+    required_keys = {
+        "schedule": (),
+        "folder_new_file": ("path", "pattern"),
+        "folder_change": ("path", "pattern"),
+        "device_connected": ("match",),
+        "webhook": ("event_name",),
+    }[trigger_type]
+    normalized: dict[str, Any] = {}
+    for key in required_keys:
+        value = config.get(key)
+        if not isinstance(value, str):
+            raise ValueError(f"Cronjob trigger_config.{key} must be text.")
+        if key in {"path", "pattern", "match", "event_name"} and not value.strip():
+            raise ValueError(f"Cronjob trigger_config.{key} must not be empty.")
+        if key == "event_name" and not re.fullmatch(
+            r"[A-Za-z0-9_.-]{1,80}", value.strip()
+        ):
+            raise ValueError(
+                "Cronjob webhook event_name must use 1 to 80 letters, numbers, "
+                "dots, underscores, or hyphens."
+            )
+        normalized[key] = value.strip() if key != "contains" else value
+    if trigger_type in {"folder_new_file", "folder_change"}:
+        operations = config.get("operations")
+        if operations is None:
+            operations = ["create"] if trigger_type == "folder_new_file" else [
+                "create", "modify", "delete", "rename"
+            ]
+        if (
+            not isinstance(operations, list)
+            or not operations
+            or any(
+                not isinstance(operation, str)
+                or operation not in _FOLDER_OPERATIONS
+                for operation in operations
+            )
+        ):
+            raise ValueError(
+                "Folder trigger operations must be a non-empty list of create, "
+                "modify, delete, or rename."
+            )
+        normalized["operations"] = sorted(set(operations))
+    return trigger_type, normalized, cooldown_seconds
+
+
+def _last_event_time(state: dict[str, Any]) -> float:
+    try:
+        value = float(state.get("last_fired", 0))
+    except (TypeError, ValueError):
+        return 0
+    return value if value >= 0 else 0
+
+
 def create_cron_job(
     name: str,
-    schedule: str,
+    schedule: str | None,
     payload: str,
     one_time: bool | None = None,
     run_once: bool | None = None,
     action_type: str = "prompt",
     auto_approve: bool = True,
+    trigger_type: str = "schedule",
+    trigger_config: dict[str, Any] | str | None = None,
+    cooldown_seconds: int = 60,
 ) -> dict[str, Any]:
     if not isinstance(name, str) or not isinstance(payload, str):
         raise ValueError("Cronjob name and action must be text.")
     name = name.strip()
     payload = payload.strip()
-    schedule = validate_schedule(schedule)
+    if trigger_type == "schedule":
+        schedule = validate_schedule(schedule if isinstance(schedule, str) else "")
+    else:
+        schedule = validate_schedule(schedule) if isinstance(schedule, str) and schedule.strip() else "@every 1h"
     one_time = _normalize_one_time(one_time, run_once) or False
     _validate_action_settings(action_type, auto_approve)
+    trigger_type, trigger_config, cooldown_seconds = _normalize_trigger(
+        trigger_type, trigger_config, cooldown_seconds
+    )
     if not name or len(name) > 80:
         raise ValueError("Cronjob name must contain 1 to 80 characters.")
     if not payload or len(payload) > 4000:
@@ -285,8 +409,9 @@ def create_cron_job(
             connection.execute(
                 """INSERT INTO cron_jobs
                 (id, name, schedule, payload, enabled, created_at, next_run, one_time,
-                 completed, action_type, auto_approve)
-                VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0, ?, ?)""",
+                 completed, action_type, auto_approve, trigger_type, trigger_config,
+                 cooldown_seconds, last_event_state)
+                VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0, ?, ?, ?, ?, ?, '')""",
                 (
                     job_id,
                     name,
@@ -297,6 +422,9 @@ def create_cron_job(
                     int(one_time),
                     action_type,
                     int(auto_approve),
+                    trigger_type,
+                    json.dumps(trigger_config, ensure_ascii=False),
+                    cooldown_seconds,
                 ),
             )
             row = connection.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -314,18 +442,40 @@ def update_cron_job(
     run_once: bool | None = None,
     action_type: str | None = None,
     auto_approve: bool | None = None,
+    trigger_type: str | None = None,
+    trigger_config: dict[str, Any] | str | None = None,
+    cooldown_seconds: int | None = None,
 ) -> dict[str, Any]:
     if any(value is not None and not isinstance(value, str) for value in (name, schedule, payload)):
         raise ValueError("Cronjob name, schedule, and action must be text.")
     job = _get_job_row(job_id)
     new_name = (name if name is not None else job["name"]).strip()
-    new_schedule = validate_schedule(schedule if schedule is not None else job["schedule"])
+    new_trigger_type = trigger_type if trigger_type is not None else job["trigger_type"]
+    new_schedule = (
+        validate_schedule(schedule if schedule is not None else job["schedule"])
+        if new_trigger_type == "schedule"
+        else (
+            validate_schedule(schedule)
+            if isinstance(schedule, str) and schedule.strip()
+            else job["schedule"]
+        )
+    )
     new_payload = (payload if payload is not None else job["payload"]).strip()
     new_action_type = action_type if action_type is not None else job["action_type"]
     new_auto_approve = (
         auto_approve if auto_approve is not None else bool(job["auto_approve"])
     )
     _validate_action_settings(new_action_type, new_auto_approve)
+    saved_config = job["trigger_config"]
+    try:
+        saved_config = json.loads(saved_config)
+    except (TypeError, json.JSONDecodeError):
+        saved_config = {}
+    new_trigger_type, new_trigger_config, new_cooldown_seconds = _normalize_trigger(
+        new_trigger_type,
+        trigger_config if trigger_config is not None else saved_config,
+        cooldown_seconds if cooldown_seconds is not None else job["cooldown_seconds"],
+    )
     requested_one_time = _normalize_one_time(one_time, run_once)
     new_one_time = (
         bool(job["one_time"])
@@ -344,7 +494,12 @@ def update_cron_job(
             connection.execute(
                 """UPDATE cron_jobs
                 SET name=?, schedule=?, payload=?, next_run=?, one_time=?, completed=?,
-                    action_type=?, auto_approve=?
+                    action_type=?, auto_approve=?, trigger_type=?, trigger_config=?,
+                    cooldown_seconds=?,
+                    last_event_state=CASE
+                        WHEN trigger_type != ? OR trigger_config != ? THEN ''
+                        ELSE last_event_state
+                    END
                 WHERE id=?""",
                 (
                     new_name,
@@ -355,6 +510,11 @@ def update_cron_job(
                     int(new_completed),
                     new_action_type,
                     int(new_auto_approve),
+                    new_trigger_type,
+                    json.dumps(new_trigger_config, ensure_ascii=False),
+                    new_cooldown_seconds,
+                    new_trigger_type,
+                    json.dumps(new_trigger_config, ensure_ascii=False),
                     job_id,
                 ),
             )
@@ -429,6 +589,29 @@ def _get_job_row(job_id: str) -> sqlite3.Row:
     return row
 
 
+def _connected_device_names() -> list[str]:
+    if sys.platform != "darwin":
+        return []
+    names: list[str] = []
+    for command in (["ioreg", "-p", "IOUSB", "-l", "-w", "0"], ["arp", "-a"]):
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            logging.getLogger(__name__).exception(
+                "Could not read connected device names using %s.", command[0]
+            )
+            continue
+        if result.returncode == 0:
+            names.extend(line.strip() for line in result.stdout.splitlines() if line.strip())
+    return names
+
+
 class CronScheduler:
     """Run persisted jobs in a daemon thread owned by one LOA server process."""
 
@@ -436,6 +619,7 @@ class CronScheduler:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._event_lock = threading.Lock()
         self._active: set[str] = set()
         self._executor: _SCHEDULED_ACTION | None = None
 
@@ -484,12 +668,14 @@ class CronScheduler:
                 self._active.discard(job_id)
 
     def _run(self) -> None:
+        next_event_check = time.monotonic()
         while not self._stop.wait(1):
             now = time.time()
             try:
                 with _managed_connection() as connection:
                     due = connection.execute(
-                        "SELECT * FROM cron_jobs WHERE enabled=1 AND next_run<=?",
+                        """SELECT * FROM cron_jobs
+                        WHERE enabled=1 AND trigger_type='schedule' AND next_run<=?""",
                         (now,),
                     ).fetchall()
                     for row in due:
@@ -513,9 +699,237 @@ class CronScheduler:
                             name=f"loa-cron-{row['id'][:8]}",
                             daemon=True,
                         ).start()
+                if time.monotonic() >= next_event_check:
+                    self._check_event_jobs(now)
+                    next_event_check = time.monotonic() + 5
             except (OSError, RuntimeError, sqlite3.Error, ValueError):
                 logging.getLogger(__name__).exception("Cron scheduler polling failed.")
                 self._stop.wait(5)
+
+    @staticmethod
+    def _event_state(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            state = json.loads(row["last_event_state"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    @staticmethod
+    def _config(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            config = json.loads(row["trigger_config"])
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        return config if isinstance(config, dict) else {}
+
+    def _check_event_jobs(self, now: float) -> None:
+        with _managed_connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM cron_jobs WHERE enabled=1 AND trigger_type!='schedule'"
+            ).fetchall()
+        connected_names: list[str] | None = None
+        if any(row["trigger_type"] == "device_connected" for row in rows):
+            connected_names = _connected_device_names()
+        for row in rows:
+            trigger_type = row["trigger_type"]
+            if trigger_type in {"folder_new_file", "folder_change"}:
+                self._check_folder_job(row, now)
+            elif trigger_type == "device_connected":
+                self._check_device_job(row, now, connected_names or [])
+
+    def _check_folder_job(self, row: sqlite3.Row, now: float) -> None:
+        config = self._config(row)
+        directory = Path(str(config.get("path", "~/Downloads"))).expanduser()
+        pattern = str(config.get("pattern", "*"))
+        try:
+            current: dict[str, dict[str, int]] = {}
+            for path in directory.glob(pattern):
+                if not path.is_file():
+                    continue
+                try:
+                    file_stat = path.stat()
+                    current[str(path.resolve())] = {
+                        "size": file_stat.st_size,
+                        "mtime_ns": file_stat.st_mtime_ns,
+                        "ctime_ns": file_stat.st_ctime_ns,
+                        "device": file_stat.st_dev,
+                        "inode": file_stat.st_ino,
+                    }
+                except OSError:
+                    continue
+        except (OSError, ValueError):
+            logging.getLogger(__name__).exception(
+                "Could not scan folder trigger for job %s.", row["id"]
+            )
+            return
+        state = self._event_state(row)
+        previous = state.get("files")
+        if not isinstance(previous, dict):
+            legacy_seen = state.get("seen")
+            if isinstance(legacy_seen, list):
+                previous = {str(path): {} for path in legacy_seen}
+            else:
+                self._save_event_state(row["id"], {"files": current})
+                return
+
+        created = set(current) - set(previous)
+        deleted = set(previous) - set(current)
+        modified = {
+            path
+            for path in set(current) & set(previous)
+            if isinstance(previous[path], dict)
+            and previous[path]
+            and previous[path] != current[path]
+        }
+
+        old_by_identity = {
+            (details.get("device"), details.get("inode")): path
+            for path, details in previous.items()
+            if path in deleted
+            and isinstance(details, dict)
+            and details.get("inode")
+        }
+        renamed_files: list[dict[str, str]] = []
+        for path in sorted(created):
+            details = current[path]
+            identity = (details.get("device"), details.get("inode"))
+            old_path = old_by_identity.get(identity)
+            if old_path:
+                renamed_files.append({"from": old_path, "to": path})
+                deleted.discard(old_path)
+                created.discard(path)
+
+        operation_files = {
+            "create": sorted(created),
+            "modify": sorted(modified),
+            "delete": sorted(deleted),
+            "rename": renamed_files,
+        }
+        operations = config.get("operations")
+        if not isinstance(operations, list) or not operations or any(
+            not isinstance(operation, str) or operation not in _FOLDER_OPERATIONS
+            for operation in operations
+        ):
+            operations = ["create"] if row["trigger_type"] == "folder_new_file" else [
+                "create", "modify", "delete", "rename"
+            ]
+        matching_operations = [
+            operation for operation in operations if operation_files[operation]
+        ]
+        if not matching_operations:
+            self._save_event_state(row["id"], {"files": current, **{
+                key: value for key, value in state.items() if key != "files"
+            }})
+            return
+        if now - _last_event_time(state) < int(row["cooldown_seconds"]):
+            return
+        summary_parts = ", ".join(
+            f"{operation}: {len(operation_files[operation])}"
+            for operation in matching_operations
+        )
+        new_files = operation_files["create"]
+        event_data = {
+            "event_summary": f"Folder changes in {directory} ({summary_parts})",
+            "new_files": new_files,
+            "created_files": operation_files["create"],
+            "modified_files": operation_files["modify"],
+            "deleted_files": operation_files["delete"],
+            "renamed_files": operation_files["rename"],
+            "operations": matching_operations,
+        }
+        if not self._start_event_job(row, event_data):
+            return
+        state.update({"files": current, "last_fired": now})
+        state.pop("seen", None)
+        self._save_event_state(row["id"], state)
+
+    def _check_device_job(
+        self, row: sqlite3.Row, now: float, connected_names: list[str]
+    ) -> None:
+        config = self._config(row)
+        match = str(config.get("match", "")).casefold()
+        connected = [name for name in connected_names if match in name.casefold()]
+        state = self._event_state(row)
+        was_connected = state.get("connected")
+        if was_connected is None:
+            self._save_event_state(row["id"], {"connected": bool(connected)})
+            return
+        next_state = dict(state)
+        next_state["connected"] = bool(connected)
+        if not was_connected and connected:
+            last_fired = _last_event_time(state)
+            if now - last_fired >= int(row["cooldown_seconds"]):
+                next_state["last_fired"] = now
+                self._save_event_state(row["id"], next_state)
+                self._start_event_job(
+                    row,
+                    {
+                        "event_summary": f"Device connected: {', '.join(connected)}",
+                        "device_names": connected,
+                    },
+                )
+                return
+        self._save_event_state(row["id"], next_state)
+
+    def _save_event_state(self, job_id: str, state: dict[str, Any]) -> None:
+        with _managed_connection() as connection:
+            connection.execute(
+                "UPDATE cron_jobs SET last_event_state=? WHERE id=?",
+                (json.dumps(state, ensure_ascii=False), job_id),
+            )
+
+    def _start_event_job(self, row: sqlite3.Row, event_data: dict[str, Any]) -> bool:
+        job = _job(row)
+        job["event_data"] = event_data
+        with self._lock:
+            if job["id"] in self._active:
+                return False
+            self._active.add(job["id"])
+        threading.Thread(
+            target=self._execute_and_release,
+            args=(job,),
+            name=f"loa-event-{job['id'][:8]}",
+            daemon=True,
+        ).start()
+        return True
+
+    def trigger_external_event(
+        self, event_name: str, event_data: dict[str, Any]
+    ) -> list[str]:
+        if not isinstance(event_name, str) or not event_name.strip():
+            raise ValueError("Event name must be non-empty text.")
+        if not isinstance(event_data, dict):
+            raise ValueError("Event context must be a JSON object.")
+        started: list[str] = []
+        now = time.time()
+        with self._event_lock, _managed_connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM cron_jobs WHERE enabled=1 AND trigger_type='webhook'"
+            ).fetchall()
+            for row in rows:
+                config = self._config(row)
+                if config.get("event_name") != event_name:
+                    continue
+                state = self._event_state(row)
+                event_id = event_data.get("message_id") or event_data.get("id")
+                if isinstance(event_id, str) and event_id and state.get("last_event_id") == event_id:
+                    continue
+                if now - _last_event_time(state) < int(row["cooldown_seconds"]):
+                    continue
+                state["last_event_id"] = event_id
+                state["last_fired"] = now
+                connection.execute(
+                    "UPDATE cron_jobs SET last_event_state=? WHERE id=?",
+                    (json.dumps(state, ensure_ascii=False), row["id"]),
+                )
+                event_summary = event_data.get("event_summary")
+                if not isinstance(event_summary, str) or not event_summary.strip():
+                    event_summary = f"Webhook event: {event_name}"
+                run_data = dict(event_data)
+                run_data["event_summary"] = event_summary
+                if self._start_event_job(row, run_data):
+                    started.append(str(row["id"]))
+        return started
 
     def _execute_and_release(self, job: dict[str, Any]) -> None:
         try:

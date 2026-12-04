@@ -64,6 +64,7 @@
           <button type="button" class="settings-tab" data-tab="about-me">About Me</button>
           <button type="button" class="settings-tab" data-tab="brain">Brain / Memory</button>
           <button type="button" class="settings-tab" data-tab="cronjobs">Cronjobs</button>
+          <button type="button" class="settings-tab" data-tab="shell-sessions">Shell sessions</button>
           <button type="button" class="settings-tab" data-tab="skills">Skills</button>
           <button type="button" class="settings-tab" data-tab="mcp">MCP Servers</button>
           <button type="button" class="settings-tab" data-tab="image-gen">Image Gen</button>
@@ -126,8 +127,55 @@
           <div id="cronjobs-list" class="memory-list"></div>
           <label for="cron-name">Job name</label>
           <input id="cron-name" autocomplete="off">
-          <label for="cron-schedule">Schedule</label>
-          <input id="cron-schedule" autocomplete="off" placeholder="0 9 * * 1-5 or @every 15m">
+          <label for="cron-trigger-type">Trigger type</label>
+          <select id="cron-trigger-type">
+            <option value="schedule">Schedule (Cron)</option>
+            <option value="folder_change">Folder Changes</option>
+            <option value="device_connected">Device Connected</option>
+            <option value="webhook">Webhook</option>
+          </select>
+          <div id="cron-schedule-field">
+            <label for="cron-schedule">Schedule</label>
+            <input id="cron-schedule" autocomplete="off" placeholder="0 9 * * 1-5 or @every 15m">
+          </div>
+          <fieldset id="cron-trigger-config" class="cron-trigger-config" hidden>
+            <legend>Event condition</legend>
+            <div data-trigger-config="folder_change" hidden>
+              <label for="cron-folder-path">Folder path</label>
+              <input id="cron-folder-path" value="~/Downloads" autocomplete="off">
+              <label for="cron-folder-pattern">File pattern</label>
+              <input id="cron-folder-pattern" value="*" autocomplete="off">
+              <span class="cron-folder-operations-label">Watch for</span>
+              <div class="cron-folder-operations" role="group" aria-label="Folder operations">
+                <label class="cron-folder-operation">
+                  <input type="checkbox" value="create" checked>
+                  Create
+                </label>
+                <label class="cron-folder-operation">
+                  <input type="checkbox" value="modify" checked>
+                  Modify
+                </label>
+                <label class="cron-folder-operation">
+                  <input type="checkbox" value="delete" checked>
+                  Delete
+                </label>
+                <label class="cron-folder-operation">
+                  <input type="checkbox" value="rename" checked>
+                  Rename
+                </label>
+              </div>
+            </div>
+            <div data-trigger-config="device_connected" hidden>
+              <label for="cron-device-match">Device name contains</label>
+              <input id="cron-device-match" value="iPhone" autocomplete="off">
+            </div>
+            <div data-trigger-config="webhook" hidden>
+              <label for="cron-webhook-event">Event name</label>
+              <input id="cron-webhook-event" value="custom_event" autocomplete="off">
+            </div>
+          </fieldset>
+          <label for="cron-cooldown">Cooldown (seconds)</label>
+          <input id="cron-cooldown" type="number" min="0" max="31536000" value="60">
           <label for="cron-payload">Prompt / action</label>
           <textarea id="cron-payload" rows="4"></textarea>
           <label for="cron-action-type">Action type</label>
@@ -143,10 +191,26 @@
             <input id="cron-one-time" type="checkbox">
             One-time (disable after first execution)
           </label>
-          <button id="cron-save" class="primary-button" type="button">Create scheduled job</button>
+          <button id="cron-save" class="primary-button" type="button">Create job</button>
           <button id="cron-cancel-edit" class="quiet-button" type="button" hidden>Cancel edit</button>
           <p id="cron-status" class="status" aria-live="polite"></p>
           <div id="cron-history" class="cron-history"></div>
+        </section>
+        <section class="settings-tab-panel" data-settings-panel="shell-sessions" hidden>
+          <h3>Shell sessions</h3>
+          <p>Active named shell sessions, working directories, running status, and recent output.</p>
+          <div class="shell-session-settings-header">
+            <span>Active sessions
+              <span id="settings-shell-sessions-count" class="shell-sessions-count"
+                aria-live="polite" aria-atomic="true">0</span>
+            </span>
+            <button id="settings-shell-sessions-refresh" class="quiet-button" type="button">
+              Refresh sessions
+            </button>
+          </div>
+          <div id="settings-shell-sessions-list"
+            class="shell-sessions-list settings-shell-sessions-list"></div>
+          <p id="settings-shell-sessions-status" class="status" aria-live="polite"></p>
         </section>
         <section class="settings-tab-panel extension-settings" data-settings-panel="mcp" hidden>
           <h3>MCP servers</h3>
@@ -256,7 +320,7 @@
         <button id="chat-rename" class="quiet-button" type="button">Rename</button>
         <button id="chat-hide" class="quiet-button" type="button">Hide</button>
         <button id="chat-archive" class="quiet-button" type="button">Archive</button>
-        <button id="chat-delete" class="quiet-button" type="button">Delete</button>
+        <button id="chat-delete" class="quiet-button always-icon-button" type="button">Delete</button>
       </div>
       <p id="chats-status" class="status" aria-live="polite"></p>
     </section>
@@ -276,6 +340,11 @@
           <button id="logout-button" class="quiet-button" type="button" hidden>Exit</button>
         </div>
       </header>
+      <details id="shell-sessions-panel" class="shell-sessions-panel">
+        <summary>Shell sessions (<span id="shell-sessions-count" class="shell-sessions-count"
+          aria-live="polite" aria-atomic="true">0</span>)</summary>
+        <div id="shell-sessions-list" class="shell-sessions-list"></div>
+      </details>
       <div id="messages" class="messages" aria-live="polite"></div>
       <form id="chat-form" class="chat-form">
         <label class="visually-hidden" for="message-input">Message</label>
