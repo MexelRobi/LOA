@@ -42,9 +42,15 @@ class CronOneTimeTests(unittest.TestCase):
         self.fail(f"Cronjob {job_id} did not finish in time.")
 
     def test_database_open_error_includes_runtime_diagnostics(self):
-        with patch(
-            "loa_cron.sqlite3.connect",
-            side_effect=sqlite3.OperationalError("unable to open database file"),
+        with (
+            patch(
+                "loa_cron.sqlite3.connect",
+                side_effect=sqlite3.OperationalError("unable to open database file"),
+            ),
+            patch(
+                "loa_cron._runtime_executable_path",
+                return_value=Path("/usr/local/bin/loa"),
+            ),
         ):
             with self.assertRaisesRegex(
                 RuntimeError, "Could not open the local cron database"
@@ -56,6 +62,22 @@ class CronOneTimeTests(unittest.TestCase):
         self.assertIn("parent_details=[uid=", message)
         self.assertIn("database_details=[unavailable (", message)
         self.assertIn("euid=", message)
+        self.assertIn("executable=/usr/local/bin/loa", message)
+
+    def test_scheduler_logs_resolved_executable_path(self):
+        scheduler = CronScheduler()
+        with (
+            patch.object(scheduler, "_run"),
+            patch(
+                "loa_cron._runtime_executable_path",
+                return_value=Path("/usr/local/bin/loa"),
+            ),
+            self.assertLogs("loa_cron", level="WARNING") as logs,
+        ):
+            scheduler.start(lambda _job: "done")
+            scheduler.stop()
+
+        self.assertIn("executable=/usr/local/bin/loa", logs.output[0])
 
     def test_managed_connection_closes_after_context_exit(self):
         with _managed_connection() as connection:

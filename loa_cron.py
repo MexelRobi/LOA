@@ -23,6 +23,8 @@ import httpx
 import ollama
 from ddgs.exceptions import DDGSException
 
+from loa_runtime import resolve_executable_path
+
 
 _INTERVAL_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 _TRIGGER_TYPES = {
@@ -34,6 +36,12 @@ _TRIGGER_TYPES = {
 }
 _FOLDER_OPERATIONS = {"create", "modify", "delete", "rename"}
 _SCHEDULED_ACTION = Callable[[dict[str, Any]], str]
+
+
+def _runtime_executable_path() -> Path:
+    return resolve_executable_path(
+        compiled=getattr(sys, "frozen", False) or "__compiled__" in globals()
+    )
 
 
 def cron_database_path() -> Path:
@@ -123,7 +131,7 @@ def _connect() -> sqlite3.Connection:
             f"path={path} parent_details=[{_filesystem_details(path.parent)}] "
             f"database_details=[{_filesystem_details(path)}] "
             f"pid={os.getpid()} uid={os.getuid()} euid={os.geteuid()} "
-            f"HOME={os.environ.get('HOME')!r} executable={sys.executable}"
+            f"HOME={os.environ.get('HOME')!r} executable={_runtime_executable_path()}"
         )
         raise RuntimeError(
             f"Could not open the local cron database ({details}): {error}"
@@ -636,7 +644,7 @@ class CronScheduler:
                 os.getuid(),
                 os.geteuid(),
                 os.environ.get("HOME"),
-                sys.executable,
+                _runtime_executable_path(),
             )
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="loa-cron", daemon=True)

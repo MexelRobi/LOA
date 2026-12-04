@@ -247,6 +247,14 @@ def load_python_skill_tools(
         try:
             metadata = path.stat()
             cached = _load_python_skill(path, metadata.st_mtime_ns, metadata.st_size)
+        except ModuleNotFoundError as error:
+            missing_module = error.name or "unknown module"
+            raise RuntimeError(
+                f"Python skill {path.name} requires unavailable package or module "
+                f"{missing_module!r}. If running the bundled LOA binary, this dependency "
+                "is not included in the Nuitka build; add it to the build configuration. "
+                "In development, install it in LOA's Python environment."
+            ) from error
         except Exception as error:
             raise RuntimeError(f"Could not load Python skill {path.name}: {error}") from error
         skill_schemas, skill_functions = cached

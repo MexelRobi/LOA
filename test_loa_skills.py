@@ -44,6 +44,35 @@ class SkillCommandTests(unittest.TestCase):
         loa_skills.delete_user_skill("utility.py")
         self.assertFalse(python_skill.exists())
 
+    def test_python_skill_executes_dynamic_source_with_standard_imports(self) -> None:
+        skill_path = self.skills_directory / "utility.py"
+        skill_path.write_text(
+            "import json\n"
+            "def register_tools():\n"
+            "    schema = {'name': 'format_json', 'description': 'Format JSON', "
+            "'parameters': {'type': 'object'}}\n"
+            "    return [schema], {'format_json': lambda value: json.dumps(value)}\n",
+            encoding="utf-8",
+        )
+
+        schemas, functions = loa_skills.load_python_skill_tools({"utility.py": True})
+
+        self.assertEqual(schemas[0]["function"]["name"], "format_json")
+        self.assertEqual(functions["format_json"]({"ok": True}), '{"ok": true}')
+
+    def test_python_skill_reports_missing_dependency_with_build_guidance(self) -> None:
+        skill_path = self.skills_directory / "requires_extra.py"
+        skill_path.write_text(
+            "import loa_skill_dependency_not_embedded\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "loa_skill_dependency_not_embedded.*not included in the Nuitka build",
+        ):
+            loa_skills.load_python_skill_tools({"requires_extra.py": True})
+
     def test_explicit_and_default_commands_forward_arguments(self) -> None:
         (self.skills_directory / "hardware.md").write_text(
             '---\ncommand: "/hw" # shortcut\ndescription: Hardware helper\n'

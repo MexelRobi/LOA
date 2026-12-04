@@ -892,5 +892,21 @@ class ImageGenerationTests(unittest.TestCase):
                 self.assertEqual(settings["model"], "gpt-image-1")
 
 
+class BundledRunnerPathTests(unittest.TestCase):
+    def test_frozen_runner_is_resolved_from_nuitka_extraction_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory)
+            runner = bundle / "loa-sd-runner"
+            runner.write_text("runner")
+            runner.chmod(0o600)
+            module_file = bundle / "loa_agent.py"
+            with (
+                patch.object(loa_agent, "__file__", str(module_file)),
+                patch.object(loa_agent.sys, "frozen", True, create=True),
+            ):
+                self.assertEqual(loa_agent._coreml_sd_runner_path(), runner.resolve())
+            self.assertTrue(os.access(runner, os.X_OK))
+
+
 if __name__ == "__main__":
     unittest.main()

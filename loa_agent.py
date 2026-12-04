@@ -2729,14 +2729,21 @@ def _process_rss_bytes(pid: int) -> int:
 def _coreml_sd_runner_path(
     cancellation: AgentCancellation | None = None,
 ) -> Path:
-    if getattr(sys, "frozen", False):
-        bundle_directory = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    if getattr(sys, "frozen", False) or "__compiled__" in globals():
+        bundle_directory = Path(__file__).resolve().parent
         runner = bundle_directory / "loa-sd-runner"
-        if not runner.is_file() or not os.access(runner, os.X_OK):
+        if not runner.is_file():
             raise RuntimeError(
                 "The bundled Stable Diffusion runner is missing. Rebuild LOA with "
                 "the macOS Apple Silicon build script."
             )
+        if not os.access(runner, os.X_OK):
+            try:
+                runner.chmod(runner.stat().st_mode | 0o100)
+            except OSError as error:
+                raise RuntimeError(
+                    f"The bundled Stable Diffusion runner is not executable: {error}"
+                ) from error
         return runner
 
     package_directory = Path(__file__).resolve().parent / "loa_sd_runner"

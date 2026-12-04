@@ -37,27 +37,32 @@ fi
         if [ -n "$SIGN_IDENTITY" ]; then
             codesign --force --timestamp --options runtime --identifier "com.loa.sd-runner" \
                 --sign "$SIGN_IDENTITY" .build/release/loa-sd-runner
+            codesign --verify --strict --verbose=2 .build/release/loa-sd-runner
         fi
     fi
 )
 
 set -- \
-    --clean \
-    --noconfirm \
     --onefile \
-    --name loa \
-    --collect-all textual \
-    --collect-all ollama \
-    --collect-all ddgs \
-    --collect-all huggingface_hub \
-    --add-data "web:web"
+    --onefile-tempdir-spec="{CACHE_DIR}/loa" \
+    --output-dir=dist \
+    --output-filename=loa \
+    --remove-output \
+    --nofollow-import-to=torch \
+    --include-package=textual \
+    --include-package-data=textual \
+    --include-package=ollama \
+    --include-package-data=ollama \
+    --include-package=ddgs \
+    --include-package-data=ddgs \
+    --include-package=huggingface_hub \
+    --include-package-data=huggingface_hub \
+    --include-data-dir=web=web
 if [ "$PLATFORM" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
-    set -- "$@" --add-binary "loa_sd_runner/.build/release/loa-sd-runner:."
+    set -- "$@" \
+        --include-data-files=loa_sd_runner/.build/release/loa-sd-runner=loa-sd-runner
 fi
-if [ -n "$SIGN_IDENTITY" ]; then
-    set -- "$@" --codesign-identity "$SIGN_IDENTITY"
-fi
-"$VENV_PYTHON" -m PyInstaller "$@" loa.py
+"$VENV_PYTHON" -m nuitka "$@" loa.py
 if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --timestamp --options runtime --entitlements "entitlements.plist" \
         --identifier "com.loa.cli" --sign "$SIGN_IDENTITY" dist/loa
@@ -66,7 +71,7 @@ cp loa_sd_runner/APPLE_ML_STABLE_DIFFUSION_LICENSE.md \
     dist/APPLE_ML_STABLE_DIFFUSION_LICENSE.md
 
 if [ -n "$SIGN_IDENTITY" ]; then
-    codesign --verify --verbose=2 dist/loa
+    codesign --verify --strict --verbose=2 dist/loa
 fi
 
 printf '\nBuild complete: %s/dist/loa\n' "$(pwd)"

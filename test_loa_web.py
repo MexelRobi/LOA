@@ -22,6 +22,14 @@ import loa_storage
 
 
 class WebIconTests(unittest.TestCase):
+    def test_asset_directory_is_relative_to_module_not_pyinstaller_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(loa_web.sys, "_MEIPASS", directory, create=True):
+                self.assertEqual(
+                    loa_web.web_asset_directory(),
+                    Path(loa_web.__file__).resolve().parent / "web",
+                )
+
     def test_icon_assets_are_served_without_authentication(self):
         state = loa_web.WebChatState(loa_web.default_config())
         server = loa_web.LoaHTTPServer(("127.0.0.1", 0), loa_web.LoaRequestHandler, state)

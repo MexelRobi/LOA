@@ -11,7 +11,7 @@ Build the standalone macOS executable:
 ./dist/loa
 ```
 
-On macOS, the build signs with the first Developer ID Application identity in the keychain, or with the identity specified by `APPLE_SIGN_IDENTITY`. Signing is skipped with a warning if no identity is available. Use the same identity across updates to help preserve macOS privacy permissions. PyInstaller re-signs bundled binaries using that identity; the bundled runner's identifier is derived from its filename.
+The build uses Nuitka in onefile mode and includes the WebUI assets. On macOS, it signs with the first Developer ID Application identity in the keychain, or with the identity specified by `APPLE_SIGN_IDENTITY`. Signing is skipped with a warning if no identity is available. Use the same identity across updates to help preserve macOS privacy permissions. The bundled Stable Diffusion runner is signed before it is embedded; the final executable is signed and strictly verified after packaging.
 
 The first launch asks for an Ollama model and connection settings. The assistant name is always LOA, and its base system prompt is fixed and identifies MexelRobi as its creator. Existing custom names and prompts are replaced with these fixed values; other settings are retained. Settings are saved in the user's application support directory. Later launches open the chat directly; use **Settings** or `/settings` to edit the remaining settings.
 

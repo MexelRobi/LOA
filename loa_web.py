@@ -2021,10 +2021,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
 
 
 def web_asset_directory() -> Path:
-    """Locate web assets both in source checkouts and PyInstaller bundles."""
-    bundle_root = getattr(sys, "_MEIPASS", None)
-    if bundle_root:
-        return Path(bundle_root) / "web"
+    """Locate web assets in source checkouts and Nuitka onefile bundles."""
     return Path(__file__).resolve().parent / "web"
 
 

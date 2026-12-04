@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from loa_auth import MIN_PASSWORD_LENGTH, has_web_password, save_web_password
+from loa_runtime import resolve_executable_path
 from loa_storage import config_file_path
 
 
@@ -54,10 +55,10 @@ def _program_arguments(
     certfile: str | None,
     keyfile: str | None,
 ) -> list[str]:
-    if getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False) or "__compiled__" in globals():
         command = [str(executable)]
     else:
-        command = [sys.executable, str(executable)]
+        command = [str(Path(sys.executable).resolve()), str(executable)]
     command.extend(["--web", "--host", host, "--port", str(port)])
     if certfile and keyfile:
         command.extend(["--certfile", str(Path(certfile).expanduser().resolve())])
@@ -102,8 +103,9 @@ def install_web_service(
     if bool(certfile) != bool(keyfile):
         raise ValueError("Both a TLS certificate and private key are required for HTTPS.")
 
-    executable = Path(sys.executable).resolve()
-    if not getattr(sys, "frozen", False):
+    is_compiled = getattr(sys, "frozen", False) or "__compiled__" in globals()
+    executable = resolve_executable_path(compiled=is_compiled)
+    if not is_compiled:
         executable = Path(__file__).resolve().parent / "loa.py"
 
     support_dir = config_file_path().parent

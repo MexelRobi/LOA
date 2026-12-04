@@ -30,7 +30,7 @@ class CompileTests(unittest.TestCase):
         python.write_text(
             '#!/bin/sh\n'
             'echo "python $*" >> "$TEST_LOG"\n'
-            'if [ "$2" = PyInstaller ]; then mkdir -p dist; touch dist/loa; fi\n'
+            'if [ "$2" = nuitka ]; then mkdir -p dist; touch dist/loa; fi\n'
         )
         python.chmod(0o755)
         self.log = self.root / "commands"
@@ -72,23 +72,32 @@ class CompileTests(unittest.TestCase):
             f"codesign --force --timestamp --options runtime --identifier com.loa.sd-runner "
             f"--sign {identity} .build/release/loa-sd-runner"
         )
-        installer = next(i for i, command in enumerate(commands) if " -m PyInstaller " in command)
+        helper_verify = commands.index(
+            "codesign --verify --strict --verbose=2 .build/release/loa-sd-runner"
+        )
+        compiler = next(i for i, command in enumerate(commands) if " -m nuitka " in command)
         final = commands.index(
             f"codesign --force --timestamp --options runtime --entitlements entitlements.plist "
             f"--identifier com.loa.cli --sign {identity} dist/loa"
         )
-        verify = commands.index("codesign --verify --verbose=2 dist/loa")
+        verify = commands.index("codesign --verify --strict --verbose=2 dist/loa")
         self.assertLess(swift, helper)
-        self.assertLess(helper, installer)
-        self.assertIn(f"--codesign-identity {identity}", commands[installer])
-        self.assertLess(installer, final)
+        self.assertLess(helper, helper_verify)
+        self.assertLess(helper_verify, compiler)
+        self.assertIn("--onefile", commands[compiler])
+        self.assertIn("--nofollow-import-to=torch", commands[compiler])
+        self.assertIn("--include-data-dir=web=web", commands[compiler])
+        self.assertIn(
+            "--include-data-files=loa_sd_runner/.build/release/loa-sd-runner=loa-sd-runner",
+            commands[compiler],
+        )
+        self.assertLess(compiler, final)
         self.assertLess(final, verify)
 
     def test_explicit_identity_on_intel_mac(self):
         result, commands = self.run_compile(APPLE_SIGN_IDENTITY="Custom Identity", TEST_ARCH="x86_64")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(command.startswith(("security ", "swift ")) for command in commands))
-        self.assertTrue(any("--codesign-identity Custom Identity" in command for command in commands))
         self.assertTrue(any("--identifier com.loa.cli --sign Custom Identity" in command for command in commands))
         self.assertFalse(any("com.loa.sd-runner" in command or "--add-binary" in command for command in commands))
 
@@ -103,12 +112,12 @@ class CompileTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("skipping code signing", result.stderr)
                 self.assertFalse(any(command.startswith("codesign ") for command in commands))
-                self.assertFalse(any("--codesign-identity" in command for command in commands))
+                self.assertFalse(any("--identifier com.loa.cli" in command for command in commands))
 
     def test_signing_failure_stops_build(self):
         result, commands = self.run_compile(TEST_FAIL_SIGN="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(any(" -m PyInstaller " in command for command in commands))
+        self.assertFalse(any(" -m nuitka " in command for command in commands))
 
     def test_entitlements(self):
         with (ROOT / "entitlements.plist").open("rb") as file:
