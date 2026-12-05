@@ -230,6 +230,7 @@ const tabIcons = {
   "about-me": "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M5 20a7 7 0 0 1 14 0",
   brain: "M12 5a4 4 0 0 0-7 3 4 4 0 0 0 0 7 4 4 0 0 0 7 4 4 4 0 0 0 7-4 4 4 0 0 0 0-7 4 4 0 0 0-7-3v14",
   cronjobs: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l4 2",
+  "shell-sessions": "M4 5h16v14H4zM7 9l3 3-3 3M12 15h5",
   skills: "M12 3l2.5 5.5L20 9l-4 4 1 7-5-3-5 3 1-7-4-4 5.5-.5z",
   mcp: "M8 3v5M16 3v5M6 8h12v3a6 6 0 0 1-6 6v4",
   "image-gen": "M3 5h18v14H3zM5 17l5-5 3 3 2-2 4 4M16 9h.01",
@@ -1208,7 +1209,6 @@ function cronTriggerDescription(job) {
 function updateCronTriggerFields() {
   const type = elements.cronTriggerType.value;
   elements.cronScheduleField.hidden = type !== "schedule";
-  elements.cronSchedule.required = type === "schedule";
   elements.cronTriggerConfig.hidden = type === "schedule";
   for (const section of elements.cronTriggerConfig.querySelectorAll("[data-trigger-config]")) {
     section.hidden = section.dataset.triggerConfig !== type;
