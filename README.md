@@ -19,6 +19,7 @@ In WebUI General settings, **Model context limits and rates (JSON)** maps exact 
 Rates are per million tokens and apply only to future requests; existing estimates retain the rates in effect when recorded. Specify all three rates for each unit used. Set all rates to zero for a free local model, or omit pricing for `N/A`. Cached tokens are treated as a subset of prompt tokens; if the provider does not report cached tokens, a cost with different cached and uncached rates is unavailable. Context fill uses the latest reported prompt count and the configured limit, or the cached Ollama `/api/show` `num_ctx` or model context length when no limit is configured. If unavailable, it uses an estimated 131072-token fallback, marked with `~`. Model metadata can describe the model's maximum rather than the runtime allocation; configure the actual runtime limit when they differ. These values do not change Ollama's runtime context configuration.
 
 Saved chats retain full tool output, while model requests use excerpts and a sliding window of older turns. Repeated tool calls and repetitive streamed text are stopped to limit loops.
+Scheduled prompt jobs instead send the full available conversation and tool output, request unlimited generation, and have no LOA iteration or repetition limits. Ollama's context window and other model or service limits still apply. A looping job can run indefinitely and consume substantial resources.
 
 ## Build and run
 
@@ -30,6 +31,8 @@ Build the standalone macOS executable:
 ```
 
 The build uses Nuitka in onefile mode and includes the WebUI assets. On macOS, it signs with the first Developer ID Application identity in the keychain, or with the identity specified by `APPLE_SIGN_IDENTITY`. Signing is skipped with a warning if no identity is available. Use the same identity across updates to help preserve macOS privacy permissions. The bundled Stable Diffusion runner is signed before it is embedded; the final executable is signed and strictly verified after packaging.
+
+Nuitka uses all available CPU cores and retains its build directories for incremental builds. Install `ccache` with `brew install ccache` on macOS for faster C compilation. For local iteration, `./compile --fast` reuses an existing virtual environment and executable Swift runner and skips signing. Use `./compile --fast --sign` to enable signing, or `./compile --no-sign` to skip signing without skipping dependency checks and the Swift build.
 
 The first launch asks for an Ollama model and connection settings. The assistant name is always LOA, and its base system prompt is fixed and identifies MexelRobi as its creator. Existing custom names and prompts are replaced with these fixed values; other settings are retained. Settings are saved in the user's application support directory. Later launches open the chat directly; use **Settings** or `/settings` to edit the remaining settings.
 

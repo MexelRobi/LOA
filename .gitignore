@@ -2,6 +2,9 @@
 build
 __pycache__
 dist
+dist/*.build/
+dist/*.dist/
+dist/*.onefile-build/
 loa.spec
 .DS_Store
 .playwright-mcp/release/

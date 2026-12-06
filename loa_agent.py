@@ -4,6 +4,7 @@ import json
 import base64
 from copy import deepcopy
 import io
+from itertools import count
 import os
 import re
 import signal
@@ -61,7 +62,7 @@ from loa_storage import (
 )
 
 MODEL_KEEP_ALIVE = "5m"
-MAX_TOOL_ITERATIONS = 150
+MAX_TOOL_ITERATIONS = 1500
 MAX_MODEL_TOOL_OUTPUT_CHARS = 12000
 MAX_HISTORY_CHARS = 100000
 MAX_RECENT_TOOL_ROUNDS = 16
@@ -1169,8 +1170,12 @@ def _model_message(message: ChatMessage) -> ChatMessage:
     return model_message
 
 
-def _model_history(messages: list[ChatMessage]) -> list[ChatMessage]:
-    """Bound older turns and tool output without changing the saved transcript."""
+def _model_history(
+    messages: list[ChatMessage], *, scheduled: bool = False
+) -> list[ChatMessage]:
+    """Prepare model history, applying normal chat bounds outside scheduled jobs."""
+    if scheduled:
+        return [_model_message(message) for message in messages]
     systems = [message for message in messages if message.get("role") == "system"]
     conversation = [message for message in messages if message.get("role") != "system"]
     starts = [i for i, message in enumerate(conversation) if message.get("role") == "user"]
@@ -1225,6 +1230,7 @@ def _request_assistant_message(
     on_token: Callable[[str], None] | None = None,
     track_usage: bool = False,
     tools_override: list[dict[str, Any]] | None = None,
+    scheduled: bool = False,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
     from loa_skills import enabled_skill_context
@@ -1232,7 +1238,7 @@ def _request_assistant_message(
     model_messages = _model_history([
         message for message in messages
         if enabled_skill_context(message, config.get("skill_states", {}))
-    ])
+    ], scheduled=scheduled)
     system_message = {
         "role": "system",
         "content": build_system_prompt(
@@ -1255,7 +1261,13 @@ def _request_assistant_message(
     else:
         model_messages[system_index] = system_message
     def request(parameters: dict[str, Any]) -> object:
-        message = _request_ollama_chat(client, parameters, cancellation, on_token)
+        if scheduled:
+            parameters["options"] = {"num_predict": -1}
+            message = _request_ollama_chat(
+                client, parameters, cancellation, on_token, scheduled=True
+            )
+        else:
+            message = _request_ollama_chat(client, parameters, cancellation, on_token)
         if not track_usage:
             return message
         usage = _field(message, "_loa_usage") or {}
@@ -1400,6 +1412,8 @@ def _request_ollama_chat(
     parameters: dict[str, Any],
     cancellation: AgentCancellation | None,
     on_token: Callable[[str], None] | None,
+    *,
+    scheduled: bool = False,
 ) -> object:
     tokens_emitted = False
 
@@ -1441,7 +1455,7 @@ def _request_ollama_chat(
                 if on_token is not None:
                     on_token(token)
                     tokens_emitted = True
-                if content_length - last_repetition_check >= 64:
+                if not scheduled and content_length - last_repetition_check >= 64:
                     last_repetition_check = content_length
                     if _has_repeating_tail(recent_text):
                         close = getattr(iterator, "close", None)
@@ -2092,8 +2106,10 @@ def get_assistant_reply(
     on_step_boundary: (
         Callable[[list[ChatMessage], str], tuple[list[ChatMessage], bool]] | None
     ) = None,
+    *,
+    scheduled: bool = False,
 ) -> AssistantReply:
-    """Answer with bounded native tool calls and return any command for approval."""
+    """Answer with tool calls and return any command for approval."""
     configure_runtime_tools(config)
     history = [message.copy() for message in messages]
     _normalize_tool_history(history)
@@ -2138,7 +2154,7 @@ def get_assistant_reply(
             on_history(history)
         return injected, changed
 
-    for step in range(MAX_TOOL_ITERATIONS + 1):
+    for step in count() if scheduled else range(MAX_TOOL_ITERATIONS + 1):
         _check_cancellation(cancellation)
         step_boundary("before_llm")
         if on_history is not None:
@@ -2178,6 +2194,7 @@ def get_assistant_reply(
                 cancellation=cancellation,
                 on_token=on_token,
                 track_usage=True,
+                **({"scheduled": True} if scheduled else {}),
             )
         except Exception:
             _check_cancellation(cancellation)
@@ -2206,6 +2223,7 @@ def get_assistant_reply(
                     cancellation=cancellation,
                     on_token=on_token,
                     track_usage=True,
+                    **({"scheduled": True} if scheduled else {}),
                 )
             except Exception:
                 _check_cancellation(cancellation)
@@ -2299,7 +2317,7 @@ def get_assistant_reply(
             tool_calls
             and not read_file_called
             and not read_file_nudge_sent
-            and step < MAX_TOOL_ITERATIONS
+            and (scheduled or step < MAX_TOOL_ITERATIONS)
             and _user_requested_file_read(_active_task_history(messages))
             and not any(
                 _field(_field(call, "function"), "name") == "read_file"
@@ -2317,7 +2335,7 @@ def get_assistant_reply(
             read_file_nudge_pending = True
             continue
 
-        if step >= MAX_TOOL_ITERATIONS:
+        if not scheduled and step >= MAX_TOOL_ITERATIONS:
             _check_cancellation(cancellation)
             if content:
                 history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
@@ -2406,7 +2424,7 @@ def get_assistant_reply(
             _check_cancellation(cancellation)
             name, arguments = _tool_function(call)
             call_key = _tool_call_key(name, arguments)
-            if recent_calls[-8:].count(call_key) >= 2:
+            if not scheduled and recent_calls[-8:].count(call_key) >= 2:
                 blocked_calls += 1
                 _append_tool_result(
                     history,
@@ -2414,7 +2432,8 @@ def get_assistant_reply(
                     "Repeated tool call blocked. Use a different approach or give a final answer.",
                 )
                 continue
-            recent_calls.append(call_key)
+            if not scheduled:
+                recent_calls.append(call_key)
             tainted_context = _turn_has_tainted_tool_output(history)
             sensitive_read = (
                 name == "read_file"
@@ -3702,8 +3721,8 @@ def run_scheduled_prompt(config: AssistantConfig, job: dict[str, Any]) -> str:
         },
         {"role": "user", "content": prompt},
     ]
-    for _ in range(MAX_TOOL_ITERATIONS):
-        reply = get_assistant_reply(config, messages)
+    while True:
+        reply = get_assistant_reply(config, messages, scheduled=True)
         action = reply["action"]
         if action is None:
             return reply["text"]
@@ -3734,9 +3753,6 @@ def run_scheduled_prompt(config: AssistantConfig, job: dict[str, Any]) -> str:
             },
             **tool_output_security_metadata(output),
         )
-    raise RuntimeError(
-        f"Scheduled prompt exceeded the maximum of {MAX_TOOL_ITERATIONS} action iterations."
-    )
 
 
 def _run_cancellable_process(

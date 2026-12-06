@@ -99,6 +99,30 @@ class ScheduledActionExecutionTests(unittest.TestCase):
         self.assertIn("requires explicit user approval", result)
         execute_action.assert_not_called()
 
+    def test_scheduled_prompt_has_no_action_iteration_limit(self):
+        action = {
+            "type": "shell_command",
+            "tool_name": "propose_shell_command",
+            "command": "true",
+            "reason": "Complete the task.",
+        }
+        replies = [
+            {"action": action, "history": [], "text": ""},
+            {"action": action, "history": [], "text": ""},
+            {"action": None, "history": [], "text": "done"},
+        ]
+        with (
+            patch("loa_agent.MAX_TOOL_ITERATIONS", 1),
+            patch("loa_agent.build_system_prompt", return_value="system"),
+            patch("loa_agent.get_assistant_reply", side_effect=replies) as get_reply,
+            patch("loa_agent.execute_approved_action", return_value="done") as execute,
+        ):
+            result = loa_agent.run_scheduled_prompt(self.config, {"payload": "task"})
+
+        self.assertEqual(result, "done")
+        self.assertEqual(execute.call_count, 2)
+        self.assertTrue(all(call.kwargs["scheduled"] for call in get_reply.call_args_list))
+
     def test_cron_approval_details_show_execution_authorization(self):
         details = loa_agent.action_details({
             "type": "cron_job",
@@ -569,6 +593,71 @@ class StreamingChatTests(unittest.TestCase):
         message = loa_agent._request_ollama_chat(client, {}, None, None)
         self.assertIn("Generation stopped due to repeated text", message["content"])
         closed.assert_called_once()
+
+    def test_scheduled_request_keeps_full_history_and_repeated_stream(self):
+        client = Mock()
+        repeated = "a repeated phrase with details. " * 8
+        client.chat.return_value = iter([
+            {"message": {"content": repeated}},
+            {"message": {"content": "finished"}},
+        ])
+        messages = [{"role": "user", "content": "old " * 30000}]
+        for number in range(loa_agent.MAX_RECENT_TOOL_ROUNDS + 3):
+            messages.extend([
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "read_file", "arguments": {"path": str(number)}}}
+                ]},
+                {"role": "tool", "content": "x" * (loa_agent.MAX_MODEL_TOOL_OUTPUT_CHARS + 1)},
+            ])
+        with patch("loa_agent.build_system_prompt", return_value="system"):
+            message, _ = loa_agent._request_assistant_message(
+                loa_config.default_config(), messages, client, scheduled=True
+            )
+
+        self.assertEqual(message["content"], repeated + "finished")
+        arguments = client.chat.call_args.kwargs
+        self.assertEqual(arguments["options"]["num_predict"], -1)
+        self.assertEqual(len(arguments["messages"]), len(messages) + 1)
+        self.assertEqual(arguments["messages"][-1]["content"], messages[-1]["content"])
+
+    def test_scheduled_reply_allows_repeated_calls_beyond_iteration_limit(self):
+        call = {"function": {"name": "web_search", "arguments": {"query": "test"}}}
+        response = {"content": "", "tool_calls": [call]}
+        with (
+            patch("loa_agent.MAX_TOOL_ITERATIONS", 1),
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent.search_web", return_value=[]) as search,
+            patch("loa_agent._request_assistant_message", side_effect=[
+                (response, True), (response, True), (response, True),
+                ({"content": "done"}, True),
+            ]) as request,
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(), [{"role": "user", "content": "Search"}],
+                scheduled=True,
+            )
+
+        self.assertEqual(reply["text"], "done")
+        self.assertEqual(search.call_count, 3)
+        self.assertTrue(all(call.kwargs["scheduled"] for call in request.call_args_list))
+
+    def test_scheduled_tool_fallback_keeps_unlimited_generation(self):
+        client = Mock()
+        client.chat.side_effect = [
+            loa_agent.ollama.ResponseError("tools are not supported", 400),
+            {"message": {"content": "done"}},
+        ]
+        with patch("loa_agent.build_system_prompt", return_value="system"):
+            message, tools_enabled = loa_agent._request_assistant_message(
+                loa_config.default_config(), [{"role": "user", "content": "task"}],
+                client, scheduled=True,
+            )
+        self.assertFalse(tools_enabled)
+        self.assertEqual(message["content"], "done")
+        self.assertEqual(len(client.chat.call_args_list), 2)
+        for call in client.chat.call_args_list:
+            self.assertEqual(call.kwargs["options"]["num_predict"], -1)
 
     def test_tool_text_survives_and_repeated_calls_are_blocked(self):
         call = {"function": {"name": "web_search", "arguments": {"query": " Test  query "}}}

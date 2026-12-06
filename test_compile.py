@@ -26,6 +26,8 @@ class CompileTests(unittest.TestCase):
         self.command("security", 'echo "security $*" >> "$TEST_LOG"\nprintf "%s\\n" "$TEST_IDENTITIES"\n')
         self.command("swift", 'echo "swift $*" >> "$TEST_LOG"\n')
         self.command("codesign", 'echo "codesign $*" >> "$TEST_LOG"\n[ "${TEST_FAIL_SIGN:-0}" != 1 ]\n')
+        self.command("sysctl", '[ "${TEST_FAIL_SYSCTL:-0}" != 1 ] || exit 1\nprintf "%s\\n" "${TEST_JOBS:-8}"\n')
+        self.command("nproc", 'printf "%s\\n" "${TEST_NPROC:-4}"\n')
         python = self.root / ".venv/bin/python"
         python.write_text(
             '#!/bin/sh\n'
@@ -53,9 +55,9 @@ class CompileTests(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + body)
         path.chmod(0o755)
 
-    def run_compile(self, **env):
+    def run_compile(self, *args, **env):
         result = subprocess.run(
-            [str(self.root / "compile")],
+            [str(self.root / "compile"), *args],
             cwd=self.root,
             env={**self.env, **env},
             text=True,
@@ -85,6 +87,9 @@ class CompileTests(unittest.TestCase):
         self.assertLess(helper, helper_verify)
         self.assertLess(helper_verify, compiler)
         self.assertIn("--onefile", commands[compiler])
+        self.assertIn("--jobs=8", commands[compiler])
+        self.assertNotIn("--remove-output", commands[compiler])
+        self.assertIn("python -m pip install -r requirements.txt", commands)
         self.assertIn("--nofollow-import-to=torch", commands[compiler])
         self.assertIn("--include-data-dir=web=web", commands[compiler])
         self.assertIn(
@@ -118,6 +123,82 @@ class CompileTests(unittest.TestCase):
         result, commands = self.run_compile(TEST_FAIL_SIGN="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(" -m nuitka " in command for command in commands))
+
+    def test_fast_reuses_existing_dependencies_and_runner_without_signing(self):
+        runner = self.root / "loa_sd_runner/.build/release/loa-sd-runner"
+        runner.parent.mkdir(parents=True)
+        runner.touch(mode=0o755)
+        result, commands = self.run_compile("--fast", APPLE_SIGN_IDENTITY="Custom Identity")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(command.startswith(("security ", "codesign ", "swift ")) for command in commands))
+        self.assertFalse(any(" -m pip " in command for command in commands))
+        self.assertTrue(any(" -m nuitka " in command for command in commands))
+
+    def test_fast_builds_missing_or_nonexecutable_runner(self):
+        runner = self.root / "loa_sd_runner/.build/release/loa-sd-runner"
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    runner.parent.mkdir(parents=True)
+                    runner.touch(mode=0o644)
+                self.log.unlink(missing_ok=True)
+                result, commands = self.run_compile("--fast")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("swift build --configuration release --product loa-sd-runner", commands)
+
+    def test_fast_installs_dependencies_in_new_venv(self):
+        python = self.root / ".venv/bin/python"
+        shutil.copy(python, self.root / "python-template")
+        python.unlink()
+        self.command(
+            "python3",
+            'echo "python3 $*" >> "$TEST_LOG"\ncp python-template .venv/bin/python\n',
+        )
+        result, commands = self.run_compile("--fast")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("python3 -m venv .venv", commands)
+        self.assertIn("python -m pip install -r requirements.txt", commands)
+
+    def test_signing_options(self):
+        for args, signed in (
+            (("--no-sign",), False),
+            (("--fast", "--sign"), True),
+            (("--sign", "--fast"), True),
+            (("--fast", "--sign", "--no-sign"), False),
+        ):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                result, commands = self.run_compile(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(any(command.startswith("security ") for command in commands), signed)
+                self.assertEqual(any(command.startswith("codesign ") for command in commands), signed)
+                if args == ("--no-sign",):
+                    self.assertIn("python -m pip install -r requirements.txt", commands)
+                    self.assertIn("swift build --configuration release --product loa-sd-runner", commands)
+
+    def test_cpu_count_fallback_and_invalid_count(self):
+        result, commands = self.run_compile(TEST_FAIL_SYSCTL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any("--jobs=4" in command for command in commands))
+        self.log.unlink(missing_ok=True)
+        result, commands = self.run_compile(TEST_PLATFORM="Linux", TEST_NPROC="6")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any("--jobs=6" in command for command in commands))
+        result, _ = self.run_compile(TEST_JOBS="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not determine the available CPU count", result.stderr)
+
+    def test_ccache_hint_and_unknown_flag(self):
+        result, _ = self.run_compile("--no-sign")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("brew install ccache"), 1)
+        self.command("ccache", "exit 0\n")
+        result, _ = self.run_compile("--no-sign")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("brew install ccache", result.stdout)
+        result, _ = self.run_compile("--unknown")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown argument", result.stderr)
 
     def test_entitlements(self):
         with (ROOT / "entitlements.plist").open("rb") as file:

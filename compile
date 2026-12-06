@@ -3,9 +3,51 @@ set -eu
 
 cd "$(dirname "$0")"
 
+FAST=0
+SIGN_MODE=auto
+for arg in "$@"; do
+    case "$arg" in
+        --fast) FAST=1 ;;
+        --no-sign) SIGN_MODE=no ;;
+        --sign) SIGN_MODE=yes ;;
+        *)
+            printf 'Error: unknown argument: %s\n' "$arg" >&2
+            exit 1
+            ;;
+    esac
+done
+if [ "$SIGN_MODE" = "auto" ] && [ "$FAST" -eq 1 ]; then
+    SIGN_MODE=no
+fi
+
 PLATFORM=$(uname -s)
-SIGN_IDENTITY=""
 if [ "$PLATFORM" = "Darwin" ]; then
+    if ! command -v ccache >/dev/null 2>&1; then
+        printf '%s\n' "Info: install ccache with brew install ccache for faster C caching."
+    fi
+    if ! JOBS=$(sysctl -n hw.ncpu); then
+        JOBS=$(nproc) || {
+            printf '%s\n' "Error: could not determine the available CPU count." >&2
+            exit 1
+        }
+    fi
+else
+    JOBS=$(nproc) || {
+        printf '%s\n' "Error: could not determine the available CPU count." >&2
+        exit 1
+    }
+fi
+case "$JOBS" in
+    ''|*[!0-9]*|0)
+        printf '%s\n' "Error: could not determine the available CPU count." >&2
+        exit 1
+        ;;
+esac
+
+SIGN_IDENTITY=""
+if [ "$SIGN_MODE" = "no" ]; then
+    :
+elif [ "$PLATFORM" = "Darwin" ]; then
     SIGN_IDENTITY=${APPLE_SIGN_IDENTITY:-}
     if [ -z "$SIGN_IDENTITY" ]; then
         if IDENTITIES=$(security find-identity -v -p codesigning); then
@@ -27,13 +69,22 @@ VENV_PYTHON="$VENV_DIR/bin/python"
 
 if [ ! -x "$VENV_PYTHON" ]; then
     "$PYTHON" -m venv "$VENV_DIR"
+    INSTALL_DEPS=1
+elif [ "$FAST" -eq 1 ]; then
+    INSTALL_DEPS=0
+else
+    INSTALL_DEPS=1
 fi
 
-"$VENV_PYTHON" -m pip install -r requirements.txt
+if [ "$INSTALL_DEPS" -eq 1 ]; then
+    "$VENV_PYTHON" -m pip install -r requirements.txt
+fi
 (
     if [ "$PLATFORM" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
         cd loa_sd_runner
-        swift build --configuration release --product loa-sd-runner
+        if [ "$FAST" -ne 1 ] || [ ! -x .build/release/loa-sd-runner ]; then
+            swift build --configuration release --product loa-sd-runner
+        fi
         if [ -n "$SIGN_IDENTITY" ]; then
             codesign --force --timestamp --options runtime --identifier "com.loa.sd-runner" \
                 --sign "$SIGN_IDENTITY" .build/release/loa-sd-runner
@@ -47,7 +98,7 @@ set -- \
     --onefile-tempdir-spec="{CACHE_DIR}/loa" \
     --output-dir=dist \
     --output-filename=loa \
-    --remove-output \
+    --jobs="$JOBS" \
     --nofollow-import-to=torch \
     --include-package=textual \
     --include-package-data=textual \
