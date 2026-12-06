@@ -27,13 +27,18 @@ class HiddenChatStorageTests(HiddenChatTestCase):
     def test_pin_and_hidden_chat_persist_without_recall_leaks(self):
         with self.assertRaises(ValueError):
             loa_storage.set_hidden_chat_pin("12")
-        loa_storage.set_hidden_chat_pin("1234")
+        with patch.object(loa_storage.secrets, "token_bytes", return_value=bytes.fromhex("1234" * 8)):
+            loa_storage.set_hidden_chat_pin("1234")
         self.assertFalse(loa_storage.verify_hidden_chat_pin("1235"))
         self.assertTrue(loa_storage.verify_hidden_chat_pin("1234"))
         with self.assertRaises(ValueError):
             loa_storage.set_hidden_chat_pin("5678")
         pin_path = Path(self.directory.name) / "hidden_chat_pin.json"
-        self.assertNotIn("1234", pin_path.read_text())
+        pin_data = json.loads(pin_path.read_text())
+        self.assertEqual(set(pin_data), {"salt", "verifier"})
+        self.assertEqual(len(bytes.fromhex(pin_data["salt"])), 16)
+        self.assertEqual(len(bytes.fromhex(pin_data["verifier"])), 64)
+        self.assertNotIn("1234", pin_data.values())
         self.assertEqual(pin_path.stat().st_mode & 0o777, 0o600)
 
         chat = loa_storage.new_chat_session()

@@ -900,6 +900,7 @@ class SettingsScreen(Screen):
             "mcp_servers": mcp_servers,
             "skill_states": skill_states,
             "menu_icons": self.query_one("#menu_icons", Checkbox).value,
+            "model_usage": deepcopy(self.config.get("model_usage", {})),
         }
         if not all(config[key] for key in ("model", "ollama_host")):
             self.query_one("#settings_error", Label).update(
@@ -1141,7 +1142,7 @@ class SettingsScreen(Screen):
             list_view = self.query_one("#shell_sessions", ListView)
             list_view.clear()
             if not self.shell_sessions:
-                list_view.append(ListItem(Static("No active shell sessions.", markup=False)))
+                list_view.append(ListItem(Static("No shell sessions.", markup=False)))
                 return
             list_view.extend(
                 ListItem(Static(

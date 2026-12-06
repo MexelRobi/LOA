@@ -45,7 +45,8 @@ from loa_cron import (
     update_cron_job,
     validate_schedule,
 )
-from loa_mcp import is_sensitive_path, mcp_manager
+from loa_mcp import compact_parameter_schema, is_sensitive_path, mcp_manager
+from loa_usage import ollama_context_limit, record_usage
 from loa_skills import (
     SKILL_COMMAND_CONTEXT_MARKER,
     activate_loaded_skill,
@@ -61,6 +62,9 @@ from loa_storage import (
 
 MODEL_KEEP_ALIVE = "5m"
 MAX_TOOL_ITERATIONS = 150
+MAX_MODEL_TOOL_OUTPUT_CHARS = 12000
+MAX_HISTORY_CHARS = 100000
+MAX_RECENT_TOOL_ROUNDS = 16
 COREML_SD_STEP_COUNTS = {"low": 20, "medium": 40, "high": 100}
 ChatMessage = dict[str, Any]
 CANCELED_ACTION_RESPONSE = (
@@ -85,6 +89,19 @@ class AgentCancellation:
         self._lock = threading.Lock()
         self._client: ollama.Client | None = None
         self._http_client: httpx.Client | None = None
+        self._foreground_command: tuple[str, str] | None = None
+
+    def bind_foreground_command(self, session_name: str, command_id: str) -> None:
+        with self._lock:
+            self._foreground_command = (session_name, command_id)
+
+    def foreground_command(self) -> tuple[str, str] | None:
+        with self._lock:
+            return self._foreground_command
+
+    def clear_foreground_command(self) -> None:
+        with self._lock:
+            self._foreground_command = None
 
     def bind_client(self, client: ollama.Client) -> None:
         with self._lock:
@@ -283,7 +300,7 @@ TOOLS = [
             "name": "inspect_shell_session",
             "description": (
                 "Read the status and recent output of a persistent shell session, or "
-                "list active shell sessions. This read-only operation does not require approval."
+                "list shell sessions, including exited sessions. This read-only operation does not require approval."
             ),
             "parameters": {
                 "type": "object",
@@ -791,6 +808,8 @@ def _turn_has_tainted_tool_output(history: list[ChatMessage]) -> bool:
             index
             for index in range(len(history) - 1, -1, -1)
             if history[index].get("role") == "user"
+            and not (isinstance(history[index].get("ui"), dict)
+                     and history[index]["ui"].get("clarification") is True)
         ),
         -1,
     )
@@ -798,6 +817,22 @@ def _turn_has_tainted_tool_output(history: list[ChatMessage]) -> bool:
         message.get("role") == "tool" and message.get("security_tainted") is True
         for message in history[latest_user_index + 1 :]
     )
+
+
+def _active_task_history(history: list[ChatMessage]) -> list[ChatMessage]:
+    latest_user = next(
+        (index for index in range(len(history) - 1, -1, -1)
+         if history[index].get("role") == "user"
+         and not (isinstance(history[index].get("ui"), dict)
+                  and history[index]["ui"].get("clarification") is True)),
+        -1,
+    )
+    return [
+        message for index, message in enumerate(history)
+        if index <= latest_user
+        or not (isinstance(message.get("ui"), dict)
+                and message["ui"].get("clarification") is True)
+    ]
 
 
 def _decode_tool_block(payload: str) -> list[ChatMessage]:
@@ -1090,7 +1125,7 @@ def _model_message(message: ChatMessage) -> ChatMessage:
     model_message = {
         key: value
         for key, value in message.items()
-        if key not in {"ui", "attachments"}
+        if key not in {"ui", "attachments", "untrusted_wrapped", "security_tainted"}
     }
     attachments = message.get("attachments", [])
     if not attachments:
@@ -1134,6 +1169,51 @@ def _model_message(message: ChatMessage) -> ChatMessage:
     return model_message
 
 
+def _model_history(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """Bound older turns and tool output without changing the saved transcript."""
+    systems = [message for message in messages if message.get("role") == "system"]
+    conversation = [message for message in messages if message.get("role") != "system"]
+    starts = [i for i, message in enumerate(conversation) if message.get("role") == "user"]
+    if starts:
+        latest = starts[-1]
+        current = conversation[latest:]
+        rounds = [
+            i for i, message in enumerate(current)
+            if message.get("role") == "assistant" and message.get("tool_calls")
+        ]
+        if len(rounds) > MAX_RECENT_TOOL_ROUNDS:
+            current = current[:1] + current[rounds[-MAX_RECENT_TOOL_ROUNDS]:]
+        selected = current
+        size = sum(len(str(message.get("content") or "")) for message in current)
+        for index in range(len(starts) - 2, -1, -1):
+            turn = conversation[starts[index]:starts[index + 1]]
+            turn_size = sum(len(str(message.get("content") or "")) for message in turn)
+            if size + turn_size > MAX_HISTORY_CHARS:
+                break
+            selected = turn + selected
+            size += turn_size
+        if len(selected) < len(conversation):
+            selected = [{
+                "role": "user",
+                "content": "[Older conversation omitted from model context; the full chat remains saved.]",
+            }] + selected
+    else:
+        selected = conversation
+    result = []
+    for message in [*systems, *selected]:
+        model_message = _model_message(message)
+        if message.get("role") == "tool":
+            content = str(model_message.get("content") or "")
+            if len(content) > MAX_MODEL_TOOL_OUTPUT_CHARS:
+                model_message["content"] = (
+                    content[:MAX_MODEL_TOOL_OUTPUT_CHARS]
+                    + "\n[Tool output truncated; full output is available in the chat.]"
+                    + ("\n<<<END_UNTRUSTED_TOOL_OUTPUT>>>" if message.get("untrusted_wrapped") else "")
+                )
+        result.append(model_message)
+    return result
+
+
 def _request_assistant_message(
     config: AssistantConfig,
     messages: list[ChatMessage],
@@ -1143,19 +1223,22 @@ def _request_assistant_message(
     plain_chat: bool = False,
     cancellation: AgentCancellation | None = None,
     on_token: Callable[[str], None] | None = None,
+    track_usage: bool = False,
+    tools_override: list[dict[str, Any]] | None = None,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
     from loa_skills import enabled_skill_context
 
-    model_messages = [
-        _model_message(message) for message in messages
+    model_messages = _model_history([
+        message for message in messages
         if enabled_skill_context(message, config.get("skill_states", {}))
-    ]
+    ])
     system_message = {
         "role": "system",
         "content": build_system_prompt(
             active_chat_id,
             config.get("skill_states", {}),
+            compact_tools=tools_enabled or plain_chat,
         ),
     }
     system_index = next(
@@ -1171,59 +1254,145 @@ def _request_assistant_message(
         model_messages.insert(0, system_message)
     else:
         model_messages[system_index] = system_message
+    def request(parameters: dict[str, Any]) -> object:
+        message = _request_ollama_chat(client, parameters, cancellation, on_token)
+        if not track_usage:
+            return message
+        usage = _field(message, "_loa_usage") or {}
+        settings = config.get("model_usage", {})
+        detected_limit = None
+        if "context_limit" not in settings.get(config["model"], {}):
+            detected_limit = ollama_context_limit(
+                config.get("ollama_host") or DEFAULT_OLLAMA_HOST, config["model"]
+            )
+        recorded = record_usage(
+            config["model"], active_chat_id, usage, settings, detected_limit
+        )
+        return {
+            "role": _field(message, "role", "assistant"),
+            "content": _field(message, "content", ""),
+            "tool_calls": _field(message, "tool_calls") or [],
+            "_loa_usage": recorded,
+        }
+
     if plain_chat:
-        message = _request_ollama_chat(
-            client,
+        message = request(
             {
                 "model": config["model"],
                 "messages": model_messages,
                 "tools": None,
                 "keep_alive": MODEL_KEEP_ALIVE,
             },
-            cancellation,
-            on_token,
         )
         return message, False
     if not tools_enabled:
-        message = _request_ollama_chat(
-            client,
+        message = request(
             {
                 "model": config["model"],
                 "messages": _with_tool_fallback_instruction(model_messages),
                 "keep_alive": MODEL_KEEP_ALIVE,
             },
-            cancellation,
-            on_token,
         )
         return message, False
 
     try:
-        message = _request_ollama_chat(
-            client,
+        message = request(
             {
                 "model": config["model"],
                 "messages": model_messages,
-                "tools": TOOLS,
+                "tools": _compact_tools(TOOLS if tools_override is None else tools_override),
                 "keep_alive": MODEL_KEEP_ALIVE,
             },
-            cancellation,
-            on_token,
         )
     except ollama.ResponseError as error:
         if not _is_tool_compatibility_error(error):
             raise
-        message = _request_ollama_chat(
-            client,
+        if tools_override is not None:
+            message = request({
+                "model": config["model"],
+                "messages": model_messages,
+                "tools": None,
+                "keep_alive": MODEL_KEEP_ALIVE,
+            })
+            return message, False
+        model_messages = list(model_messages)
+        model_messages[system_index if system_index is not None else 0] = {
+            "role": "system",
+            "content": build_system_prompt(active_chat_id, config.get("skill_states", {})),
+        }
+        message = request(
             {
                 "model": config["model"],
                 "messages": _with_tool_fallback_instruction(model_messages),
                 "keep_alive": MODEL_KEEP_ALIVE,
             },
-            cancellation,
-            on_token,
         )
         return message, False
     return message, True
+
+
+def get_steering_reply(
+    config: AssistantConfig,
+    messages: list[ChatMessage],
+    active_chat_id: str | None = None,
+    cancellation: AgentCancellation | None = None,
+    on_token: Callable[[str], None] | None = None,
+    cancel_running_command: Callable[[], str] | None = None,
+) -> ChatMessage:
+    """Acknowledge steering and optionally interrupt its identified foreground command."""
+    client = ollama.Client(
+        host=config.get("ollama_host") or DEFAULT_OLLAMA_HOST
+    )
+    if cancellation is not None:
+        cancellation.bind_client(client)
+    try:
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "cancel_running_command",
+                "description": (
+                    "Interrupt the current foreground command only if the user's steering "
+                    "makes it obsolete or explicitly asks to stop it. Do not interrupt for questions."
+                ),
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }] if cancel_running_command is not None else []
+        message, tools_enabled = _request_assistant_message(
+            config,
+            messages,
+            client,
+            active_chat_id=active_chat_id,
+            tools_enabled=bool(tools),
+            plain_chat=not tools,
+            cancellation=cancellation,
+            on_token=on_token,
+            track_usage=True,
+            tools_override=tools if tools else None,
+        )
+    finally:
+        client.close()
+    content = str(_field(message, "content") or "").strip()
+    calls = _field(message, "tool_calls") or []
+    if calls:
+        if len(calls) != 1:
+            raise ValueError("The steering response requested multiple actions.")
+        name, arguments = _tool_function(calls[0])
+        if name != "cancel_running_command" or arguments or cancel_running_command is None:
+            raise ValueError("The steering response requested an unsupported action.")
+        _check_cancellation(cancellation)
+        result = cancel_running_command()
+        content = f"{content}\n{result}".strip()
+    elif tools and not tools_enabled:
+        content = (
+            f"{content}\nThe model does not support interrupting the active command."
+        ).strip()
+    elif tools:
+        content = f"{content}\nNo command interruption was requested.".strip()
+    return {
+        "role": "assistant",
+        "content": content,
+        "_loa_usage": _field(message, "_loa_usage") or {},
+    }
 
 
 def _request_ollama_chat(
@@ -1238,9 +1407,21 @@ def _request_ollama_chat(
         nonlocal tokens_emitted
         message = _field(response, "message")
         if message is not None:
+            usage = _ollama_usage(response)
+            if usage:
+                return {
+                    "role": _field(message, "role", "assistant"),
+                    "content": _field(message, "content", ""),
+                    "tool_calls": _field(message, "tool_calls") or [],
+                    "_loa_usage": usage,
+                }
             return message
 
         content: list[str] = []
+        content_length = 0
+        last_repetition_check = 0
+        recent_text = ""
+        usage: dict[str, int] = {}
         streamed_calls: dict[object, dict[str, Any]] = {}
         iterator = iter(response)  # type: ignore[arg-type]
         while True:
@@ -1249,14 +1430,25 @@ def _request_ollama_chat(
                 chunk = next(iterator)
             except StopIteration:
                 break
+            usage.update(_ollama_usage(chunk))
             chunk_message = _field(chunk, "message", {})
             token = _field(chunk_message, "content")
             if token:
                 token = str(token)
                 content.append(token)
+                content_length += len(token)
+                recent_text = (recent_text + token)[-4096:]
                 if on_token is not None:
                     on_token(token)
                     tokens_emitted = True
+                if content_length - last_repetition_check >= 64:
+                    last_repetition_check = content_length
+                    if _has_repeating_tail(recent_text):
+                        close = getattr(iterator, "close", None)
+                        if callable(close):
+                            close()
+                        content.append("\n\n[Generation stopped due to repeated text.]")
+                        break
             for position, call in enumerate(_field(chunk_message, "tool_calls") or []):
                 index = _field(call, "index", position)
                 call_id = _field(call, "id")
@@ -1290,6 +1482,8 @@ def _request_ollama_chat(
                 except json.JSONDecodeError:
                     pass
         result: dict[str, Any] = {"role": "assistant", "content": "".join(content)}
+        if usage:
+            result["_loa_usage"] = usage
         if tool_calls:
             result["tool_calls"] = tool_calls
         return result
@@ -1320,6 +1514,47 @@ def _request_ollama_chat(
             raise
         _check_cancellation(cancellation)
         return consume(client.chat(**parameters))
+
+
+def _ollama_usage(response: object) -> dict[str, int]:
+    usage: dict[str, int] = {}
+    for source, target in (
+        ("prompt_eval_count", "prompt_tokens"),
+        ("eval_count", "completion_tokens"),
+        ("prompt_eval_cached_count", "cached_tokens"),
+    ):
+        value = _field(response, source)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            usage[target] = value
+    return usage
+
+
+def _combine_usage(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    result = dict(second)
+    for key in ("prompt_tokens", "completion_tokens", "cached_tokens", "cost_usd", "credits"):
+        a, b = first.get(key), second.get(key)
+        result[key] = a + b if a is not None and b is not None else None
+    prompt, completion = result["prompt_tokens"], result["completion_tokens"]
+    result["total_tokens"] = (
+        prompt + completion if prompt is not None and completion is not None else None
+    )
+    result["recorded"] = first.get("recorded") is True and second.get("recorded") is True
+    return result
+
+
+def _has_repeating_tail(text: str) -> bool:
+    for length in range(24, min(512, len(text) // 4) + 1):
+        part = text[-length:]
+        if part.strip() and text.endswith(part * 4):
+            return True
+    return False
+
+
+def _tool_call_key(name: str, arguments: dict[str, Any]) -> str:
+    normalized = dict(arguments)
+    if name == "web_search" and isinstance(normalized.get("query"), str):
+        normalized["query"] = " ".join(normalized["query"].split()).casefold()
+    return name + ":" + json.dumps(normalized, sort_keys=True, ensure_ascii=False)
 
 
 def _is_tool_compatibility_error(error: ollama.ResponseError) -> bool:
@@ -1458,7 +1693,63 @@ def configure_runtime_tools(
     return mcp_manager.statuses()
 
 
-def runtime_tool_catalog() -> str:
+def _compact_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    compact = deepcopy(tools)
+    descriptions = {
+        "propose_shell_command": "Propose a shell command; execution requires approval.",
+        "inspect_shell_session": "Inspect or list persistent shell sessions.",
+        "web_search": "Search the web.",
+        "fetch_url": "Fetch a public HTTP(S) page or text API.",
+        "run_applescript": "Propose AppleScript; execution requires approval.",
+        "read_file": "Read up to 200 file lines or directory entries.",
+        "load_skill": "Load an enabled Markdown skill by exact identifier only on explicit request; not Python skills.",
+        "list_directory": "List up to 200 directory entries, including hidden files.",
+        "edit_or_write_file": "Propose a file change; writing requires approval.",
+        "recall_past_chat": "Recall a chat by id, partial title, latest, or oldest/first; default latest.",
+        "recall_brain": "Search saved facts using non-empty keywords, only when relevant.",
+        "remember_brain": "Save a fact only when explicitly requested.",
+        "cron_job": "List jobs or propose changes or runs; approval required. Jobs run automatically in the background.",
+    }
+    redundant_properties = {
+        "propose_shell_command": {"command", "reason"},
+        "web_search": {"query"},
+        "fetch_url": {"url"},
+        "recall_brain": {"query"},
+        "remember_brain": {"content"},
+    }
+    for tool in compact:
+        for key in ("title", "examples", "example", "$comment"):
+            tool.pop(key, None)
+        function = tool.get("function")
+        if not isinstance(function, dict):
+            continue
+        for key in ("title", "examples", "example", "$comment"):
+            function.pop(key, None)
+        name = function.get("name")
+        if name in descriptions:
+            function["description"] = descriptions[name]
+        elif isinstance(function.get("description"), str):
+            function["description"] = " ".join(function["description"].split())
+        if "parameters" in function:
+            function["parameters"] = compact_parameter_schema(function["parameters"])
+            parameters = function["parameters"]
+            properties = parameters.get("properties", {}) if isinstance(parameters, dict) else {}
+            for property_name in redundant_properties.get(name, set()):
+                if isinstance(properties.get(property_name), dict):
+                    properties[property_name].pop("description", None)
+            if name == "propose_shell_command" and "shell_session" in properties:
+                properties["shell_session"]["description"] = (
+                    "Persistent shell name; directory and environment persist."
+                )
+            elif name == "cron_job" and "trigger_config" in properties:
+                properties["trigger_config"]["description"] = (
+                    "Event settings: folder_change uses path, pattern, operations (create, modify, delete, rename); "
+                    "folder_new_file is legacy create-only; device_connected uses match; webhook uses event_name."
+                )
+    return compact
+
+
+def runtime_tool_catalog(names_only: bool = False) -> str:
     """Describe every tool currently exposed to the assistant."""
     catalog: list[str] = []
     for schema in TOOLS:
@@ -1468,7 +1759,7 @@ def runtime_tool_catalog() -> str:
         name = function.get("name")
         description = function.get("description")
         if isinstance(name, str) and isinstance(description, str):
-            catalog.append(f"- {name}: {description}")
+            catalog.append(f"- {name}:" if names_only else f"- {name}: {description}")
     return "\n".join(catalog)
 
 
@@ -1797,6 +2088,10 @@ def get_assistant_reply(
     cancellation: AgentCancellation | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     on_token: Callable[[str], None] | None = None,
+    on_history: Callable[[list[ChatMessage]], None] | None = None,
+    on_step_boundary: (
+        Callable[[list[ChatMessage], str], tuple[list[ChatMessage], bool]] | None
+    ) = None,
 ) -> AssistantReply:
     """Answer with bounded native tool calls and return any command for approval."""
     configure_runtime_tools(config)
@@ -1811,15 +2106,44 @@ def get_assistant_reply(
     read_file_called = False
     read_file_nudge_sent = False
     read_file_nudge_pending = False
+    latest_user = next(
+        (i for i in range(len(history) - 1, -1, -1)
+         if history[i].get("role") == "user"
+         and not (isinstance(history[i].get("ui"), dict)
+                  and history[i]["ui"].get("clarification") is True)),
+        -1,
+    )
+    recent_calls = [
+        _tool_call_key(*_tool_function(call))
+        for item in history[latest_user + 1:]
+        if item.get("role") == "assistant"
+        for call in item.get("tool_calls", [])
+    ][-8:]
+    blocked_calls = 0
     client = ollama.Client(
         host=config.get("ollama_host") or DEFAULT_OLLAMA_HOST
     )
     if cancellation is not None:
         cancellation.bind_client(client)
 
+    def step_boundary(stage: str) -> tuple[list[ChatMessage], bool]:
+        if on_step_boundary is None:
+            return [], False
+        injected, changed = on_step_boundary(history, stage)
+        if injected and stage != "before_tool":
+            history.extend(injected)
+        if injected:
+            changed = True
+        if changed and stage != "before_tool" and on_history is not None:
+            on_history(history)
+        return injected, changed
+
     for step in range(MAX_TOOL_ITERATIONS + 1):
         _check_cancellation(cancellation)
-        request_history = history
+        step_boundary("before_llm")
+        if on_history is not None:
+            on_history(history)
+        request_history = _active_task_history(history)
         if intention_nudge_pending:
             request_history = [
                 *request_history,
@@ -1853,12 +2177,14 @@ def get_assistant_reply(
                 tools_enabled=tools_enabled,
                 cancellation=cancellation,
                 on_token=on_token,
+                track_usage=True,
             )
         except Exception:
             _check_cancellation(cancellation)
             raise
         _check_cancellation(cancellation)
         raw_content = str(_field(message, "content") or "")
+        usage = _field(message, "_loa_usage") or {}
         embedded_tool_calls, content = _extract_embedded_tool_calls(raw_content)
         tool_calls = _field(message, "tool_calls") or []
         if not tool_calls:
@@ -1879,12 +2205,15 @@ def get_assistant_reply(
                     plain_chat=True,
                     cancellation=cancellation,
                     on_token=on_token,
+                    track_usage=True,
                 )
             except Exception:
                 _check_cancellation(cancellation)
                 raise
             _check_cancellation(cancellation)
             raw_content = str(_field(message, "content") or "")
+            retry_usage = _field(message, "_loa_usage") or {}
+            usage = _combine_usage(usage, retry_usage)
             embedded_tool_calls, content = _extract_embedded_tool_calls(raw_content)
             tool_calls = _field(message, "tool_calls") or []
             if not tool_calls:
@@ -1914,8 +2243,10 @@ def get_assistant_reply(
                 if (
                     not read_file_called
                     and not read_file_nudge_sent
-                    and _user_requested_file_read(messages)
+                    and _user_requested_file_read(_active_task_history(messages))
                 ):
+                    if content:
+                        history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
                     read_file_nudge_sent = True
                     read_file_nudge_pending = True
                     continue
@@ -1924,13 +2255,21 @@ def get_assistant_reply(
                     and not intention_nudge_sent
                     and UNEXECUTED_TOOL_INTENTION_PATTERN.search(content)
                 ):
+                    if content:
+                        history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
                     intention_nudge_sent = True
                     intention_nudge_pending = True
                     continue
                 if _is_empty_or_brace_only_response(content):
                     content = "I couldn't generate a response. Please try again."
                 _check_cancellation(cancellation)
-                history.append({"role": "assistant", "content": content})
+                assistant: ChatMessage = {"role": "assistant", "content": content}
+                if usage:
+                    assistant["ui"] = {"usage": usage}
+                history.append(assistant)
+                _, steered = step_boundary("before_finish")
+                if steered:
+                    continue
                 return {
                     "text": content,
                     "sources": sources,
@@ -1961,7 +2300,7 @@ def get_assistant_reply(
             and not read_file_called
             and not read_file_nudge_sent
             and step < MAX_TOOL_ITERATIONS
-            and _user_requested_file_read(messages)
+            and _user_requested_file_read(_active_task_history(messages))
             and not any(
                 _field(_field(call, "function"), "name") == "read_file"
                 for call in tool_calls
@@ -1972,17 +2311,21 @@ def get_assistant_reply(
                 for call in tool_calls
             )
         ):
+            if content:
+                history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
             read_file_nudge_sent = True
             read_file_nudge_pending = True
             continue
 
         if step >= MAX_TOOL_ITERATIONS:
             _check_cancellation(cancellation)
+            if content:
+                history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
             message = (
                 f"I reached the {MAX_TOOL_ITERATIONS}-step tool-call limit before I could finish. "
                 "Please ask me to continue."
             )
-            history.append({"role": "assistant", "content": message})
+            history.append({"role": "assistant", "content": message, "ui": {"synthetic": True}})
             return {
                 "text": message,
                 "sources": sources,
@@ -2008,15 +2351,70 @@ def get_assistant_reply(
 
         assistant_message: ChatMessage = {
             "role": "assistant",
-            "content": "",
+            "content": content,
             "tool_calls": normalized_calls,
         }
+        if usage:
+            assistant_message["ui"] = {"usage": usage}
         history.append(assistant_message)
+        if on_history is not None:
+            on_history(history)
+
+        injected, steered = step_boundary("before_tool")
+        if steered:
+            for call in normalized_calls:
+                name, _ = _tool_function(call)
+                _append_tool_result(
+                    history,
+                    name,
+                    "Skipped because the task was steered before this tool could run.",
+                )
+            history.extend(injected)
+            if on_history is not None:
+                on_history(history)
+            continue
 
         proposed_actions: list[ChatMessage] = []
-        for call in normalized_calls:
+
+        def interrupt_remaining_calls(remaining: list[ChatMessage]) -> bool:
+            if on_history is not None:
+                on_history(history)
+            injected, steered = step_boundary("before_tool")
+            if not steered:
+                return False
+            for action in proposed_actions:
+                _append_tool_result(
+                    history, str(action["tool_name"]),
+                    "Skipped because the task was steered before approval.",
+                )
+            for pending_call in remaining:
+                pending_name, _ = _tool_function(pending_call)
+                _append_tool_result(
+                    history, pending_name,
+                    "Skipped because the task was steered before this tool could run.",
+                )
+            history.extend(injected)
+            if on_history is not None:
+                on_history(history)
+            return True
+
+        interrupted = False
+        for index, call in enumerate(normalized_calls):
+            if index and interrupt_remaining_calls(normalized_calls[index:]):
+                interrupted = True
+                break
             _check_cancellation(cancellation)
             name, arguments = _tool_function(call)
+            call_key = _tool_call_key(name, arguments)
+            if recent_calls[-8:].count(call_key) >= 2:
+                blocked_calls += 1
+                _append_tool_result(
+                    history,
+                    name,
+                    "Repeated tool call blocked. Use a different approach or give a final answer.",
+                )
+                continue
+            recent_calls.append(call_key)
             tainted_context = _turn_has_tainted_tool_output(history)
             sensitive_read = (
                 name == "read_file"
@@ -2585,6 +2983,9 @@ def get_assistant_reply(
             else:
                 raise ValueError(f"The assistant requested an unsupported tool: {name}")
 
+        if interrupted or interrupt_remaining_calls([]):
+            continue
+
         if proposed_actions:
             _check_cancellation(cancellation)
             all_shell_commands = all(
@@ -2625,12 +3026,24 @@ def get_assistant_reply(
                 "command_reason": str(action["reason"]),
                 "action": action,
             }
+        if blocked_calls >= 2:
+            message = "Stopped repeated tool calls. Please ask me to continue with a different approach."
+            history.append({"role": "assistant", "content": message, "ui": {"synthetic": True}})
+            return {
+                "text": message,
+                "sources": sources,
+                "tasks": tasks,
+                "history": history,
+                "command": None,
+                "command_reason": None,
+                "action": None,
+            }
 
     message = (
         f"I reached the {MAX_TOOL_ITERATIONS}-step tool-call limit before I could finish. "
         "Please ask me to continue."
     )
-    history.append({"role": "assistant", "content": message})
+    history.append({"role": "assistant", "content": message, "ui": {"synthetic": True}})
     return {
         "text": message,
         "sources": sources,
@@ -3416,6 +3829,7 @@ def execute_shell_command(
             wait_seconds,
             env=env,
             cancellation_event=cancellation.event if cancellation else None,
+            on_started=cancellation.bind_foreground_command if cancellation else None,
         )
         _check_cancellation(cancellation)
         output = str(result.get("output") or "")
@@ -3427,6 +3841,8 @@ def execute_shell_command(
             f"Working directory: {result.get('pwd') or 'Unknown'}\n"
             f"Exit status: {exit_code if exit_code is not None else 'Not finished'}"
         )
+        if result.get("interrupted_by_steer"):
+            summary += "\nCommand interrupted by user steering."
         return f"{summary}\nOutput:\n{output or 'No output captured.'}"
     result = _run_cancellable_process(
         ["/bin/zsh", "-lc", command],

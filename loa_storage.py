@@ -596,6 +596,7 @@ def load_config() -> AssistantConfig | None:
         "mcp_servers": data.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": data.get("skill_states", {}),
         "menu_icons": data.get("menu_icons", False),
+        "model_usage": data.get("model_usage", {}),
     }
     _validate_extension_config(config)
     needs_save = (
@@ -624,6 +625,7 @@ def save_config(config: AssistantConfig) -> None:
         "mcp_servers": config.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": config.get("skill_states", {}),
         "menu_icons": config.get("menu_icons", False),
+        "model_usage": config.get("model_usage", {}),
     }
     _validate_extension_config(saved_config)
     try:
@@ -635,6 +637,9 @@ def save_config(config: AssistantConfig) -> None:
 
 
 def _validate_extension_config(config: AssistantConfig) -> None:
+    from loa_usage import validate_model_usage
+
+    validate_model_usage(config.get("model_usage", {}))
     if not isinstance(config.get("menu_icons"), bool):
         raise ValueError("Menu icons must be a boolean.")
     image_gen = config.get("image_gen")

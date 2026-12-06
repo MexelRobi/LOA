@@ -131,6 +131,43 @@ select:focus-visible {
   flex: 1 1 auto;
 }
 
+.usage-popover {
+  position: relative;
+}
+
+.chat-usage {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 0.72rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.chat-usage.usage-warning {
+  border-color: #e6a23c;
+  color: #ffd18a;
+}
+
+.usage-breakdown {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(440px, 85vw);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #22252a;
+  color: #fff;
+  font-size: 0.75rem;
+  box-shadow: 0 5px 18px rgb(0 0 0 / 30%);
+}
+
+.usage-breakdown p {
+  margin: 4px 0;
+}
+
 .chat-topbar-actions {
   min-width: 0;
   max-width: 100%;
@@ -243,6 +280,19 @@ select:focus-visible {
 
 .shell-session-entry small {
   color: var(--muted);
+}
+
+.shell-session-dialog {
+  width: min(700px, 90vw);
+  max-height: 85vh;
+  overflow: auto;
+}
+
+.shell-session-dialog pre {
+  max-height: 25vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .allow-all-indicator,
@@ -634,6 +684,56 @@ select:focus-visible {
   align-items: center;
   gap: 4px;
   padding: 5px 4px 0;
+}
+
+.paused-controls,
+.queue-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-top: 1px solid #30343a;
+  color: #c8cdd2;
+  font-size: 0.78rem;
+}
+
+.paused-controls[hidden],
+.queue-bar[hidden] {
+  display: none;
+}
+
+.queue-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 5px;
+  border: 1px solid #3a3f46;
+  border-radius: 3px;
+}
+
+.queue-item-text {
+  max-width: min(28vw, 260px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-item-mode {
+  color: #aab1b8;
+  font-size: 0.7rem;
+}
+
+.queue-item-edit {
+  width: min(32vw, 260px);
+  min-height: 30px;
+  resize: vertical;
+}
+
+.queue-item button {
+  padding: 3px 5px;
+  font-size: 0.72rem;
 }
 
 .skill-command-hints {
@@ -1485,6 +1585,7 @@ textarea {
 
   .chat-form {
     min-height: 38px;
+    align-items: flex-end;
     padding-right: 2px;
     padding-left: 2px;
   }
@@ -1497,7 +1598,7 @@ textarea {
   }
 
   .chat-controls {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   .chat-topbar {

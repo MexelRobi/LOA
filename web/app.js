@@ -24,6 +24,8 @@ const elements = {
   homeStatus: document.querySelector("#home-status"),
   chatPanel: document.querySelector("#chat-panel"),
   activeChatTitle: document.querySelector("#active-chat-title"),
+  chatUsage: document.querySelector("#chat-usage"),
+  usageBreakdown: document.querySelector("#usage-breakdown"),
   composerMenuToggle: document.querySelector("#composer-menu-toggle"),
   composerMenu: document.querySelector("#composer-menu"),
   allowAllToggle: document.querySelector("#allow-all-toggle"),
@@ -37,7 +39,11 @@ const elements = {
   clearChatFiles: document.querySelector("#clear-chat-files"),
   skillCommandHints: document.querySelector("#skill-command-hints"),
   sendButton: document.querySelector("#send-button"),
+  steerButton: document.querySelector("#steer-button"),
   breakLoopButton: document.querySelector("#break-loop-button"),
+  queueBar: document.querySelector("#queue-bar"),
+  pausedControls: document.querySelector("#paused-controls"),
+  resumeChat: document.querySelector("#resume-chat"),
   homeToggle: document.querySelector("#home-toggle"),
   connectionStatus: document.querySelector("#connection-status"),
   settingsToggle: document.querySelector("#settings-toggle"),
@@ -71,6 +77,7 @@ const elements = {
   settingsStatus: document.querySelector("#settings-status"),
   modelName: document.querySelector("#model-name"),
   ollamaHost: document.querySelector("#ollama-host"),
+  modelUsage: document.querySelector("#model-usage"),
   menuIcons: document.querySelector("#menu-icons"),
   imageGenEnabled: document.querySelector("#image-gen-enabled"),
   imageGenProvider: document.querySelector("#image-gen-provider"),
@@ -148,16 +155,35 @@ const elements = {
   shellSessionsPanel: document.querySelector("#shell-sessions-panel"),
   shellSessionsCount: document.querySelector("#shell-sessions-count"),
   shellSessionsList: document.querySelector("#shell-sessions-list"),
+  shellSessionsStatus: document.querySelector("#shell-sessions-status"),
   settingsShellSessionsPanel: document.querySelector('[data-settings-panel="shell-sessions"]'),
   settingsShellSessionsCount: document.querySelector("#settings-shell-sessions-count"),
   settingsShellSessionsList: document.querySelector("#settings-shell-sessions-list"),
   settingsShellSessionsStatus: document.querySelector("#settings-shell-sessions-status"),
   settingsShellSessionsRefresh: document.querySelector("#settings-shell-sessions-refresh"),
+  shellSessionDialog: document.querySelector("#shell-session-dialog"),
+  shellSessionHeading: document.querySelector("#shell-session-heading"),
+  shellSessionDetails: document.querySelector("#shell-session-details"),
+  shellSessionCommands: document.querySelector("#shell-session-commands"),
+  shellSessionOutput: document.querySelector("#shell-session-output"),
+  shellSessionStatus: document.querySelector("#shell-session-status"),
+  shellSessionTerminate: document.querySelector("#shell-session-terminate"),
+  shellSessionDelete: document.querySelector("#shell-session-delete"),
+  shellSessionClose: document.querySelector("#shell-session-close"),
 };
 
 let configured = false;
 let shellSessionRefreshInFlight = false;
+let shellSessionRevision = 0;
+let inspectedShellSession = null;
+let shellSessionActionInFlight = false;
 let chatBusy = false;
+let chatPaused = false;
+let queuedMessages = [];
+let displayedQueue = null;
+let editingQueueId = null;
+let queueRevision = -1;
+let queueChatId = null;
 let defaultOllamaHost = "http://127.0.0.1:11434";
 let commandPending = false;
 let activeChatId = null;
@@ -547,6 +573,7 @@ function clearImageGenerationProgress() {
 }
 
 function showImageGenerationProgress(progress) {
+  const shouldAutoScroll = isNearMessagesBottom();
   const filename = progress.filename || "";
   if (!/^[a-f0-9]{32}\.png$/.test(filename)) {
     return;
@@ -600,7 +627,7 @@ function showImageGenerationProgress(progress) {
   if (step > 0) {
     imageProgressCard.image.src = `/api/images/${filename}?step=${step}`;
   }
-  elements.messages.scrollTop = elements.messages.scrollHeight;
+  if (shouldAutoScroll) scrollMessages(false);
 }
 
 async function pollImageGenerationProgress(shouldStop) {
@@ -623,6 +650,11 @@ async function pollImageGenerationProgress(shouldStop) {
 function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
   const item = document.createElement("article");
   item.className = `message ${message.role}${streaming ? " streaming" : ""}`;
+  if (message.role === "assistant" && message.ui?.usage) {
+    item.title = usageBreakdown(message.ui.usage);
+  } else if (message.role === "tool" && message.ui?.request_usage) {
+    item.title = `Model request: ${usageBreakdown(message.ui.request_usage)}`;
+  }
   if (message.role === "tool" && message.ui?.type === "image") {
     if (appendGeneratedImage(message, autoScroll)) {
       return;
@@ -692,10 +724,56 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
   if (autoScroll) scrollMessages(false);
 }
 
+function usageBreakdown(usage) {
+  const count = (value) => Number.isInteger(value) ? value.toLocaleString("en-US") : "N/A";
+  const amount = (value) => {
+    if (!Number.isFinite(value)) return "N/A";
+    if (value !== 0 && value < 0.00000001) return value.toExponential(2);
+    return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+  };
+  const money = (value) => Number.isFinite(value) ? `$${amount(value)}` : "N/A";
+  const total = Number.isInteger(usage.prompt_tokens) && Number.isInteger(usage.completion_tokens)
+    ? usage.prompt_tokens + usage.completion_tokens : null;
+  return `Prompt: ${count(usage.prompt_tokens)}; Completion: ${count(usage.completion_tokens)}; Cached: ${count(usage.cached_tokens)}; Total: ${count(total)}; Estimated cost: ${money(usage.cost_usd)}; Estimated credits: ${amount(usage.credits)}`;
+}
+
+function updateChatUsage(usage, telemetry) {
+  const chat = telemetry?.chat || usage || {};
+  const count = (value) => Number.isInteger(value) ? value.toLocaleString("en-US") : "N/A";
+  const prompt = chat.current_prompt_tokens;
+  const limit = chat.context_limit;
+  const fill = Number.isInteger(prompt) && Number.isInteger(limit) && limit > 0
+    ? prompt / limit * 100 : null;
+  const total = chat.total_tokens ?? (
+    Number.isInteger(chat.prompt_tokens) && Number.isInteger(chat.completion_tokens)
+      ? chat.prompt_tokens + chat.completion_tokens : null
+  );
+  const formattedFill = fill !== null && fill > 0 && fill < 0.05
+    ? "<0.1" : fill !== null && fill > 0 && fill < 1 ? fill.toFixed(1) : Math.round(fill);
+  const context = fill === null ? "N/A ctx" : `${chat.context_estimated ? "~" : ""}${formattedFill}% ctx`;
+  elements.chatUsage.textContent = `Chat tokens: ${count(total)} | ${context}`;
+  elements.chatUsage.classList.toggle("usage-warning", fill !== null && fill > 80);
+  elements.chatUsage.title = chat.context_estimated
+    ? "Context fill uses the fallback limit; configure the model limit in Settings."
+    : "Context fill uses the most recent reported prompt token count.";
+  elements.usageBreakdown.replaceChildren();
+  for (const [label, value] of [
+    ["Chat", chat], ["Server session", telemetry?.session || {}],
+    ["Overall", telemetry?.overall || {}],
+  ]) {
+    const row = document.createElement("p");
+    row.textContent = `${label}: ${usageBreakdown(value)}`;
+    elements.usageBreakdown.append(row);
+  }
+  const contextRow = document.createElement("p");
+  contextRow.textContent = `Latest prompt: ${count(prompt)} / ${count(limit)} tokens${chat.context_estimated ? " (fallback limit)" : ""}`;
+  elements.usageBreakdown.append(contextRow);
+}
+
 function isNearMessagesBottom() {
   return elements.messages.scrollHeight
     - elements.messages.scrollTop
-    - elements.messages.clientHeight < 120;
+    - elements.messages.clientHeight <= 2;
 }
 
 function scrollMessages(smooth) {
@@ -821,7 +899,7 @@ function pendingActionText(action) {
   return sections.join("\n\n");
 }
 
-function showPendingAction(action) {
+function showPendingAction(action, autoScroll = true) {
   commandPending = true;
   setStatus(elements.connectionStatus, "Approval required");
   const item = document.createElement("article");
@@ -835,15 +913,17 @@ function showPendingAction(action) {
   block.append(summary, details);
   item.append(block);
   elements.messages.append(item);
-  elements.messages.scrollTop = elements.messages.scrollHeight;
+  if (autoScroll) scrollMessages(false);
   elements.commandControls.hidden = false;
   setBusy(false);
 }
 
-function setBusy(busy) {
+function setBusy(busy, paused = false) {
   chatBusy = busy;
-  elements.sendButton.disabled = busy || !configured || commandPending;
-  elements.messageInput.disabled = busy || !configured || commandPending;
+  chatPaused = Boolean(busy && paused);
+  elements.sendButton.disabled = !configured || commandPending;
+  elements.sendButton.textContent = busy ? "Queue" : "Send";
+  elements.messageInput.disabled = !configured || commandPending;
   elements.chatFiles.disabled = busy || !configured || commandPending;
   elements.addFileButton.disabled = busy || !configured || commandPending;
   elements.clearChatFiles.disabled = busy || !configured || commandPending;
@@ -851,7 +931,68 @@ function setBusy(busy) {
   elements.settingsToggle.disabled = busy || commandPending;
   elements.chatsToggle.disabled = busy || commandPending;
   elements.logoutButton.disabled = busy || commandPending;
+  elements.steerButton.hidden = !busy;
+  elements.pausedControls.hidden = !chatPaused;
   setBreakLoopVisible(busy || commandPending);
+}
+
+function renderQueue(queue = [], revision = null, force = false) {
+  if (queueChatId !== activeChatId) {
+    queueChatId = activeChatId;
+    displayedQueue = null;
+    editingQueueId = null;
+    queueRevision = -1;
+  }
+  if (Number.isInteger(revision) && revision < queueRevision) return;
+  if (Number.isInteger(revision)) queueRevision = revision;
+  const nextQueue = Array.isArray(queue) ? queue : [];
+  const snapshot = JSON.stringify(nextQueue);
+  if (!force && snapshot === displayedQueue) return;
+  const editor = editingQueueId
+    ? elements.queueBar.querySelector(".queue-item-edit")?.closest(".queue-item")
+    : null;
+  queuedMessages = nextQueue;
+  displayedQueue = snapshot;
+  elements.queueBar.replaceChildren();
+  elements.queueBar.hidden = queuedMessages.length === 0;
+  if (!queuedMessages.length) {
+    editingQueueId = null;
+    return;
+  }
+
+  const heading = document.createElement("span");
+  heading.textContent = `Queued (${queuedMessages.length})`;
+  elements.queueBar.append(heading);
+  for (const queued of queuedMessages) {
+    if (editor && queued.id === editingQueueId) {
+      elements.queueBar.append(editor);
+      continue;
+    }
+    const item = document.createElement("div");
+    item.className = "queue-item";
+    item.dataset.queueId = queued.id;
+    const mode = document.createElement("span");
+    mode.className = "queue-item-mode";
+    mode.textContent = queued.mode === "steer" ? "Steer" : "Queued";
+    const text = document.createElement("span");
+    text.className = "queue-item-text";
+    text.textContent = queued.message;
+    item.append(mode, text);
+    for (const [action, label] of [
+      ["edit", "Edit"],
+      ["remove", "Remove"],
+      ...(queued.mode === "queue" ? [["promote", "Promote"]] : []),
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quiet-button";
+      button.dataset.queueAction = action;
+      button.textContent = label;
+      item.append(button);
+    }
+    elements.queueBar.append(item);
+  }
+  if (!queuedMessages.some((item) => item.id === editingQueueId)) editingQueueId = null;
 }
 
 function updateChatFileSelection() {
@@ -958,6 +1099,7 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.settingsClose.hidden = isSetup;
   elements.modelName.value = config.model;
   elements.ollamaHost.value = config.ollama_host || defaultOllamaHost;
+  elements.modelUsage.value = JSON.stringify(config.model_usage || {}, null, 2);
   elements.menuIcons.checked = config.menu_icons === true;
   setAlwaysMenuIcons(elements.menuIcons.checked);
   elements.ollamaHost.placeholder = defaultOllamaHost;
@@ -1264,29 +1406,87 @@ function updateShellSessionCount(element, count) {
   window.setTimeout(() => element.classList.remove("is-updating"), 450);
 }
 
-function renderShellSessionList(list, sessions) {
-  list.replaceChildren();
-  if (!sessions.length) {
-    list.textContent = "No active shell sessions.";
-    return;
-  }
-  for (const session of sessions) {
-    const entry = document.createElement("article");
-    entry.className = "shell-session-entry";
-    const title = document.createElement("strong");
-    title.textContent = session.session_name;
-    const status = document.createElement("small");
-    status.textContent = `${session.status} · ${session.pwd || "Working directory unavailable"}`;
-    const output = document.createElement("pre");
-    output.textContent = session.output || "No output captured.";
-    entry.append(title, status, output);
-    list.append(entry);
+function preserveScroll(element, update) {
+  const top = element.scrollTop;
+  const atBottom = element.scrollHeight - top - element.clientHeight <= 2;
+  update();
+  element.scrollTop = atBottom ? element.scrollHeight : top;
+}
+
+function updateScrollableText(element, text) {
+  if (element.textContent !== text) {
+    preserveScroll(element, () => { element.textContent = text; });
   }
 }
 
+function renderShellSessionList(list, sessions) {
+  const top = list.scrollTop;
+  const atBottom = list.scrollHeight - top - list.clientHeight <= 2;
+  if (!sessions.length) {
+    list.textContent = "No shell sessions.";
+    return;
+  }
+  if (!list.querySelector(".shell-session-entry")) list.replaceChildren();
+  const entries = new Map([...list.querySelectorAll(".shell-session-entry")]
+    .map((entry) => [entry.dataset.sessionName, entry]));
+  for (const session of sessions) {
+    let entry = entries.get(session.session_name);
+    if (!entry) {
+      entry = document.createElement("article");
+      entry.className = "shell-session-entry";
+      entry.dataset.sessionName = session.session_name;
+      const inspect = document.createElement("button");
+      inspect.type = "button";
+      inspect.className = "quiet-button";
+      inspect.textContent = "Inspect";
+      inspect.addEventListener("click", () => openShellSession(entry.dataset.sessionName));
+      entry.append(document.createElement("strong"), document.createElement("small"),
+        document.createElement("pre"), inspect);
+      list.append(entry);
+    }
+    entries.delete(session.session_name);
+    const [title, status, output] = entry.children;
+    title.textContent = session.session_name;
+    status.textContent = `${session.status} · ${session.pwd || "Working directory unavailable"}`;
+    updateScrollableText(output, session.output || "No output captured.");
+  }
+  for (const entry of entries.values()) entry.remove();
+  list.scrollTop = atBottom ? list.scrollHeight : top;
+}
+
+function renderShellSessionDetails(session) {
+  elements.shellSessionHeading.textContent = `Shell session: ${session.session_name}`;
+  elements.shellSessionDetails.textContent =
+    `Status: ${session.status} | PID: ${session.pid} | Working directory: ${session.pwd || "Unavailable"}`;
+  updateScrollableText(elements.shellSessionCommands,
+    session.commands.length ? session.commands.join("\n\n") : "No commands executed.");
+  updateScrollableText(elements.shellSessionOutput, session.output || "No output captured.");
+  elements.shellSessionTerminate.disabled = shellSessionActionInFlight || session.terminated;
+  elements.shellSessionDelete.disabled = shellSessionActionInFlight || session.status !== "exited";
+}
+
+function openShellSession(name) {
+  inspectedShellSession = name;
+  setStatus(elements.shellSessionStatus, "");
+  const session = latestShellSessions.find((item) => item.session_name === name);
+  if (!session) return;
+  renderShellSessionDetails(session);
+  elements.shellSessionDialog.showModal();
+}
+
+let latestShellSessions = [];
 function renderShellSessions(sessions) {
   if (!Array.isArray(sessions)) {
     throw new Error("Shell session response is invalid.");
+  }
+  latestShellSessions = sessions;
+  if (elements.shellSessionDialog.open) {
+    const session = sessions.find((item) => item.session_name === inspectedShellSession);
+    if (session) renderShellSessionDetails(session);
+    else {
+      elements.shellSessionDialog.close();
+      inspectedShellSession = null;
+    }
   }
   const count = sessions.length;
   if (!elements.chatPanel.hidden) {
@@ -1316,15 +1516,18 @@ async function refreshShellSessions() {
     return;
   }
   shellSessionRefreshInFlight = true;
+  const revision = shellSessionRevision;
   try {
     const result = await api("/api/shell-sessions");
+    if (revision !== shellSessionRevision) return;
     renderShellSessions(result.sessions);
+    setStatus(elements.shellSessionsStatus, "");
     if (settingsVisible) {
       setStatus(elements.settingsShellSessionsStatus, "");
     }
   } catch (error) {
     if (chatVisible && elements.shellSessionsPanel.open) {
-      elements.shellSessionsList.textContent = `Could not refresh shell sessions: ${error.message}`;
+      setStatus(elements.shellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
     }
     if (settingsVisible) {
       setStatus(elements.settingsShellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
@@ -1342,6 +1545,35 @@ elements.shellSessionsPanel.addEventListener("toggle", () => {
 elements.settingsShellSessionsRefresh.addEventListener("click", () => {
   void refreshShellSessions();
 });
+elements.shellSessionClose.addEventListener("click", () => elements.shellSessionDialog.close());
+elements.shellSessionDialog.addEventListener("close", () => { inspectedShellSession = null; });
+async function changeShellSession(action) {
+  const name = inspectedShellSession;
+  if (!name || shellSessionActionInFlight) return;
+  if (!window.confirm(`${action === "terminate" ? "Terminate" : "Delete"} shell session "${name}"?`)) return;
+  shellSessionRevision += 1;
+  shellSessionActionInFlight = true;
+  elements.shellSessionTerminate.disabled = true;
+  elements.shellSessionDelete.disabled = true;
+  setStatus(elements.shellSessionStatus, "");
+  try {
+    const result = await api("/api/shell-sessions", { action, session_name: name });
+    if (action === "delete") {
+      renderShellSessions(latestShellSessions.filter((session) => session.session_name !== name));
+    } else {
+      renderShellSessions(latestShellSessions.map((session) => session.session_name === name ? result : session));
+    }
+  } catch (error) {
+    setStatus(elements.shellSessionStatus, error.message);
+  } finally {
+    shellSessionActionInFlight = false;
+    const session = latestShellSessions.find((item) => item.session_name === name);
+    if (session && elements.shellSessionDialog.open) renderShellSessionDetails(session);
+    void refreshShellSessions();
+  }
+}
+elements.shellSessionTerminate.addEventListener("click", () => { void changeShellSession("terminate"); });
+elements.shellSessionDelete.addEventListener("click", () => { void changeShellSession("delete"); });
 setInterval(() => {
   void refreshShellSessions();
 }, 3000);
@@ -1615,6 +1847,7 @@ async function showChats() {
 function showChatTranscript(result) {
   sessionPollGeneration += 1;
   if (typeof result.allow_all === "boolean") updateAllowAll(result.allow_all);
+  updateChatUsage(result.usage, result.telemetry);
   activeChatId = result.active_chat_id;
   readOnlyChat = Boolean(result.read_only);
   if (!activeChatId) {
@@ -1643,7 +1876,8 @@ function showChatTranscript(result) {
   elements.skillCommandHints.hidden = readOnlyChat;
   elements.chatControls.hidden = false;
   elements.commandControls.hidden = true;
-  setBusy(Boolean(result.running));
+  renderQueue(result.queue, result.queue_revision);
+  setBusy(Boolean(result.running), Boolean(result.paused));
   setStatus(elements.connectionStatus, readOnlyChat ? "Read only" : result.status || "");
   const pending = result.pending_approval || result.pending_action;
   if (pending) {
@@ -1651,6 +1885,11 @@ function showChatTranscript(result) {
   } else if (result.running) {
     void pollSession(activeChatId);
   }
+  const openedChatId = activeChatId;
+  scrollMessages(false);
+  requestAnimationFrame(() => {
+    if (activeChatId === openedChatId && !elements.chatPanel.hidden) scrollMessages(false);
+  });
   if (!readOnlyChat) elements.messageInput.focus();
 }
 
@@ -1662,6 +1901,8 @@ async function pollSession(chatId) {
     try {
       const result = await api(`/api/sessions/${encodeURIComponent(chatId)}`);
       if (activeChatId !== chatId || generation !== sessionPollGeneration) return;
+      updateChatUsage(result.usage, result.telemetry);
+      renderQueue(result.queue, result.queue_revision);
       if (result.running) pollInterval = 120;
       if (!elements.allowAllToggle.disabled) updateAllowAll(result.allow_all);
       const transcript = result.transcript || [];
@@ -1673,6 +1914,7 @@ async function pollSession(chatId) {
         || streamingAssistant !== displayedTranscriptStreaming
       ) {
         const shouldAutoScroll = isNearMessagesBottom();
+        const scrollTop = elements.messages.scrollTop;
         clearImageGenerationProgress();
         elements.messages.replaceChildren();
         transcript.forEach((message, index) => {
@@ -1685,7 +1927,8 @@ async function pollSession(chatId) {
             autoScroll: false,
           });
         });
-        if (shouldAutoScroll) scrollMessages(true);
+        if (shouldAutoScroll) scrollMessages(false);
+        else elements.messages.scrollTop = scrollTop;
         displayedTranscript = snapshot;
         displayedTranscriptStreaming = streamingAssistant;
       }
@@ -1693,19 +1936,21 @@ async function pollSession(chatId) {
       setStatus(elements.connectionStatus, result.status || "");
       const pending = result.pending_approval || result.pending_action;
       if (pending) {
-        showPendingAction(pending);
+        showPendingAction(pending, isNearMessagesBottom());
         return;
       }
       if (!result.running) {
         clearImageGenerationProgress();
         if (result.error) {
-          appendMessage({ role: "system", content: result.error });
+          appendMessage({ role: "system", content: result.error }, {
+            autoScroll: isNearMessagesBottom(),
+          });
           setStatus(elements.connectionStatus, result.error);
         }
         setBusy(false);
         return;
       }
-      setBusy(true);
+      setBusy(true, Boolean(result.paused));
     } catch (error) {
       setStatus(elements.connectionStatus, `Could not refresh chat: ${error.message}`);
     }
@@ -2276,6 +2521,10 @@ elements.settingsForm.addEventListener("submit", async (event) => {
   setStatus(elements.settingsStatus, "Saving...");
   try {
     const mcpServers = JSON.parse(elements.mcpServers.value || "[]");
+    const modelUsage = JSON.parse(elements.modelUsage.value || "{}");
+    if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
+      throw new Error("Model usage settings must be a JSON object.");
+    }
     if (!Array.isArray(mcpServers)) {
       throw new Error("MCP server configuration must be a JSON array.");
     }
@@ -2297,6 +2546,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       mcp_servers: mcpServers,
       skill_states: skillStates,
       menu_icons: elements.menuIcons.checked,
+      model_usage: modelUsage,
     });
     currentSkillStates = skillStates;
     setAlwaysMenuIcons(elements.menuIcons.checked);
@@ -2435,6 +2685,32 @@ elements.chatForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const message = elements.messageInput.value.trim();
   if (!message || !configured || commandPending) {
+    return;
+  }
+  const activeRun = chatBusy;
+  const mode = activeRun ? event.submitter?.dataset.mode || "queue" : "normal";
+  if (activeRun) {
+    const chatId = activeChatId;
+    elements.messageInput.value = "";
+    try {
+      const result = await api("/api/chat", {
+        chat_id: chatId,
+        message,
+        mode,
+      });
+      if (activeChatId !== chatId) return;
+      renderQueue(result.queue, result.queue_revision);
+      setStatus(
+        elements.connectionStatus,
+        mode === "steer" ? "Steering the active task." : "Message queued.",
+      );
+    } catch (error) {
+      if (activeChatId === chatId && !elements.messageInput.value) {
+        elements.messageInput.value = message;
+      }
+      appendMessage({ role: "system", content: error.message });
+      setStatus(elements.connectionStatus, error.message);
+    }
     return;
   }
   stopRequested = false;
@@ -2582,6 +2858,85 @@ elements.chatForm.addEventListener("submit", async (event) => {
     appendMessage({ role: "system", content: error.message });
     setStatus(elements.connectionStatus, error.message);
     setBusy(false);
+  }
+});
+
+elements.queueBar.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-queue-action]");
+  const itemElement = button?.closest(".queue-item");
+  if (!button || !itemElement) return;
+  const id = itemElement.dataset.queueId;
+  const chatId = activeChatId;
+  const action = button.dataset.queueAction;
+  const queued = queuedMessages.find((item) => item.id === id);
+  if (!queued) return;
+
+  if (action === "edit") {
+    editingQueueId = id;
+    const editor = document.createElement("textarea");
+    editor.className = "queue-item-edit";
+    editor.value = queued.message;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "quiet-button";
+    save.dataset.queueAction = "save";
+    save.textContent = "Save";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "quiet-button";
+    cancel.dataset.queueAction = "cancel";
+    cancel.textContent = "Cancel";
+    itemElement.replaceChildren(editor, save, cancel);
+    editor.focus();
+    return;
+  }
+  if (action === "cancel") {
+    editingQueueId = null;
+    renderQueue(queuedMessages, null, true);
+    return;
+  }
+
+  button.disabled = true;
+  try {
+    const result = await api("/api/chat/queue", {
+      chat_id: chatId,
+      id,
+      action: action === "save" ? "edit" : action,
+      ...(action === "save"
+        ? { message: itemElement.querySelector("textarea").value }
+        : {}),
+    });
+    if (activeChatId !== chatId) return;
+    if (action === "save") editingQueueId = null;
+    if (action === "save" && result.queue_revision < queueRevision) {
+      renderQueue(queuedMessages, null, true);
+    } else {
+      renderQueue(result.queue, result.queue_revision, action === "save");
+    }
+    if (result.running && !chatBusy) {
+      commandPending = false;
+      elements.commandControls.hidden = true;
+      setBusy(true);
+      void pollSession(chatId);
+    }
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+elements.resumeChat.addEventListener("click", async () => {
+  elements.resumeChat.disabled = true;
+  try {
+    await api("/api/chat/resume", { chat_id: activeChatId });
+    setBusy(true);
+    setStatus(elements.connectionStatus, "Resuming task...");
+  } catch (error) {
+    setBusy(true, true);
+    setStatus(elements.connectionStatus, error.message);
+  } finally {
+    elements.resumeChat.disabled = false;
   }
 });
 

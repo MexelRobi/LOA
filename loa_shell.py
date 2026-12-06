@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import Callable
 
 
 _SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -19,7 +20,9 @@ _MAX_BUFFER_CHARS = 100_000
 _SENTINEL_PREFIX = "__LOA_DONE_"
 
 
-def _descendant_pids(parent_pid: int) -> set[int]:
+def _descendant_pids(
+    parent_pid: int, *, excluded_roots: set[int] | None = None, strict: bool = False
+) -> set[int]:
     try:
         result = subprocess.run(
             ["ps", "-axo", "pid=,ppid="],
@@ -28,9 +31,13 @@ def _descendant_pids(parent_pid: int) -> set[int]:
             timeout=2,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as error:
+        if strict:
+            raise RuntimeError(f"Could not inspect shell processes: {error}") from error
         return set()
     if result.returncode != 0:
+        if strict:
+            raise RuntimeError("Could not inspect shell processes.")
         return set()
     children: dict[int, list[int]] = {}
     for line in result.stdout.splitlines():
@@ -44,9 +51,10 @@ def _descendant_pids(parent_pid: int) -> set[int]:
         children.setdefault(ppid, []).append(pid)
     descendants: set[int] = set()
     pending = list(children.get(parent_pid, []))
+    excluded = excluded_roots or set()
     while pending:
         pid = pending.pop()
-        if pid in descendants:
+        if pid in descendants or pid in excluded:
             continue
         descendants.add(pid)
         pending.extend(children.get(pid, []))
@@ -76,6 +84,36 @@ def _process_cwd(pid: int) -> str | None:
     )
 
 
+def _process_group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError as error:
+        # macOS can report EPERM for a group containing only zombies.
+        try:
+            result = subprocess.run(
+                ["ps", "-axo", "pgid=,stat="],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as ps_error:
+            raise RuntimeError(f"Could not inspect process group {pgid}: {ps_error}") from ps_error
+        states = [
+            fields[1]
+            for line in result.stdout.splitlines()
+            if len(fields := line.split()) == 2 and fields[0] == str(pgid)
+        ]
+        if all(state.startswith("Z") for state in states):
+            return False
+        raise RuntimeError(f"Could not inspect process group {pgid}: {error}") from error
+    except OSError as error:
+        raise RuntimeError(f"Could not inspect process group {pgid}: {error}") from error
+
+
 @dataclass
 class _ShellSession:
     name: str
@@ -86,9 +124,14 @@ class _ShellSession:
     output: str = ""
     output_size: int = 0
     active_command: str | None = None
+    active_command_text: str | None = None
+    steered_command: str | None = None
     active_started: float | None = None
     active_process_baseline: set[int] = field(default_factory=set)
     last_exit_code: int | None = None
+    commands: list[str] = field(default_factory=list)
+    terminating: bool = False
+    terminated: bool = False
     closed: bool = False
     reader_thread: threading.Thread | None = None
 
@@ -154,10 +197,10 @@ class ShellSessionManager:
         name = self._validate_name(session_name)
         with self._lock:
             session = self._sessions.get(name)
-            if session is not None and session.process.poll() is None:
-                return session
             if session is not None:
-                self._sessions.pop(name, None)
+                if session.process.poll() is None and not session.terminating:
+                    return session
+                raise ValueError(f"Shell session {name} has exited or is terminating; delete it before reusing its name.")
             session = self._new_session(name)
             self._sessions[name] = session
             return session
@@ -200,6 +243,7 @@ class ShellSessionManager:
                         session.last_exit_code = int(exit_code)
                         session.cwd = cwd
                         session.active_command = None
+                        session.active_command_text = None
                         session.active_started = None
                     session.changed.notify_all()
                 pending = pending[match.end():]
@@ -208,6 +252,7 @@ class ShellSessionManager:
         with session.changed:
             session.closed = True
             session.active_command = None
+            session.active_command_text = None
             session.active_started = None
             session.changed.notify_all()
 
@@ -218,6 +263,7 @@ class ShellSessionManager:
         wait_seconds: float = 8,
         env: dict[str, str] | None = None,
         cancellation_event: threading.Event | None = None,
+        on_started: Callable[[str, str], None] | None = None,
     ) -> dict[str, object]:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("A non-empty shell command is required.")
@@ -234,16 +280,20 @@ class ShellSessionManager:
                 raise ValueError(f"Shell session {session.name} already has a running command.")
             if session.closed or session.process.poll() is not None:
                 raise RuntimeError(f"Shell session {session.name} is not available.")
+            if session.terminating:
+                raise ValueError(f"Shell session {session.name} is terminating.")
             cursor = session.output_size
-            session.active_process_baseline = _descendant_pids(session.process.pid)
-            session.active_command = command_id
-            session.active_started = time.monotonic()
             env_assignments: list[str] = []
             if env is not None:
                 for key, value in env.items():
                     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or not isinstance(value, str):
                         raise ValueError("Shell environment names and values must be valid text.")
                     env_assignments.append(f"{key}={shlex.quote(value)}")
+            session.active_process_baseline = _descendant_pids(session.process.pid, strict=True)
+            session.active_command = command_id
+            session.active_command_text = command
+            session.steered_command = None
+            session.active_started = time.monotonic()
             invocation_prefix = (
                 " ".join(env_assignments) + " " if env_assignments else ""
             )
@@ -264,8 +314,12 @@ class ShellSessionManager:
                     raise OSError("Shell input stream is unavailable.")
                 session.process.stdin.write(wrapper.encode("utf-8"))
                 session.process.stdin.flush()
+                session.commands.append(command)
+                if on_started is not None:
+                    on_started(session.name, command_id)
             except OSError as error:
                 session.active_command = None
+                session.active_command_text = None
                 session.active_started = None
                 raise RuntimeError(f"Could not write to shell session {session.name}: {error}") from error
             deadline = time.monotonic() + min(float(wait_seconds), 30)
@@ -287,6 +341,7 @@ class ShellSessionManager:
             running = session.active_command == command_id
             exit_code = session.last_exit_code
             cwd = session.cwd
+            steered = session.steered_command == command_id
         return {
             "session_name": session.name,
             "status": "running" if running else "completed",
@@ -294,19 +349,80 @@ class ShellSessionManager:
             "exit_code": None if running else exit_code,
             "pwd": cwd,
             "output": session.read_since(cursor),
+            "interrupted_by_steer": steered,
         }
+
+    def active_command_id(self, session_name: str, command: str) -> str | None:
+        name = self._validate_name(session_name)
+        with self._lock:
+            session = self._sessions.get(name)
+        if session is None:
+            return None
+        with session.lock:
+            if session.active_command_text != command or session.closed:
+                return None
+            return session.active_command
+
+    def interrupt_active_command(self, session_name: str, command_id: str) -> bool:
+        """Stop only the identified foreground command, preserving the shell session."""
+        name = self._validate_name(session_name)
+        with self._lock:
+            session = self._sessions.get(name)
+        if session is None:
+            return False
+        with session.changed:
+            if session.closed or session.process.poll() is not None or session.active_command != command_id:
+                return False
+            children = _descendant_pids(
+                session.process.pid, excluded_roots=session.active_process_baseline, strict=True
+            )
+            try:
+                try:
+                    os.kill(session.process.pid, signal.SIGINT)
+                except ProcessLookupError:
+                    return False
+                session.steered_command = command_id
+                for pid in children:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                deadline = time.monotonic() + 1
+                while session.active_command == command_id and not session.closed:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    session.changed.wait(min(remaining, 0.05))
+                if session.active_command == command_id and not session.closed:
+                    children = _descendant_pids(
+                        session.process.pid, excluded_roots=session.active_process_baseline, strict=True
+                    )
+                    for pid in children:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    deadline = time.monotonic() + 1
+                    while session.active_command == command_id and not session.closed:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise RuntimeError(f"Could not stop the active command in shell session {name}.")
+                        session.changed.wait(min(remaining, 0.05))
+                return True
+            except OSError as error:
+                raise RuntimeError(f"Could not interrupt the active command in shell session {name}: {error}") from error
 
     def inspect(self, session_name: str = "default", action: str = "status") -> dict[str, object] | list[dict[str, object]]:
         if action == "list":
             with self._lock:
                 sessions = list(self._sessions.values())
-            return [self._snapshot(session) for session in sessions if not session.closed]
+            return [self._snapshot(session) for session in sessions]
         if action not in {"status", "read"}:
             raise ValueError("Shell inspection action must be status, read, or list.")
         name = self._validate_name(session_name)
         with self._lock:
             session = self._sessions.get(name)
-        if session is None or session.closed:
+        if session is None:
             return {
                 "session_name": name,
                 "status": "not_found",
@@ -319,15 +435,19 @@ class ShellSessionManager:
     @staticmethod
     def _snapshot(session: _ShellSession) -> dict[str, object]:
         with session.lock:
-            background_processes = _descendant_pids(session.process.pid)
-            running = session.active_command is not None or bool(background_processes)
-            cwd = _process_cwd(session.process.pid)
+            exited = session.process.poll() is not None or session.closed
+            background_processes = _descendant_pids(session.process.pid) if not exited else set()
+            running = not exited and (session.active_command is not None or bool(background_processes))
+            cwd = _process_cwd(session.process.pid) if not exited else None
             if cwd:
                 session.cwd = cwd
             return {
                 "session_name": session.name,
-                "status": "running" if running else "idle",
+                "status": "exited" if exited else ("running" if running else "idle"),
                 "running": running,
+                "pid": session.process.pid,
+                "commands": list(session.commands),
+                "terminated": session.terminated,
                 "background_processes": len(background_processes),
                 "pwd": session.cwd,
                 "output": session.output[-4000:],
@@ -363,51 +483,80 @@ class ShellSessionManager:
                 ) from error
         return self._snapshot(session)
 
-    def close(self, session_name: str = "default") -> dict[str, object]:
+    def terminate(self, session_name: str = "default") -> dict[str, object]:
         name = self._validate_name(session_name)
         with self._lock:
             session = self._sessions.get(name)
-        if session is None:
-            return {"session_name": name, "status": "not_found", "closed": False}
+            if session is None:
+                raise ValueError(f"Shell session {name} was not found.")
+            with session.lock:
+                if session.terminating:
+                    raise ValueError(f"Shell session {name} is already terminating.")
+                if session.terminated:
+                    return self._snapshot(session)
+                session.terminating = True
         process = session.process
-        if process.poll() is None:
+        try:
             try:
-                if process.stdin is not None:
-                    process.stdin.write(b"exit\n")
-                    process.stdin.flush()
-                process.wait(timeout=2)
-            except (OSError, subprocess.TimeoutExpired):
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                time.sleep(0.1)
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                if _process_group_alive(process.pid):
+                    raise
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                if not _process_group_alive(process.pid):
+                    break
+                time.sleep(0.02)
+            else:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait()
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+                except PermissionError:
+                    if _process_group_alive(process.pid):
+                        raise
+            process.wait(timeout=2)
+            if session.reader_thread is not None:
+                session.reader_thread.join(timeout=1)
+            with session.changed:
+                session.terminated = True
+                session.closed = True
+                session.changed.notify_all()
+            return self._snapshot(session)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f"Could not terminate shell session {name}: {error}") from error
+        finally:
+            with session.lock:
+                session.terminating = False
+
+    def delete(self, session_name: str = "default") -> dict[str, object]:
+        name = self._validate_name(session_name)
         with self._lock:
-            self._sessions.pop(name, None)
-        with session.changed:
-            session.closed = True
-            session.changed.notify_all()
+            session = self._sessions.get(name)
+            if session is None:
+                raise ValueError(f"Shell session {name} was not found.")
+            with session.lock:
+                if session.terminating or session.process.poll() is None:
+                    raise ValueError(f"Terminate shell session {name} before deleting it.")
+                if not session.terminated and _process_group_alive(session.process.pid):
+                    raise ValueError(f"Terminate shell session {name} before deleting it.")
+                self._sessions.pop(name)
         if session.reader_thread is not None:
             session.reader_thread.join(timeout=1)
-        for stream in (process.stdin, process.stdout):
+        for stream in (session.process.stdin, session.process.stdout):
             if stream is not None:
                 stream.close()
+        return {"session_name": name, "status": "deleted", "deleted": True}
+
+    def close(self, session_name: str = "default") -> dict[str, object]:
+        name = self._validate_name(session_name)
+        with self._lock:
+            if name not in self._sessions:
+                return {"session_name": name, "status": "not_found", "closed": False}
+        self.terminate(name)
+        self.delete(name)
         return {"session_name": name, "status": "closed", "closed": True}
 
     def close_all(self) -> None:
@@ -427,9 +576,10 @@ def run_shell_command(
     wait_seconds: float = 8,
     env: dict[str, str] | None = None,
     cancellation_event: threading.Event | None = None,
+    on_started: Callable[[str, str], None] | None = None,
 ) -> dict[str, object]:
     return shell_sessions.run(
-        command, session_name, wait_seconds, env, cancellation_event
+        command, session_name, wait_seconds, env, cancellation_event, on_started
     )
 
 

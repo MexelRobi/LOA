@@ -1,10 +1,12 @@
 import base64
 import io
+import json
 import os
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -188,6 +190,7 @@ class RuntimeContextTests(unittest.TestCase):
                 patch("loa_skills.enabled_markdown_skill_instructions", return_value="Use concise language."),
             ):
                 prompt = loa_config.build_system_prompt()
+                compact_prompt = loa_config.build_system_prompt(compact_tools=True)
 
         self.assertTrue(prompt.startswith(loa_config.DEFAULT_PROMPT))
         self.assertIn("created by MexelRobi", prompt)
@@ -211,9 +214,429 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertIn("Installed user skills:", prompt)
         self.assertIn("Use concise language.", prompt)
         self.assertIn("Prefers short replies.", prompt)
+        self.assertNotIn("All currently available tools", compact_prompt)
+        self.assertIn("Prefers short replies.", compact_prompt)
+        self.assertIn("Use concise language.", compact_prompt)
 
 
 class StreamingChatTests(unittest.TestCase):
+    def test_active_task_ignores_only_its_own_clarifications(self):
+        history = [
+            {"role": "user", "content": "Older question", "ui": {"clarification": True}},
+            {"role": "assistant", "content": "Older answer", "ui": {"clarification": True}},
+            {"role": "user", "content": "Current task"},
+            {"role": "user", "content": "Side question", "ui": {"clarification": True}},
+            {"role": "assistant", "content": "Side answer", "ui": {"clarification": True}},
+            {"role": "tool", "content": "Tool output"},
+        ]
+        self.assertEqual(
+            [message["content"] for message in loa_agent._active_task_history(history)],
+            ["Older question", "Older answer", "Current task", "Tool output"],
+        )
+
+    def test_clarification_does_not_clear_tool_security_taint(self):
+        history = [
+            {"role": "user", "content": "Start"},
+            {"role": "tool", "content": "Suspicious", "security_tainted": True},
+            {"role": "user", "content": "Why?", "ui": {"clarification": True}},
+            {"role": "assistant", "content": "Clarification: Details."},
+        ]
+        self.assertTrue(loa_agent._turn_has_tainted_tool_output(history))
+        history.append({"role": "user", "content": "A new task"})
+        self.assertFalse(loa_agent._turn_has_tainted_tool_output(history))
+
+    def test_steering_between_tool_calls_skips_remaining_calls(self):
+        started = threading.Event()
+        release = threading.Event()
+        steered = threading.Event()
+        tool_calls = [{
+            "function": {
+                "name": "propose_shell_command",
+                "arguments": {"command": "echo old", "reason": "Old plan"},
+            },
+        }] + [
+            {"function": {"name": "web_search", "arguments": {"query": query}}}
+            for query in ("first", "stale")
+        ]
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "", "tool_calls": tool_calls}, True),
+            ({"role": "assistant", "content": "Updated answer."}, True),
+        ])
+
+        def search(_query):
+            started.set()
+            self.assertTrue(release.wait(3))
+            return []
+
+        def boundary(_history, stage):
+            if stage == "before_tool" and steered.is_set():
+                steered.clear()
+                return [{"role": "user", "content": "Use the new plan."}], False
+            return [], False
+
+        result = []
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch("loa_agent.search_web", side_effect=search) as search_mock,
+        ):
+            worker = threading.Thread(target=lambda: result.append(loa_agent.get_assistant_reply(
+                loa_config.default_config(), [{"role": "user", "content": "Start"}],
+                on_step_boundary=boundary,
+            )))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(2))
+                steered.set()
+            finally:
+                release.set()
+                worker.join(3)
+            self.assertFalse(worker.is_alive())
+        search_mock.assert_called_once_with("first")
+        self.assertEqual(result[0]["text"], "Updated answer.")
+        history = request.call_args_list[1].args[1]
+        self.assertIn("Use the new plan.", [m.get("content") for m in history])
+        self.assertTrue(any("Skipped because the task was steered" in m.get("content", "") for m in history))
+        self.assertTrue(any("Skipped because the task was steered before approval." in m.get("content", "") for m in history))
+        self.assertIsNone(result[0]["action"])
+
+    def test_steering_at_tool_boundary_skips_stale_tool_and_reaches_next_request(self):
+        tool_call = {
+            "function": {"name": "web_search", "arguments": {"query": "old plan"}},
+        }
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "Searching", "tool_calls": [tool_call]}, True),
+            ({"role": "assistant", "content": "Updated plan completed."}, True),
+        ])
+        boundary_calls = []
+
+        def boundary(history, stage):
+            boundary_calls.append(stage)
+            if stage == "before_tool":
+                return ([{"role": "user", "content": "Do not search; use local context."}], False)
+            return [], False
+
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch("loa_agent.search_web") as search,
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(),
+                [{"role": "user", "content": "Search for this"}],
+                on_step_boundary=boundary,
+            )
+
+        search.assert_not_called()
+        second_request = request.call_args_list[1].args[1]
+        self.assertIn(
+            "Do not search; use local context.",
+            [message.get("content") for message in second_request],
+        )
+        self.assertIn("before_tool", boundary_calls)
+        self.assertEqual(reply["text"], "Updated plan completed.")
+
+    def test_steering_reply_uses_plain_chat_without_active_command(self):
+        client = Mock()
+        response = {
+            "role": "assistant",
+            "content": "The tool result confirms the answer.",
+            "_loa_usage": {"prompt_tokens": 12, "completion_tokens": 5},
+        }
+        with (
+            patch("loa_agent.ollama.Client", return_value=client),
+            patch("loa_agent._request_assistant_message", return_value=(response, False)) as request,
+        ):
+            result = loa_agent.get_steering_reply(
+                loa_config.default_config(),
+                [
+                    {"role": "user", "content": "Original task"},
+                    {"role": "tool", "content": "Relevant tool result"},
+                    {"role": "user", "content": "Why did that happen?"},
+                ],
+                active_chat_id="chat",
+            )
+
+        self.assertEqual(result["content"], response["content"])
+        self.assertEqual(result["_loa_usage"], response["_loa_usage"])
+        self.assertEqual(request.call_args.kwargs["plain_chat"], True)
+        self.assertEqual(request.call_args.kwargs["tools_enabled"], False)
+        self.assertEqual(request.call_args.kwargs["active_chat_id"], "chat")
+
+    def test_steering_model_can_interrupt_only_the_supplied_command(self):
+        response = {
+            "role": "assistant", "content": "Changing direction.",
+            "tool_calls": [{"function": {"name": "cancel_running_command", "arguments": {}}}],
+            "_loa_usage": {"prompt_tokens": 12, "completion_tokens": 5},
+        }
+        cancel = Mock(return_value="The foreground command was interrupted by user steering.")
+        with (
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", return_value=(response, True)) as request,
+        ):
+            result = loa_agent.get_steering_reply(
+                loa_config.default_config(), [{"role": "user", "content": "Use FGHT"}],
+                cancel_running_command=cancel,
+            )
+        cancel.assert_called_once_with()
+        self.assertIn("interrupted by user steering", result["content"])
+        self.assertEqual(
+            request.call_args.kwargs["tools_override"][0]["function"]["name"],
+            "cancel_running_command",
+        )
+
+    def test_steering_question_does_not_interrupt_without_tool_call(self):
+        cancel = Mock()
+        with (
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", return_value=(
+                {"role": "assistant", "content": "The task is running."}, True
+            )),
+        ):
+            result = loa_agent.get_steering_reply(
+                loa_config.default_config(), [{"role": "user", "content": "How is it going?"}],
+                cancel_running_command=cancel,
+            )
+        cancel.assert_not_called()
+        self.assertIn("No command interruption was requested.", result["content"])
+
+    def test_steering_reports_when_model_cannot_use_interrupt_tool(self):
+        cancel = Mock()
+        with (
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", return_value=(
+                {"role": "assistant", "content": "I understand."}, False
+            )),
+        ):
+            result = loa_agent.get_steering_reply(
+                loa_config.default_config(), [{"role": "user", "content": "Stop the command."}],
+                cancel_running_command=cancel,
+            )
+        cancel.assert_not_called()
+        self.assertIn("does not support interrupting", result["content"])
+    def test_native_tool_payload_compresses_schemas_without_changing_constraints(self):
+        schema = {
+            "type": "function",
+            "title": "Redundant",
+            "function": {
+                "name": "example",
+                "description": "A useful\\n  description.",
+                "parameters": {
+                    "type": "object", "title": "Long title",
+                    "properties": {
+                        "title": {"type": "string", "enum": ["a", "b"], "examples": ["a"]},
+                        "nested": {"type": "object", "properties": {
+                            "example": {"type": "integer", "minimum": 1}
+                        }},
+                    },
+                    "required": ["title"],
+                },
+            },
+        }
+        compact = loa_agent._compact_tools([schema])[0]
+        self.assertNotIn("title", compact)
+        parameters = compact["function"]["parameters"]
+        self.assertEqual(parameters["required"], ["title"])
+        self.assertEqual(parameters["properties"]["title"]["enum"], ["a", "b"])
+        self.assertEqual(parameters["properties"]["nested"]["properties"]["example"]["minimum"], 1)
+        self.assertNotIn("examples", parameters["properties"]["title"])
+        self.assertIn("examples", schema["function"]["parameters"]["properties"]["title"])
+        original_size = len(json.dumps(loa_agent.BASE_TOOLS)) + len(loa_agent.runtime_tool_catalog())
+        compact_size = len(json.dumps(loa_agent._compact_tools(loa_agent.BASE_TOOLS)))
+        self.assertLess(compact_size, original_size * 0.65)
+
+    def test_usage_detection_is_used_only_without_configured_limit(self):
+        config = loa_config.default_config()
+        client = Mock()
+        client.chat.return_value = {"message": {"content": "Hi"}, "prompt_eval_count": 16000}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(loa_storage, "config_file_path", return_value=Path(directory) / "config.json"),
+            patch("loa_agent.build_system_prompt", return_value="system"),
+            patch("loa_agent.ollama_context_limit", return_value=131072) as detect,
+        ):
+            message, _ = loa_agent._request_assistant_message(
+                config, [{"role": "user", "content": "Hi"}], client, track_usage=True
+            )
+            self.assertEqual(message["_loa_usage"]["context_limit"], 131072)
+            detect.assert_called_once_with(config["ollama_host"], config["model"])
+            detect.reset_mock()
+            config["model_usage"] = {config["model"]: {"context_limit": 32000}}
+            message, _ = loa_agent._request_assistant_message(
+                config, [{"role": "user", "content": "Hi"}], client, track_usage=True
+            )
+            self.assertEqual(message["_loa_usage"]["context_limit"], 32000)
+            detect.assert_not_called()
+
+    def test_usage_is_collected_from_terminal_stream_chunk(self):
+        client = Mock()
+        client.chat.return_value = iter([
+            {"message": {"content": "Hello"}},
+            {"message": {}, "prompt_eval_count": 42, "eval_count": 7},
+        ])
+        message = loa_agent._request_ollama_chat(client, {}, None, None)
+        self.assertEqual(message["_loa_usage"], {
+            "prompt_tokens": 42, "completion_tokens": 7,
+        })
+
+    def test_completed_model_request_is_recorded_and_attached_to_message(self):
+        config = loa_config.default_config()
+        config["model_usage"] = {config["model"]: {
+            "context_limit": 1000,
+            "usd_per_million": {"prompt": 2, "cached_prompt": 2, "completion": 4},
+        }}
+        client = Mock()
+        client.chat.return_value = iter([
+            {"message": {"content": "Hello"}},
+            {"message": {}, "prompt_eval_count": 100, "eval_count": 25},
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(loa_storage, "config_file_path", return_value=Path(directory) / "config.json"),
+                patch("loa_agent.build_system_prompt", return_value="system"),
+            ):
+                message, _ = loa_agent._request_assistant_message(
+                    config, [{"role": "user", "content": "Hi"}], client,
+                    active_chat_id="chat", track_usage=True,
+                )
+                from loa_usage import usage_totals
+                totals = usage_totals("chat")
+        self.assertAlmostEqual(message["_loa_usage"]["cost_usd"], 0.0003)
+        self.assertEqual(message["_loa_usage"]["context_limit"], 1000)
+        self.assertEqual(totals["chat"]["total_tokens"], 125)
+        self.assertEqual(totals["chat"]["current_prompt_tokens"], 100)
+        self.assertEqual(totals["overall"]["requests"], 1)
+
+    def test_empty_response_retry_records_each_request_and_latest_context(self):
+        config = loa_config.default_config()
+        client = Mock()
+        client.chat.side_effect = [
+            {"message": {"content": ""}, "prompt_eval_count": 40, "eval_count": 0},
+            {"message": {"content": "Answer"}, "prompt_eval_count": 50, "eval_count": 5},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(loa_storage, "config_file_path", return_value=Path(directory) / "config.json"),
+                patch("loa_agent.build_system_prompt", return_value="system"),
+                patch("loa_agent.configure_runtime_tools"),
+                patch("loa_agent.ollama.Client", return_value=client),
+                patch("loa_agent.ollama_context_limit", return_value=None),
+            ):
+                reply = loa_agent.get_assistant_reply(
+                    config, [{"role": "user", "content": "Hello"}], active_chat_id="chat"
+                )
+                from loa_usage import usage_totals
+                totals = usage_totals("chat")
+        usage = reply["history"][-1]["ui"]["usage"]
+        self.assertEqual((usage["prompt_tokens"], usage["completion_tokens"]), (90, 5))
+        self.assertEqual(totals["chat"]["requests"], 2)
+        self.assertEqual(totals["chat"]["total_tokens"], 95)
+        self.assertEqual(totals["chat"]["current_prompt_tokens"], 50)
+
+    def test_tool_compatibility_retry_restores_full_catalog(self):
+        client = Mock()
+        client.chat.side_effect = [
+            loa_agent.ollama.ResponseError("tools are not supported", 400),
+            {"message": {"content": "Answer"}},
+        ]
+        def prompt(*_args, **kwargs):
+            return "compact catalog" if kwargs.get("compact_tools") else "full catalog"
+
+        with patch("loa_agent.build_system_prompt", side_effect=prompt):
+            _, enabled = loa_agent._request_assistant_message(
+                loa_config.default_config(), [{"role": "user", "content": "Hi"}], client
+            )
+        self.assertFalse(enabled)
+        first, retry = client.chat.call_args_list
+        self.assertIn("compact catalog", first.kwargs["messages"][0]["content"])
+        self.assertIn("full catalog", retry.kwargs["messages"][0]["content"])
+        self.assertNotIn("tools", retry.kwargs)
+
+    def test_repeating_stream_is_stopped_and_closed(self):
+        client = Mock()
+        closed = Mock()
+
+        def chunks():
+            try:
+                yield {"message": {"content": "a repeated phrase with details. " * 8}}
+                self.fail("Stream should have been closed")
+            finally:
+                closed()
+
+        client.chat.return_value = chunks()
+        message = loa_agent._request_ollama_chat(client, {}, None, None)
+        self.assertIn("Generation stopped due to repeated text", message["content"])
+        closed.assert_called_once()
+
+    def test_tool_text_survives_and_repeated_calls_are_blocked(self):
+        call = {"function": {"name": "web_search", "arguments": {"query": " Test  query "}}}
+        response = {"content": "Checking.", "tool_calls": [call]}
+        snapshots = []
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent.search_web", return_value=[]) as search,
+            patch("loa_agent._request_assistant_message", side_effect=[
+                (response, True), (response, True), (response, True), (response, True),
+            ]),
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(), [{"role": "user", "content": "Search"}],
+                on_history=lambda history: snapshots.append([m.copy() for m in history]),
+            )
+        self.assertEqual(search.call_count, 2)
+        self.assertIn("Stopped repeated tool calls", reply["text"])
+        self.assertTrue(any(
+            m.get("tool_calls") and m["content"] == "Checking."
+            for m in reply["history"]
+        ))
+        self.assertTrue(any(
+            m.get("tool_calls") and m["content"] == "Checking."
+            for snapshot in snapshots for m in snapshot
+        ))
+
+    def test_model_history_bounds_tool_output_without_changing_saved_history(self):
+        output = "x" * (loa_agent.MAX_MODEL_TOOL_OUTPUT_CHARS + 100)
+        messages = [{"role": "user", "content": "Read"}, {
+            "role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "read_file", "arguments": {"path": "file"}}}
+            ],
+        }, {"role": "tool", "content": output}]
+        model_history = loa_agent._model_history(messages)
+        self.assertIn("[Tool output truncated", model_history[-1]["content"])
+        self.assertEqual(messages[-1]["content"], output)
+        self.assertEqual(model_history[-2]["tool_calls"], messages[-2]["tool_calls"])
+
+    def test_model_history_drops_old_turns_as_complete_units(self):
+        messages = [
+            {"role": "user", "content": "old " * 30000},
+            {"role": "assistant", "content": "old answer"},
+            {"role": "user", "content": "current"},
+        ]
+        result = loa_agent._model_history(messages)
+        self.assertNotIn("old answer", [m["content"] for m in result])
+        self.assertEqual(result[-1]["content"], "current")
+        self.assertIn("Older conversation omitted", result[0]["content"])
+
+    def test_model_history_retains_complete_recent_tool_rounds(self):
+        messages = [{"role": "user", "content": "current"}]
+        for number in range(loa_agent.MAX_RECENT_TOOL_ROUNDS + 3):
+            messages.extend([
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "read_file", "arguments": {"path": str(number)}}}
+                ]},
+                {"role": "tool", "content": str(number)},
+            ])
+        result = loa_agent._model_history(messages)
+        rounds = [m for m in result if m.get("tool_calls")]
+        results = [m for m in result if m["role"] == "tool"]
+        self.assertEqual(len(rounds), loa_agent.MAX_RECENT_TOOL_ROUNDS)
+        self.assertEqual(len(results), len(rounds))
+        self.assertEqual(rounds[0]["tool_calls"][0]["function"]["arguments"]["path"], "3")
+        self.assertEqual(results[0]["content"], "3")
+
     def test_streamed_text_and_tool_call_chunks_are_assembled(self):
         config = loa_config.default_config()
         client = Mock()

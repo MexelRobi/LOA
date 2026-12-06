@@ -5,12 +5,15 @@ import concurrent.futures
 import json
 import os
 import select
+import shlex
+import shutil
 import subprocess
 import sys
 import threading
 import tempfile
 import time
 import unittest
+import uuid
 import base64
 from copy import deepcopy
 from pathlib import Path
@@ -19,6 +22,154 @@ from unittest.mock import Mock, patch
 
 import loa_web
 import loa_storage
+
+
+class ChatTelemetryTests(unittest.TestCase):
+    def test_tool_call_text_and_usage_are_visible_in_transcript(self):
+        messages = [{
+            "role": "assistant", "content": "Checking.",
+            "tool_calls": [{"function": {"name": "web_search", "arguments": {}}}],
+            "ui": {"usage": {"prompt_tokens": 10, "completion_tokens": 3}},
+        }]
+        transcript = loa_web._session_transcript(messages)
+        self.assertEqual(transcript[0]["content"], "Checking.")
+        self.assertEqual(transcript[0]["ui"]["usage"]["prompt_tokens"], 10)
+        self.assertEqual(loa_web._chat_usage(messages), {
+            "prompt_tokens": 10, "completion_tokens": 3, "cached_tokens": None,
+        })
+
+    def test_missing_counts_are_not_reported_as_zero(self):
+        messages = [
+            {"role": "assistant", "ui": {"usage": {"prompt_tokens": 10, "completion_tokens": 3}}},
+            {"role": "assistant", "ui": {"usage": {"completion_tokens": 2}}},
+        ]
+        self.assertEqual(loa_web._chat_usage(messages), {
+            "prompt_tokens": None, "completion_tokens": 5, "cached_tokens": None,
+        })
+
+    def test_snapshot_combines_legacy_and_recorded_chat_usage_without_double_counting(self):
+        state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)
+        state.session = loa_storage.new_chat_session()
+        state.messages = [
+            {"role": "assistant", "content": "Old", "ui": {"usage": {
+                "prompt_tokens": 10, "completion_tokens": 2, "cached_tokens": 0,
+            }}},
+            {"role": "assistant", "content": "New", "ui": {"usage": {
+                "prompt_tokens": 20, "completion_tokens": 4, "cached_tokens": 0,
+                "recorded": True,
+            }}},
+            {"role": "assistant", "content": "Stopped.", "ui": {"synthetic": True}},
+        ]
+        state.transcript = loa_web._session_transcript(state.messages)
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        totals = {
+            "chat": {"requests": 1, "prompt_tokens": 20, "completion_tokens": 4,
+                     "cached_tokens": 0, "total_tokens": 24, "cost_usd": 1, "credits": 2,
+                     "current_prompt_tokens": 20, "context_limit": 100},
+            "session": {}, "overall": {},
+        }
+        with patch.object(loa_web, "usage_totals", return_value=totals):
+            snapshot = handler._session_snapshot(state.session)
+        chat = snapshot["telemetry"]["chat"]
+        self.assertEqual(chat["total_tokens"], 36)
+        self.assertEqual(chat["current_prompt_tokens"], 20)
+        self.assertIsNone(chat["cost_usd"])
+
+    def test_tool_result_exposes_the_originating_request_usage(self):
+        messages = [
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {}}],
+             "ui": {"usage": {"prompt_tokens": 10}}},
+            {"role": "tool", "content": "Result", "ui": {"type": "tool"}},
+        ]
+        transcript = loa_web._session_transcript(messages)
+        self.assertEqual(transcript[0]["ui"]["request_usage"]["prompt_tokens"], 10)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for the queue DOM test.")
+class QueueDomTests(unittest.TestCase):
+    def test_queue_polling_edit_remove_and_stale_snapshots(self):
+        script = r"""
+const fs = require("fs");
+const assert = require("assert");
+class Element {
+  constructor(tag = "div") {
+    this.tag = tag; this.children = []; this.dataset = {}; this.parent = null;
+    this.className = ""; this.textContent = ""; this.value = ""; this.replacements = 0;
+  }
+  append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
+  replaceChildren(...children) { this.children = []; this.replacements++; this.append(...children); }
+  addEventListener(_type, listener) { this.listener = listener; }
+  focus() {}
+  closest(selector) {
+    if (selector === ".queue-item" && this.className === "queue-item") return this;
+    if (selector === "button[data-queue-action]" && this.tag === "button" && this.dataset.queueAction) return this;
+    return this.parent?.closest(selector) || null;
+  }
+  querySelector(selector) {
+    for (const child of this.children) {
+      if ((selector === ".queue-item-edit" && child.className === "queue-item-edit")
+          || (selector === "textarea" && child.tag === "textarea")) return child;
+      const nested = child.querySelector(selector);
+      if (nested) return nested;
+    }
+    return null;
+  }
+}
+const document = {createElement: tag => new Element(tag)};
+const elements = {queueBar: new Element(), connectionStatus: new Element()};
+let serverQueue = [{id: "a", message: "First", mode: "queue"}];
+let revision = 1;
+const calls = [];
+async function api(_path, payload) {
+  calls.push(payload);
+  if (payload.action === "edit") serverQueue[0].message = payload.message;
+  if (payload.action === "remove") serverQueue = [];
+  return {queue: JSON.parse(JSON.stringify(serverQueue)), queue_revision: ++revision};
+}
+const source = fs.readFileSync("web/app.js", "utf8");
+const render = source.slice(source.indexOf("function renderQueue("), source.indexOf("function updateChatFileSelection("));
+const handler = source.slice(source.indexOf('elements.queueBar.addEventListener("click"'), source.indexOf('elements.resumeChat.addEventListener("click"'));
+const run = new Function("document", "elements", "api", "setStatus", `
+  let queuedMessages = [], displayedQueue = null, editingQueueId = null;
+  let queueRevision = -1, queueChatId = null, activeChatId = "chat";
+  ${render}
+  ${handler}
+  return {renderQueue, getQueue: () => queuedMessages};
+`)(document, elements, api, () => {});
+(async () => {
+  run.renderQueue(serverQueue, revision);
+  const bar = elements.queueBar;
+  const item = bar.children[1];
+  const firstRenderCount = bar.replacements;
+  run.renderQueue(JSON.parse(JSON.stringify(serverQueue)), revision);
+  assert.equal(bar.replacements, firstRenderCount);
+  await bar.listener({target: item.children[2]});
+  const editor = item.querySelector("textarea");
+  assert.equal(editor.value, "First");
+  editor.value = "Edited";
+  run.renderQueue(JSON.parse(JSON.stringify(serverQueue)), revision);
+  assert.strictEqual(item.querySelector("textarea"), editor);
+  serverQueue.push({id: "b", message: "Later", mode: "steer"});
+  run.renderQueue(JSON.parse(JSON.stringify(serverQueue)), ++revision);
+  assert.strictEqual(bar.children[1], item);
+  assert.equal(bar.children[2].children[0].textContent, "Steer");
+  await bar.listener({target: item.children[1]});
+  assert.equal(calls[0].action, "edit");
+  assert.equal(calls[0].message, "Edited");
+  assert.equal(bar.children[1].children[1].textContent, "Edited");
+  run.renderQueue([{id: "a", message: "First", mode: "queue"}], revision - 1);
+  assert.equal(bar.children[1].children[1].textContent, "Edited");
+  await bar.listener({target: bar.children[1].children[3]});
+  assert.equal(calls[1].action, "remove");
+  assert.equal(bar.children.length, 0);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class WebIconTests(unittest.TestCase):
@@ -115,6 +266,51 @@ class ChatFileUploadTests(unittest.TestCase):
 
 
 class EventAndShellSessionRoutesTests(unittest.TestCase):
+    def test_shell_session_lifecycle_routes(self):
+        from loa_shell import ShellSessionManager
+
+        manager = ShellSessionManager()
+        state = loa_web.WebChatState(loa_web.default_config())
+        server = loa_web.LoaHTTPServer(("127.0.0.1", 0), loa_web.LoaRequestHandler, state)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+        try:
+            manager.run("printf lifecycle", "test", 2)
+            body = json.dumps({"action": "terminate", "session_name": "test"})
+            with patch.object(loa_web, "shell_sessions", manager):
+                with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=False):
+                    connection.request("POST", "/api/shell-sessions", body)
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 401)
+                    response.read()
+                with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True):
+                    connection.request("POST", "/api/shell-sessions", json.dumps({
+                        "action": "delete", "session_name": "test",
+                    }))
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 400)
+                    response.read()
+                    connection.request("POST", "/api/shell-sessions", body)
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())["status"], "exited")
+                    connection.request("POST", "/api/shell-sessions", json.dumps({
+                        "action": "delete", "session_name": "test",
+                    }))
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertTrue(json.loads(response.read())["deleted"])
+                    connection.request("GET", "/api/shell-sessions")
+                    response = connection.getresponse()
+                    self.assertEqual(json.loads(response.read())["sessions"], [])
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join()
+            server.server_close()
+            manager.close_all()
+
     def test_shell_sessions_endpoint_is_authenticated_and_returns_sessions(self):
         state = loa_web.WebChatState(loa_web.default_config())
         server = loa_web.LoaHTTPServer(
@@ -256,6 +452,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             ("load_chat_session", load),
             ("build_system_prompt", lambda *_args: "system"),
             ("resolve_skill_command", lambda *_args: None),
+            ("get_steering_reply", lambda *_args, **_kwargs: {"content": "Understood."}),
         ):
             patcher = patch.object(loa_web, name, side_effect=value)
             patcher.start()
@@ -299,6 +496,482 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("Background chat did not finish")
 
+    def test_running_chat_queues_edits_removes_promotes_and_steers_messages(self):
+        started = threading.Event()
+        observed = []
+        call_count = 0
+
+        def reply(_config, messages, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            history = deepcopy(messages)
+            if call_count == 1:
+                started.set()
+                self.assertTrue(self.release.wait(3))
+                injected, changed = kwargs["on_step_boundary"](history, "before_llm")
+                observed.append((injected, changed, deepcopy(history)))
+                history.append({"role": "assistant", "content": "First task complete."})
+                return {
+                    "history": history, "text": "First task complete.", "sources": [],
+                    "action": None, "command": None, "command_reason": None, "tasks": [],
+                }
+            observed.append(([], False, deepcopy(history)))
+            history.append({"role": "assistant", "content": "Queued task complete."})
+            return {
+                "history": history, "text": "Queued task complete.", "sources": [],
+                "action": None, "command": None, "command_reason": None, "tasks": [],
+            }
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply):
+            chat_id = self.request("/api/chat", {"message": "Start"} )[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            _, queued = self.request("/api/chat", {
+                "chat_id": chat_id, "message": "First direction", "mode": "queue",
+            })
+            _, removed = self.request("/api/chat", {
+                "chat_id": chat_id, "message": "Remove this", "mode": "queue",
+            })
+            _, edited = self.request("/api/chat", {
+                "chat_id": chat_id, "message": "Second turn", "mode": "queue",
+            })
+            queued_id = queued["queue"][0]["id"]
+            removed_id = removed["queue"][1]["id"]
+            edited_id = edited["queue"][2]["id"]
+            self.assertEqual(self.request("/api/chat/queue", {
+                "chat_id": chat_id, "id": removed_id, "action": "remove",
+            })[0], 200)
+            self.assertEqual(self.request("/api/chat/queue", {
+                "chat_id": chat_id, "id": edited_id, "action": "edit",
+                "message": "Edited second turn",
+            })[0], 200)
+            _, promoted = self.request("/api/chat/queue", {
+                "chat_id": chat_id, "id": queued_id, "action": "promote",
+            })
+            self.assertEqual(
+                [(item["message"], item["mode"]) for item in promoted["queue"]],
+                [("Edited second turn", "queue")],
+            )
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+
+        steering = observed[0]
+        self.assertEqual(steering[0], [])
+        self.assertTrue(steering[1])
+        self.assertIn(
+            "First direction",
+            [message.get("content") for message in steering[2]],
+        )
+        self.assertIn(
+            "Edited second turn",
+            [message.get("content") for message in observed[1][2]],
+        )
+        self.assertEqual(finished["transcript"][-1]["content"], "Queued task complete.")
+
+    def test_queue_can_be_edited_and_removed_while_approval_is_pending(self):
+        started = threading.Event()
+        action = {"type": "shell_command", "tool_name": "propose_shell_command",
+                  "command": "echo ok", "reason": "test"}
+
+        def reply(_config, messages, **_kwargs):
+            started.set()
+            self.assertTrue(self.release.wait(3))
+            return {"history": deepcopy(messages), "text": "", "sources": [],
+                    "action": action, "command": "echo ok", "command_reason": "test", "tasks": []}
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply):
+            chat_id = self.request("/api/chat", {"message": "Start"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            response = self.request("/api/chat", {
+                "chat_id": chat_id, "message": "Later", "mode": "queue",
+            })[1]
+            item_id = response["queue"][0]["id"]
+            self.release.set()
+            self.assertIsNotNone(self.wait_finished(chat_id)["pending_approval"])
+            status, edited = self.request("/api/chat/queue", {
+                "chat_id": chat_id, "id": item_id, "action": "edit", "message": "Updated",
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(edited["queue"][0]["message"], "Updated")
+            status, removed = self.request("/api/chat/queue", {
+                "chat_id": chat_id, "id": item_id, "action": "remove",
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(removed["queue"], [])
+            self.assertGreater(removed["queue_revision"], edited["queue_revision"])
+
+    def test_promoted_steer_supersedes_action_before_approval_executes(self):
+        started = threading.Event()
+        action = {"type": "shell_command", "tool_name": "propose_shell_command",
+                  "command": "echo old", "reason": "Old plan"}
+        observed = []
+        calls = 0
+
+        def reply(_config, messages, **_kwargs):
+            nonlocal calls
+            calls += 1
+            history = deepcopy(messages)
+            if calls == 1:
+                started.set()
+                self.assertTrue(self.release.wait(3))
+                history.append({"role": "assistant", "tool_calls": [
+                    {"function": {"name": "propose_shell_command", "arguments": {}}}
+                ]})
+                return {"history": history, "text": "", "sources": [], "action": action,
+                        "command": "echo old", "command_reason": "Old plan", "tasks": []}
+            observed.extend(message.get("content") for message in history)
+            history.append({"role": "assistant", "content": "New plan."})
+            return {"history": history, "text": "New plan.", "sources": [], "action": None,
+                    "command": None, "command_reason": None, "tasks": []}
+
+        with (
+            patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+            patch.object(loa_web, "execute_approved_action") as execute,
+        ):
+            chat_id = self.request("/api/chat", {"message": "Start"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            queued = self.request("/api/chat", {
+                "chat_id": chat_id, "message": "New direction", "mode": "queue",
+            })[1]["queue"][0]
+            self.release.set()
+            self.assertIsNotNone(self.wait_finished(chat_id)["pending_approval"])
+            status, promoted = self.request("/api/chat/queue", {
+                "chat_id": chat_id, "id": queued["id"], "action": "promote",
+            })
+            self.assertEqual(status, 200)
+            self.assertTrue(promoted["running"])
+            finished = self.wait_finished(chat_id)
+        execute.assert_not_called()
+        self.assertIn("New direction", observed)
+        self.assertEqual(finished["transcript"][-1]["content"], "New plan.")
+
+    def test_steering_streams_while_tool_is_blocked_and_is_saved(self):
+        started = threading.Event()
+        streamed = threading.Event()
+        side_release = threading.Event()
+        self.addCleanup(side_release.set)
+
+        def reply(_config, messages, **kwargs):
+            history = deepcopy(messages) + [
+                {
+                    "role": "assistant",
+                    "content": "Checking the available result.",
+                    "tool_calls": [{"function": {
+                        "name": "web_search", "arguments": {"query": "task"},
+                    }}],
+                },
+            ]
+            kwargs["on_history"](history)
+            started.set()
+            self.assertTrue(self.release.wait(3))
+            history.append({"role": "tool", "tool_name": "web_search", "content": "Done."})
+            kwargs["on_step_boundary"](history, "before_llm")
+            history.append({"role": "assistant", "content": "Task complete."})
+            return {
+                "history": history, "text": "Task complete.", "sources": [],
+                "action": None, "command": None, "command_reason": None, "tasks": [],
+            }
+
+        def clarify(_config, context, **kwargs):
+            self.assertIn("web_search", context[-1]["content"])
+            self.assertIn("Run the task", [m.get("content") for m in context])
+            kwargs["on_token"]("The result")
+            streamed.set()
+            self.assertTrue(side_release.wait(3))
+            return {"content": "The result explains it.", "_loa_usage": {}}
+
+        with (
+            patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+            patch.object(loa_web, "get_steering_reply", side_effect=clarify),
+        ):
+            chat_id = self.request("/api/chat", {"message": "Run the task"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            _, queued = self.request("/api/chat", {
+                "chat_id": chat_id, "message": "Why did that happen?", "mode": "steer",
+            })
+            self.assertEqual(queued["queue"], [])
+            self.assertTrue(streamed.wait(2))
+            snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+            self.assertTrue(snapshot["running"])
+            self.assertFalse(snapshot["paused"])
+            self.assertEqual(snapshot["transcript"][-1]["content"], "Steer: The result")
+            saved = self.chats[chat_id]["messages"]
+            self.assertEqual(saved[-1]["content"], "Why did that happen?")
+            self.assertEqual(saved[-2]["role"], "tool")
+            self.assertIn("unavailable", saved[-2]["content"])
+            side_release.set()
+            self.assertTrue(self.state.chat_operations[chat_id]["steering_turns"][-1]["done"].wait(2))
+            snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+            self.assertEqual(snapshot["transcript"][-1]["content"], "Steer: The result explains it.")
+            saved = self.chats[chat_id]["messages"]
+            self.assertEqual([item["content"] for item in saved[-2:]], [
+                "Why did that happen?", "Steer: The result explains it.",
+            ])
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+            contents = [item["content"] for item in finished["transcript"]]
+            self.assertEqual(contents.count("Steer: The result explains it."), 1)
+            self.assertIn("Why did that happen?", contents)
+            self.assertEqual(contents[-1], "Task complete.")
+            self.assertIn("Steer: The result explains it.", [
+                message.get("content") for message in self.chats[chat_id]["messages"]
+            ])
+            saved = self.chats[chat_id]["messages"]
+            self.assertEqual(sum(m.get("content") == "Why did that happen?" for m in saved), 1)
+            self.assertTrue(any(m.get("role") == "tool" and m.get("content") == "Done."
+                                for m in saved))
+            self.assertFalse(any("unavailable when this chat was saved" in str(m.get("content"))
+                                 for m in saved))
+
+    def test_steer_during_approved_action_has_priority_over_queue(self):
+        started = threading.Event()
+        side_done = threading.Event()
+        action = {"type": "shell_command", "tool_name": "propose_shell_command",
+                  "command": "echo ok", "reason": "test"}
+        observed = []
+        calls = 0
+
+        def reply(_config, messages, **kwargs):
+            nonlocal calls
+            calls += 1
+            history = deepcopy(messages)
+            if calls == 1:
+                history.append({"role": "assistant", "tool_calls": [
+                    {"function": {"name": "propose_shell_command", "arguments": {}}}
+                ]})
+                return {"history": history, "text": "", "sources": [], "action": action,
+                        "command": "echo ok", "command_reason": "test", "tasks": []}
+            kwargs["on_step_boundary"](history, "before_llm")
+            observed.append([message.get("content") for message in history])
+            history.append({"role": "assistant", "content": "Done."})
+            return {"history": history, "text": "Done.", "sources": [], "action": None,
+                    "command": None, "command_reason": None, "tasks": []}
+
+        def execute(_action, _cancellation):
+            started.set()
+            self.assertTrue(self.release.wait(3))
+            return "Finished."
+
+        def clarify(_config, context, **kwargs):
+            self.assertIn("propose_shell_command", context[-1]["content"])
+            kwargs["on_token"]("Working")
+            side_done.set()
+            return {"content": "Working.", "_loa_usage": {}}
+
+        with (
+            patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+            patch.object(loa_web, "execute_approved_action", side_effect=execute),
+            patch.object(loa_web, "get_steering_reply", side_effect=clarify),
+        ):
+            self.request("/api/allow-all", {"allow_all": True})
+            chat_id = self.request("/api/chat", {"message": "Start"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            self.request("/api/chat", {"chat_id": chat_id, "message": "Later", "mode": "queue"})
+            self.request("/api/chat", {"chat_id": chat_id, "message": "New direction", "mode": "steer"})
+            self.assertTrue(side_done.wait(2))
+            snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+            self.assertIn("Steer: Working.", [m["content"] for m in snapshot["transcript"]])
+            self.assertEqual([item["mode"] for item in snapshot["queue"]], ["queue"])
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+        self.assertIn("New direction", observed[0])
+        self.assertNotIn("Later", observed[0])
+        self.assertIn("Later", observed[1])
+        self.assertEqual(finished["transcript"][-1]["content"], "Done.")
+
+    def test_live_steer_interrupts_real_command_and_executes_new_plan(self):
+        side_streamed = threading.Event()
+        allow_interrupt = threading.Event()
+        self.addCleanup(allow_interrupt.set)
+        name = f"steer-{uuid.uuid4().hex}"
+        self.addCleanup(loa_web.shell_sessions.close, name)
+        with tempfile.TemporaryDirectory() as directory:
+            old_path = Path(directory) / "ASDF"
+            new_path = Path(directory) / "FGHT"
+            sleeper = (
+                "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "print('ready', flush=True); time.sleep(30)"
+            )
+            old_command = (
+                f"{shlex.quote(sys.executable)} -c {shlex.quote(sleeper)}; "
+                f"printf old > {shlex.quote(str(old_path))}"
+            )
+            new_command = f"printf new > {shlex.quote(str(new_path))}"
+            action = {"type": "shell_command", "tool_name": "propose_shell_command",
+                      "command": old_command, "reason": "Old plan",
+                      "shell_session": name, "wait_seconds": 30}
+            new_action = {**action, "command": new_command, "reason": "New plan"}
+            observed = []
+            calls = 0
+
+            def reply(_config, messages, **kwargs):
+                nonlocal calls
+                calls += 1
+                history = deepcopy(messages)
+                if calls > 1:
+                    kwargs["on_step_boundary"](history, "before_llm")
+                    observed.append(deepcopy(history))
+                next_action = action if calls == 1 else new_action if calls == 2 else None
+                if next_action:
+                    history.append({"role": "assistant", "tool_calls": [
+                        {"function": {"name": "propose_shell_command", "arguments": {
+                            "command": next_action["command"], "reason": next_action["reason"],
+                        }}}
+                    ]})
+                else:
+                    history.append({"role": "assistant", "content": "Finished."})
+                return {"history": history, "text": "Finished." if not next_action else "",
+                        "sources": [], "action": next_action,
+                        "command": next_action["command"] if next_action else None,
+                        "command_reason": next_action["reason"] if next_action else None,
+                        "tasks": []}
+
+            def steering(_config, context, **kwargs):
+                self.assertIn(str(old_path), context[-1]["content"])
+                self.assertIn("FGHT", context[-1]["content"])
+                kwargs["on_token"]("Stopping the old command.")
+                side_streamed.set()
+                self.assertTrue(allow_interrupt.wait(3))
+                return {"content": kwargs["cancel_running_command"](), "_loa_usage": {}}
+
+            with (
+                patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+                patch.object(loa_web, "get_steering_reply", side_effect=steering),
+            ):
+                self.request("/api/allow-all", {"allow_all": True})
+                chat_id = self.request("/api/chat", {"message": "Create ASDF"})[1]["chat_id"]
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    if "ready" in loa_web.shell_sessions.inspect(name)["output"]:
+                        break
+                    time.sleep(0.02)
+                self.assertIn("ready", loa_web.shell_sessions.inspect(name)["output"])
+                self.assertEqual(self.request("/api/chat", {
+                    "chat_id": chat_id, "message": "Create FGHT instead", "mode": "steer",
+                })[0], 200)
+                self.assertTrue(side_streamed.wait(2))
+                snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+                self.assertIn("Steer: Stopping the old command.",
+                              [message["content"] for message in snapshot["transcript"]])
+                self.assertTrue(loa_web.shell_sessions.inspect(name)["running"])
+                allow_interrupt.set()
+                finished = self.wait_finished(chat_id)
+            self.assertFalse(old_path.exists())
+            self.assertEqual(new_path.read_text(), "new")
+            first_followup = [message.get("content", "") for message in observed[0]]
+            self.assertIn("Create FGHT instead", first_followup)
+            self.assertTrue(any("Steer: The foreground command was interrupted" in text for text in first_followup))
+            self.assertTrue(any("Command interrupted by user steering" in text for text in first_followup))
+            self.assertEqual(finished["transcript"][-1]["content"], "Finished.")
+
+    def test_finished_task_waits_for_inflight_steering_before_saving(self):
+        started = threading.Event()
+        side_started = threading.Event()
+        side_release = threading.Event()
+        calls = 0
+        self.addCleanup(side_release.set)
+
+        def reply(_config, messages, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                return {"history": deepcopy(messages), "text": "", "sources": [], "action": None,
+                        "command": None, "command_reason": None, "tasks": []}
+            started.set()
+            self.assertTrue(self.release.wait(3))
+            return {"history": deepcopy(messages) + [{"role": "assistant", "content": "Done."}],
+                    "text": "Done.", "sources": [], "action": None, "command": None,
+                    "command_reason": None, "tasks": []}
+
+        def clarify(_config, _context, **kwargs):
+            kwargs["on_token"]("Partial")
+            side_started.set()
+            self.assertTrue(side_release.wait(3))
+            return {"content": "Final answer.", "_loa_usage": {}}
+
+        with (
+            patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+            patch.object(loa_web, "get_steering_reply", side_effect=clarify),
+        ):
+            chat_id = self.request("/api/chat", {"message": "Start"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            self.request("/api/chat", {"chat_id": chat_id, "message": "Why?", "mode": "steer"})
+            self.assertTrue(side_started.wait(2))
+            self.release.set()
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+                if snapshot["status"] == "Finishing steering...":
+                    break
+                time.sleep(0.01)
+            self.assertTrue(snapshot["running"])
+            self.assertEqual(snapshot["transcript"][-1]["content"], "Steer: Partial")
+            side_release.set()
+            finished = self.wait_finished(chat_id)
+        self.assertFalse(finished["running"])
+        self.assertEqual(finished["transcript"][-1]["content"], "Steer: Final answer.")
+        self.assertEqual(self.chats[chat_id]["messages"][-1]["content"], "Steer: Final answer.")
+
+    def test_multiple_steering_turns_can_finish_during_one_blocked_tool(self):
+        started = threading.Event()
+
+        def reply(_config, messages, **kwargs):
+            history = deepcopy(messages)
+            started.set()
+            self.assertTrue(self.release.wait(3))
+            kwargs["on_step_boundary"](history, "before_llm")
+            return {"history": history, "text": "", "sources": [], "action": None,
+                    "command": None, "command_reason": None, "tasks": []}
+
+        with (
+            patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+            patch.object(loa_web, "get_steering_reply",
+                         side_effect=[{"content": "One"}, {"content": "Two"}]),
+        ):
+            chat_id = self.request("/api/chat", {"message": "Start"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            for question in ("First?", "Second?"):
+                status, _ = self.request("/api/chat", {
+                    "chat_id": chat_id, "message": question, "mode": "steer",
+                })
+                self.assertEqual(status, 200)
+                self.assertTrue(self.state.chat_operations[chat_id]["steering_turns"][-1]["done"].wait(2))
+            snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+            self.assertEqual([m["content"] for m in snapshot["transcript"]][-4:], [
+                "First?", "Steer: One", "Second?", "Steer: Two",
+            ])
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+        self.assertEqual([m["content"] for m in finished["transcript"]][-4:], [
+            "First?", "Steer: One", "Second?", "Steer: Two",
+        ])
+
+    def test_steering_error_is_visible_without_stopping_the_task(self):
+        started = threading.Event()
+
+        def reply(_config, messages, **kwargs):
+            started.set()
+            self.assertTrue(self.release.wait(3))
+            history = deepcopy(messages)
+            kwargs["on_step_boundary"](history, "before_llm")
+            return {"history": history, "text": "", "sources": [], "action": None,
+                    "command": None, "command_reason": None, "tasks": []}
+
+        with (
+            patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+            patch.object(loa_web, "get_steering_reply", side_effect=RuntimeError("Model unavailable")),
+            self.assertLogs("loa_web", level="ERROR"),
+        ):
+            chat_id = self.request("/api/chat", {"message": "Start"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            self.request("/api/chat", {"chat_id": chat_id, "message": "Why?", "mode": "steer"})
+            self.assertTrue(self.state.chat_operations[chat_id]["steering_turns"][-1]["done"].wait(2))
+            snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+            self.assertTrue(snapshot["running"])
+            self.assertIn("Model unavailable", snapshot["transcript"][-1]["content"])
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+        self.assertIn("Model unavailable", finished["transcript"][-1]["content"])
+
     def test_session_poll_returns_partial_assistant_text_while_worker_runs(self):
         token_sent = threading.Event()
 
@@ -333,6 +1006,40 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             finished = self.wait_finished(chat_id)
             self.assertEqual(finished["transcript"][-1]["content"], "Live response")
 
+    def test_streaming_tool_text_remains_visible_during_followup(self):
+        ready = threading.Event()
+
+        def reply(_config, messages, **kwargs):
+            kwargs["on_token"]("Checking.")
+            history = deepcopy(messages) + [{
+                "role": "assistant", "content": "Checking.",
+                "tool_calls": [{"function": {"name": "web_search", "arguments": {}}}],
+                "ui": {"usage": {"prompt_tokens": 10, "completion_tokens": 2}},
+            }, {
+                "role": "tool", "content": "Found.",
+                "ui": {"type": "tool", "summary": "Searched"},
+            }]
+            kwargs["on_history"](history)
+            kwargs["on_token"]("Result")
+            ready.set()
+            self.assertTrue(self.release.wait(3))
+            history.append({"role": "assistant", "content": "Result"})
+            return {
+                "history": history, "text": "Result", "sources": [], "action": None,
+                "command": None, "command_reason": None, "tasks": [],
+            }
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply):
+            chat_id = self.request("/api/chat", {"message": "hello"})[1]["chat_id"]
+            self.assertTrue(ready.wait(2))
+            snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+            self.assertEqual([m["content"] for m in snapshot["transcript"]],
+                             ["hello", "Checking.", "Found.", "Result"])
+            self.assertEqual(snapshot["usage"]["prompt_tokens"], 10)
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+            self.assertEqual(finished["transcript"][1]["content"], "Checking.")
+
     def test_allow_all_persists_and_requires_a_boolean(self):
         self.assertFalse(self.request("/api/bootstrap")[1]["allow_all"])
         self.assertEqual(self.request("/api/allow-all", {"allow_all": "true"})[0], 400)
@@ -341,6 +1048,19 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.assertTrue(loa_web.WebChatState(loa_web.default_config()).allow_all)
         self.assertEqual(self.request("/api/allow-all", {"allow_all": False})[0], 200)
         self.assertFalse(loa_web.WebChatState(loa_web.default_config()).allow_all)
+
+    def test_open_chat_response_contains_persistent_usage(self):
+        from loa_usage import record_usage
+
+        chat = loa_storage.new_chat_session()
+        self.chats[chat["id"]] = deepcopy(chat)
+        record_usage("model", chat["id"], {"prompt_tokens": 50, "completion_tokens": 10}, {
+            "model": {"context_limit": 100}
+        })
+        status, response = self.request("/api/chats", {"action": "open", "chat_id": chat["id"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(response["telemetry"]["chat"]["total_tokens"], 60)
+        self.assertEqual(response["telemetry"]["chat"]["context_fill_percentage"], 50)
 
     def test_allow_all_runs_actions_without_a_browser_and_can_be_switched_off(self):
         started = threading.Event()
@@ -503,6 +1223,8 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             cancellation,
             progress_callback,
             on_token,
+            on_history,
+            on_step_boundary,
         ):
             progress_callback({"active": True, "status": "Generating", "step": 2, "step_count": 8})
             started.set()
@@ -1377,6 +2099,12 @@ class WebSettingsTests(unittest.TestCase):
         payload.pop("prompt")
         payload["image_gen"]["model"] = "test-image-model"
         payload["menu_icons"] = True
+        payload["model_usage"] = {
+            "test-model": {
+                "context_limit": 32000,
+                "usd_per_million": {"prompt": 1, "cached_prompt": 0.5, "completion": 2},
+            }
+        }
         handler = object.__new__(loa_web.LoaRequestHandler)
         handler.server = SimpleNamespace(state=state)
         handler._send_json = Mock()
@@ -1391,6 +2119,7 @@ class WebSettingsTests(unittest.TestCase):
             ):
                 handler._save_settings(payload)
                 self.assertTrue(loa_storage.load_config()["menu_icons"])
+                self.assertEqual(loa_storage.load_config()["model_usage"], payload["model_usage"])
             saved = json.loads(path.read_text())
         self.assertEqual(saved["name"], loa_web.DEFAULT_NAME)
         self.assertEqual(saved["prompt"], loa_web.DEFAULT_PROMPT)

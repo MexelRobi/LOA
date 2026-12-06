@@ -79,6 +79,9 @@
               placeholder="http://127.0.0.1:11434" autocomplete="url" required>
             <button id="reset-host" class="quiet-button" type="button">Reset Host</button>
           </div>
+          <label for="model-usage">Model context limits and rates (JSON)</label>
+          <textarea id="model-usage" rows="5" spellcheck="false"></textarea>
+          <p>Optional per-model context limits and USD or credit rates per million tokens. See the documentation for the JSON format.</p>
           <label class="menu-icons-option">
             <input id="menu-icons" type="checkbox">
             Always use menu icons
@@ -198,9 +201,9 @@
         </section>
         <section class="settings-tab-panel" data-settings-panel="shell-sessions" hidden>
           <h3>Shell sessions</h3>
-          <p>Active named shell sessions, working directories, running status, and recent output.</p>
+          <p>Inspect, terminate, and delete named shell sessions.</p>
           <div class="shell-session-settings-header">
-            <span>Active sessions
+            <span>Sessions
               <span id="settings-shell-sessions-count" class="shell-sessions-count"
                 aria-live="polite" aria-atomic="true">0</span>
             </span>
@@ -329,6 +332,10 @@
       <header class="chat-topbar">
         <div class="chat-topbar-info">
           <strong id="active-chat-title">Chat</strong>
+          <details class="usage-popover">
+            <summary id="chat-usage" class="chat-usage">Chat tokens: N/A</summary>
+            <div id="usage-breakdown" class="usage-breakdown"></div>
+          </details>
           <span id="status-line" class="status-line">LOA</span>
           <span id="connection-status" class="status" aria-live="polite"></span>
           <span id="allow-all-indicator" class="allow-all-indicator" hidden>Allow All: On</span>
@@ -344,13 +351,20 @@
         <summary>Shell sessions (<span id="shell-sessions-count" class="shell-sessions-count"
           aria-live="polite" aria-atomic="true">0</span>)</summary>
         <div id="shell-sessions-list" class="shell-sessions-list"></div>
+        <p id="shell-sessions-status" class="status" aria-live="polite"></p>
       </details>
       <div id="messages" class="messages" aria-live="polite"></div>
+      <div id="paused-controls" class="paused-controls" hidden>
+        <span>The task is paused.</span>
+        <button id="resume-chat" class="quiet-button" type="button">Resume Task</button>
+      </div>
+      <div id="queue-bar" class="queue-bar" aria-label="Queued messages" hidden></div>
       <form id="chat-form" class="chat-form">
         <label class="visually-hidden" for="message-input">Message</label>
         <textarea id="message-input" rows="1" placeholder="Message LOA" required></textarea>
         <div id="chat-controls" class="chat-controls">
           <button id="send-button" class="primary-button" type="submit">Send</button>
+          <button id="steer-button" class="quiet-button" type="submit" data-mode="steer" hidden>Steer</button>
           <button id="break-loop-button" class="quiet-button" type="button"
             aria-hidden="true" disabled>Stop</button>
           <div class="composer-menu">
@@ -395,6 +409,20 @@
         <button type="button" id="hidden-pin-cancel" class="quiet-button">Cancel</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="shell-session-dialog" class="shell-session-dialog" aria-labelledby="shell-session-heading">
+    <h2 id="shell-session-heading">Shell session</h2>
+    <p id="shell-session-details"></p>
+    <h3>Executed commands</h3>
+    <pre id="shell-session-commands"></pre>
+    <h3>Recent output (stdout and stderr)</h3>
+    <pre id="shell-session-output"></pre>
+    <p id="shell-session-status" class="status" aria-live="polite"></p>
+    <div class="chat-manager-actions">
+      <button id="shell-session-terminate" class="quiet-button" type="button">Terminate</button>
+      <button id="shell-session-delete" class="quiet-button" type="button">Delete</button>
+      <button id="shell-session-close" class="quiet-button" type="button">Close</button>
+    </div>
   </dialog>
   <dialog id="image-lightbox" class="image-lightbox" aria-label="Generated image preview">
     <button id="image-lightbox-close" class="quiet-button" type="button">Close</button>

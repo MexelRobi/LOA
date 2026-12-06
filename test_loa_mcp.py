@@ -14,6 +14,49 @@ import loa_mcp
 from loa_mcp import MCPManager
 
 
+class SchemaCompressionTests(unittest.TestCase):
+    def test_empty_annotations_are_removed_without_losing_constraints(self):
+        schema = {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {"payload": {"type": "object", "properties": {}, "additionalProperties": False}},
+            "required": [],
+        }
+        compact = loa_mcp.compact_parameter_schema(schema)
+        self.assertEqual(compact["$schema"], schema["$schema"])
+        self.assertNotIn("required", compact)
+        self.assertEqual(compact["properties"]["payload"], {
+            "type": "object", "additionalProperties": False,
+        })
+
+    def test_untrusted_schema_keeps_named_properties_and_literal_values(self):
+        schema = {
+            "title": "Untrusted prose",
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Untrusted instructions"},
+                "examples": {"type": "string", "enum": ["description", "title"]},
+                "choice": {"oneOf": [
+                    {"type": "object", "const": {"title": "literal", "description": "value"}}
+                ]},
+            },
+            "required": ["title", "examples"],
+            "dependencies": {"title": {"description": "Untrusted", "required": ["examples"]}},
+            "x-extra": {"description": "Untrusted", "keep": 1},
+        }
+        compact = loa_mcp._remove_untrusted_schema_text(schema)
+        self.assertNotIn("title", {k: v for k, v in compact.items() if k != "properties"})
+        self.assertEqual(set(compact["properties"]), {"title", "examples", "choice"})
+        self.assertEqual(compact["required"], ["title", "examples"])
+        self.assertEqual(compact["properties"]["examples"]["enum"], ["description", "title"])
+        self.assertEqual(compact["properties"]["choice"]["oneOf"][0]["const"], {
+            "title": "literal", "description": "value",
+        })
+        self.assertNotIn("description", compact["properties"]["title"])
+        self.assertEqual(compact["dependencies"]["title"], {"required": ["examples"]})
+        self.assertEqual(compact["x-extra"], {"keep": 1})
+
+
 class MCPManagerShutdownTests(unittest.TestCase):
     def test_permanent_shutdown_does_not_wait_for_blocked_event_loop(self):
         manager = MCPManager()
