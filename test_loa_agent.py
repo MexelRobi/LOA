@@ -659,6 +659,40 @@ class StreamingChatTests(unittest.TestCase):
         for call in client.chat.call_args_list:
             self.assertEqual(call.kwargs["options"]["num_predict"], -1)
 
+    def test_scheduled_request_retries_when_provider_rejects_unlimited_tokens(self):
+        client = Mock()
+        client.chat.side_effect = [
+            loa_agent.ollama.ResponseError(
+                "max_tokens must be positive, got: -1 (ref: abc)", 400
+            ),
+            {"message": {"content": "done"}},
+        ]
+        with (
+            patch("loa_agent.build_system_prompt", return_value="system"),
+            self.assertLogs("loa_agent", level="WARNING") as logs,
+        ):
+            message, _ = loa_agent._request_assistant_message(
+                loa_config.default_config(), [{"role": "user", "content": "task"}],
+                client, scheduled=True,
+            )
+        self.assertEqual(message["content"], "done")
+        self.assertEqual(client.chat.call_args_list[0].kwargs["options"]["num_predict"], -1)
+        self.assertNotIn("options", client.chat.call_args_list[1].kwargs)
+        self.assertIn("provider", logs.output[0])
+
+    def test_scheduled_request_does_not_retry_other_provider_errors(self):
+        client = Mock()
+        client.chat.side_effect = loa_agent.ollama.ResponseError("bad request", 400)
+        with (
+            patch("loa_agent.build_system_prompt", return_value="system"),
+            self.assertRaises(loa_agent.ollama.ResponseError),
+        ):
+            loa_agent._request_assistant_message(
+                loa_config.default_config(), [{"role": "user", "content": "task"}],
+                client, scheduled=True,
+            )
+        client.chat.assert_called_once()
+
     def test_tool_text_survives_and_repeated_calls_are_blocked(self):
         call = {"function": {"name": "web_search", "arguments": {"query": " Test  query "}}}
         response = {"content": "Checking.", "tool_calls": [call]}

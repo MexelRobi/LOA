@@ -5,6 +5,7 @@ import base64
 from copy import deepcopy
 import io
 from itertools import count
+import logging
 import os
 import re
 import signal
@@ -1263,9 +1264,24 @@ def _request_assistant_message(
     def request(parameters: dict[str, Any]) -> object:
         if scheduled:
             parameters["options"] = {"num_predict": -1}
-            message = _request_ollama_chat(
-                client, parameters, cancellation, on_token, scheduled=True
-            )
+            try:
+                message = _request_ollama_chat(
+                    client, parameters, cancellation, on_token, scheduled=True
+                )
+            except ollama.ResponseError as error:
+                if error.status_code != 400 or not re.search(
+                    r"max_tokens must be positive,\s*got:\s*-1\b",
+                    str(error),
+                    re.IGNORECASE,
+                ):
+                    raise
+                logging.getLogger(__name__).warning(
+                    "Model provider rejected unlimited generation; retrying with its default token limit."
+                )
+                parameters = {key: value for key, value in parameters.items() if key != "options"}
+                message = _request_ollama_chat(
+                    client, parameters, cancellation, on_token, scheduled=True
+                )
         else:
             message = _request_ollama_chat(client, parameters, cancellation, on_token)
         if not track_usage:
