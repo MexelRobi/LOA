@@ -840,9 +840,7 @@ def _turn_has_tainted_tool_output(history: list[ChatMessage]) -> bool:
         (
             index
             for index in range(len(history) - 1, -1, -1)
-            if history[index].get("role") == "user"
-            and not (isinstance(history[index].get("ui"), dict)
-                     and history[index]["ui"].get("clarification") is True)
+            if _is_task_user_message(history[index])
         ),
         -1,
     )
@@ -852,12 +850,18 @@ def _turn_has_tainted_tool_output(history: list[ChatMessage]) -> bool:
     )
 
 
+def _is_task_user_message(message: ChatMessage) -> bool:
+    ui = message.get("ui")
+    return message.get("role") == "user" and not (
+        isinstance(ui, dict)
+        and any(ui.get(key) is True for key in ("clarification", "steering", "synthetic"))
+    )
+
+
 def _active_task_history(history: list[ChatMessage]) -> list[ChatMessage]:
     latest_user = next(
         (index for index in range(len(history) - 1, -1, -1)
-         if history[index].get("role") == "user"
-         and not (isinstance(history[index].get("ui"), dict)
-                  and history[index]["ui"].get("clarification") is True)),
+         if _is_task_user_message(history[index])),
         -1,
     )
     return [
@@ -1246,10 +1250,61 @@ def _rolling_history_summary(messages: list[ChatMessage]) -> str:
     return "\n".join(item[2] for item in sorted(selected, key=lambda item: item[1]))
 
 
+def _truncate_model_tool_output(content: str, *, untrusted_wrapped: bool = False) -> str:
+    if len(content) <= MAX_MODEL_TOOL_OUTPUT_CHARS:
+        return content
+    return (
+        content[:MAX_MODEL_TOOL_OUTPUT_CHARS]
+        + "\n[Tool output truncated; full output is available in the chat.]"
+        + ("\n<<<END_UNTRUSTED_TOOL_OUTPUT>>>" if untrusted_wrapped else "")
+    )
+
+
+def _context_compaction_threshold(
+    config: AssistantConfig,
+    detected_context_limit: int | None = None,
+    *,
+    context_limit_checked: bool = False,
+) -> int:
+    threshold = config.get(
+        "context_compaction_threshold_tokens",
+        DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
+    )
+    if threshold not in (0, DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS):
+        return threshold
+    model_usage = config.get("model_usage", {})
+    model_settings = (
+        model_usage.get(config["model"], {})
+        if isinstance(model_usage, dict)
+        else {}
+    )
+    context_limit = (
+        model_settings.get("context_limit")
+        if isinstance(model_settings, dict)
+        else None
+    )
+    if not isinstance(context_limit, int) or isinstance(context_limit, bool) or context_limit <= 0:
+        if context_limit_checked:
+            context_limit = detected_context_limit
+        else:
+            context_limit = ollama_context_limit(
+                config.get("ollama_host") or DEFAULT_OLLAMA_HOST,
+                config["model"],
+            )
+    if (
+        isinstance(context_limit, int)
+        and not isinstance(context_limit, bool)
+        and context_limit > 0
+    ):
+        return min(DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS, context_limit * 3 // 4)
+    return DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+
+
 def _model_history(
     messages: list[ChatMessage], *, scheduled: bool = False,
     threshold_tokens: int = DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     tools: list[dict[str, Any]] | None = None,
+    compact: bool = True,
 ) -> list[ChatMessage]:
     """Prepare model history, applying normal chat bounds outside scheduled jobs."""
     if scheduled:
@@ -1262,12 +1317,10 @@ def _model_history(
         model_message = _model_message(message)
         if message.get("role") == "tool":
             content = str(model_message.get("content") or "")
-            if len(content) > MAX_MODEL_TOOL_OUTPUT_CHARS:
-                model_message["content"] = (
-                    content[:MAX_MODEL_TOOL_OUTPUT_CHARS]
-                    + "\n[Tool output truncated; full output is available in the chat.]"
-                    + ("\n<<<END_UNTRUSTED_TOOL_OUTPUT>>>" if message.get("untrusted_wrapped") else "")
-                )
+            model_message["content"] = _truncate_model_tool_output(
+                content,
+                untrusted_wrapped=message.get("untrusted_wrapped") is True,
+            )
         return model_message
 
     def size(message: ChatMessage) -> int:
@@ -1276,7 +1329,11 @@ def _model_history(
     systems = [message for message in messages if message.get("role") == "system"]
     conversation = [message for message in messages if message.get("role") != "system"]
     rendered_systems = [render(message) for message in systems]
-    starts = [i for i, message in enumerate(conversation) if message.get("role") == "user"]
+    if not compact:
+        return rendered_systems + [render(message) for message in conversation]
+    starts = [
+        i for i, message in enumerate(conversation) if _is_task_user_message(message)
+    ]
     if starts:
         latest = starts[-1]
         current = conversation[latest:]
@@ -1374,6 +1431,7 @@ def _request_assistant_message(
     track_usage: bool = False,
     tools_override: list[dict[str, Any]] | None = None,
     scheduled: bool = False,
+    compact_history: bool = True,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
     from loa_skills import enabled_skill_context
@@ -1383,6 +1441,39 @@ def _request_assistant_message(
         if enabled_skill_context(message, config.get("skill_states", {}))
     ]
     native_tools = _compact_tools(TOOLS if tools_override is None else tools_override)
+    usage_settings = config.get("model_usage", {})
+    model_usage_settings = usage_settings.get(config["model"], {})
+    has_configured_context_limit = (
+        isinstance(model_usage_settings, dict)
+        and "context_limit" in model_usage_settings
+    )
+    threshold_setting = config.get(
+        "context_compaction_threshold_tokens",
+        DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
+    )
+    should_detect_context_limit = (
+        compact_history
+        and not scheduled
+        and threshold_setting in (0, DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS)
+        and not has_configured_context_limit
+    )
+    detected_context_limit = (
+        ollama_context_limit(
+            config.get("ollama_host") or DEFAULT_OLLAMA_HOST,
+            config["model"],
+        )
+        if should_detect_context_limit
+        else None
+    )
+    compaction_threshold = (
+        _context_compaction_threshold(
+            config,
+            detected_context_limit,
+            context_limit_checked=should_detect_context_limit,
+        )
+        if compact_history and not scheduled
+        else DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+    )
 
     def prepare_messages(
         *, compact_tools: bool, fallback: bool, include_tools: bool,
@@ -1411,10 +1502,9 @@ def _request_assistant_message(
         return _model_history(
             history,
             scheduled=scheduled,
-            threshold_tokens=config.get(
-                "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
-            ),
+            threshold_tokens=compaction_threshold,
             tools=native_tools if include_tools else None,
+            compact=compact_history,
         )
 
     model_messages = prepare_messages(
@@ -1451,8 +1541,13 @@ def _request_assistant_message(
         settings = config.get("model_usage", {})
         detected_limit = None
         if "context_limit" not in settings.get(config["model"], {}):
-            detected_limit = ollama_context_limit(
-                config.get("ollama_host") or DEFAULT_OLLAMA_HOST, config["model"]
+            detected_limit = (
+                detected_context_limit
+                if should_detect_context_limit
+                else ollama_context_limit(
+                    config.get("ollama_host") or DEFAULT_OLLAMA_HOST,
+                    config["model"],
+                )
             )
         recorded = record_usage(
             config["model"], active_chat_id, usage, settings, detected_limit
@@ -1552,6 +1647,7 @@ def get_steering_reply(
             on_token=on_token,
             track_usage=True,
             tools_override=tools if tools else None,
+            compact_history=False,
         )
     finally:
         client.close()
@@ -2328,6 +2424,7 @@ def get_assistant_reply(
     tasks: list[dict[str, str]] = []
     tools_enabled = True
     empty_response_retry_used = False
+    compact_history = not scheduled
     intention_nudge_sent = False
     intention_nudge_pending = False
     read_file_called = False
@@ -2335,9 +2432,7 @@ def get_assistant_reply(
     read_file_nudge_pending = False
     latest_user = next(
         (i for i in range(len(history) - 1, -1, -1)
-         if history[i].get("role") == "user"
-         and not (isinstance(history[i].get("ui"), dict)
-                  and history[i]["ui"].get("clarification") is True)),
+         if _is_task_user_message(history[i])),
         -1,
     )
     recent_calls = [
@@ -2405,8 +2500,10 @@ def get_assistant_reply(
                 cancellation=cancellation,
                 on_token=on_token,
                 track_usage=True,
+                compact_history=compact_history,
                 **({"scheduled": True} if scheduled else {}),
             )
+            compact_history = False
         except Exception:
             _check_cancellation(cancellation)
             raise
@@ -2434,6 +2531,7 @@ def get_assistant_reply(
                     cancellation=cancellation,
                     on_token=on_token,
                     track_usage=True,
+                    compact_history=False,
                     **({"scheduled": True} if scheduled else {}),
                 )
             except Exception:
@@ -2629,7 +2727,7 @@ def get_assistant_reply(
 
         interrupted = False
         for index, call in enumerate(normalized_calls):
-            if index and interrupt_remaining_calls(normalized_calls[index:]):
+            if interrupt_remaining_calls(normalized_calls[index:]):
                 interrupted = True
                 break
             _check_cancellation(cancellation)
@@ -3238,6 +3336,8 @@ def get_assistant_reply(
             continue
 
         if proposed_actions:
+            if interrupt_remaining_calls([]):
+                continue
             _check_cancellation(cancellation)
             all_shell_commands = all(
                 action["type"] == "shell_command" for action in proposed_actions

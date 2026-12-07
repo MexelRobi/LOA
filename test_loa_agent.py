@@ -326,6 +326,104 @@ class StreamingChatTests(unittest.TestCase):
         history.append({"role": "user", "content": "A new task"})
         self.assertFalse(loa_agent._turn_has_tainted_tool_output(history))
 
+    def test_steering_does_not_clear_tool_security_taint(self):
+        history = [
+            {"role": "user", "content": "Start"},
+            {"role": "tool", "content": "Suspicious", "security_tainted": True},
+            {"role": "user", "content": "Change direction", "ui": {"steering": True}},
+        ]
+        self.assertTrue(loa_agent._turn_has_tainted_tool_output(history))
+        history.append({"role": "user", "content": "A new task"})
+        self.assertFalse(loa_agent._turn_has_tainted_tool_output(history))
+
+    def test_compaction_runs_only_at_turn_start_and_not_during_steering(self):
+        web_search_call = {"function": {
+            "name": "web_search", "arguments": {"query": "current task"},
+        }}
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "", "tool_calls": [web_search_call]}, True),
+            ({"role": "assistant", "content": "First task complete."}, True),
+            ({"role": "assistant", "content": ""}, True),
+            ({"role": "assistant", "content": "", "tool_calls": [web_search_call]}, True),
+            ({"role": "assistant", "content": "Steered task complete."}, True),
+        ])
+        boundary_checks = 0
+
+        def boundary(_history, stage):
+            nonlocal boundary_checks
+            if stage != "before_tool":
+                return [], False
+            boundary_checks += 1
+            if boundary_checks == 2:
+                return ([{
+                    "role": "user", "content": "Use the revised direction.",
+                    "ui": {"steering": True},
+                }], False)
+            return [], False
+
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch("loa_agent.search_web", return_value=[]),
+        ):
+            first = loa_agent.get_assistant_reply(
+                loa_config.default_config(),
+                [{"role": "user", "content": "First task"}],
+            )
+            queued = loa_agent.get_assistant_reply(
+                loa_config.default_config(),
+                first["history"] + [{"role": "user", "content": "Queued task"}],
+                on_step_boundary=boundary,
+            )
+
+        self.assertEqual(
+            [call.kwargs["compact_history"] for call in request.call_args_list],
+            [True, False, True, False, False],
+        )
+        self.assertEqual(queued["text"], "Steered task complete.")
+
+    def test_before_tool_rechecks_steering_arriving_after_boundary_snapshot(self):
+        call = {"function": {
+            "name": "web_search", "arguments": {"query": "old direction"},
+        }}
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "Searching.", "tool_calls": [call]}, True),
+            ({"role": "assistant", "content": "Used the new direction."}, True),
+        ])
+        before_tool_calls = 0
+
+        def boundary(_history, stage):
+            nonlocal before_tool_calls
+            if stage != "before_tool":
+                return [], False
+            before_tool_calls += 1
+            if before_tool_calls == 2:
+                return ([{
+                    "role": "user", "content": "Do not search.",
+                    "ui": {"steering": True},
+                }], False)
+            return [], False
+
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch("loa_agent.search_web") as search,
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(),
+                [{"role": "user", "content": "Search for this"}],
+                on_step_boundary=boundary,
+            )
+
+        search.assert_not_called()
+        self.assertEqual(reply["text"], "Used the new direction.")
+        self.assertIn(
+            "Do not search.",
+            [message.get("content") for message in request.call_args_list[1].args[1]],
+        )
+
     def test_steering_between_tool_calls_skips_remaining_calls(self):
         started = threading.Event()
         release = threading.Event()
@@ -799,6 +897,25 @@ class StreamingChatTests(unittest.TestCase):
         self.assertNotIn("old answer", [m["content"] for m in result])
         self.assertEqual(result[-1]["content"], "current")
         self.assertIn("Older conversation omitted", result[0]["content"])
+
+    def test_model_history_keeps_real_task_ahead_of_synthetic_nudge(self):
+        messages = [
+            {"role": "user", "content": "Older task " * 10000},
+            {"role": "assistant", "content": "Old answer"},
+            {"role": "user", "content": "Important current task"},
+            {"role": "user", "content": "Internal retry nudge",
+             "ui": {"synthetic": True}},
+        ]
+        result = loa_agent._model_history(messages, threshold_tokens=100)
+        self.assertIn("Important current task", [message.get("content") for message in result])
+
+    def test_default_compaction_threshold_scales_but_explicit_threshold_does_not(self):
+        config = loa_config.default_config()
+        with patch("loa_agent.ollama_context_limit", return_value=16000) as detect:
+            self.assertEqual(loa_agent._context_compaction_threshold(config), 12000)
+            config["context_compaction_threshold_tokens"] = 9000
+            self.assertEqual(loa_agent._context_compaction_threshold(config), 9000)
+        detect.assert_called_once()
 
     def test_model_history_retains_complete_recent_tool_rounds(self):
         messages = [{"role": "user", "content": "current"}]

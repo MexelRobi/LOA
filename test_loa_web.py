@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import loa_web
+import loa_agent
 import loa_storage
 
 
@@ -777,6 +778,50 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
                                 for m in saved))
             self.assertFalse(any("unavailable when this chat was saved" in str(m.get("content"))
                                  for m in saved))
+
+    def test_steering_snapshot_caps_tool_output(self):
+        started = threading.Event()
+        observed = []
+        output = "x" * (loa_agent.MAX_MODEL_TOOL_OUTPUT_CHARS + 100)
+
+        def reply(_config, messages, **kwargs):
+            history = deepcopy(messages) + [{
+                "role": "tool", "content": output, "untrusted_wrapped": True,
+            }]
+            kwargs["on_history"](history)
+            started.set()
+            self.assertTrue(self.release.wait(3))
+            history.append({"role": "assistant", "content": "Task complete."})
+            return {
+                "history": history, "text": "Task complete.", "sources": [],
+                "action": None, "command": None, "command_reason": None, "tasks": [],
+            }
+
+        def steering(_config, context, **_kwargs):
+            observed.extend(context)
+            return {"content": "Understood."}
+
+        with (
+            patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+            patch.object(loa_web, "get_steering_reply", side_effect=steering),
+        ):
+            chat_id = self.request("/api/chat", {"message": "Run the task"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            self.request("/api/chat", {
+                "chat_id": chat_id, "message": "Why?", "mode": "steer",
+            })
+            steering_turn = self.state.chat_operations[chat_id]["steering_turns"][-1]
+            self.assertTrue(steering_turn["done"].wait(2))
+
+        tool_snapshot = next(
+            message["content"] for message in observed
+            if "<<<BEGIN_TOOL_RESULT>>>" in str(message.get("content", ""))
+        )
+        self.assertIn("x" * loa_agent.MAX_MODEL_TOOL_OUTPUT_CHARS, tool_snapshot)
+        self.assertNotIn("x" * (loa_agent.MAX_MODEL_TOOL_OUTPUT_CHARS + 1), tool_snapshot)
+        self.assertIn("[Tool output truncated", tool_snapshot)
+        self.release.set()
+        self.wait_finished(chat_id)
 
     def test_steer_during_approved_action_has_priority_over_queue(self):
         started = threading.Event()
