@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import tempfile
 import threading
 import time
@@ -8,8 +9,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import loa_storage
+import loa_agent
+import loa_config
 import loa_ui
 import loa_web
+from unittest.mock import Mock
 
 
 class HiddenChatTestCase(unittest.TestCase):
@@ -24,6 +28,143 @@ class HiddenChatTestCase(unittest.TestCase):
 
 
 class HiddenChatStorageTests(HiddenChatTestCase):
+    def test_query_searches_all_chats_while_latest_selects_latest(self):
+        older = loa_storage.new_chat_session()
+        older["title"] = "Architecture planning"
+        older["messages"] = [
+            {"role": "user", "content": "We selected the cobalt database."}
+        ]
+        loa_storage.save_chat_session(older)
+        newer = loa_storage.new_chat_session()
+        newer["title"] = "Garden planning"
+        newer["messages"] = [{"role": "user", "content": "Plant roses."}]
+        loa_storage.save_chat_session(newer)
+        with patch.object(loa_storage, "_timestamp", return_value="2099-01-01T00:00:00+00:00"):
+            loa_storage.save_chat_session(newer)
+
+        index = loa_storage._read_chat_index()
+        next(item for item in index if item["id"] == older["id"])["keywords"].append("meridian")
+        loa_storage._write_chat_index(index)
+        self.assertIn("Architecture planning", loa_storage.recall_past_chat(query="cobalt database"))
+        self.assertIn("Architecture planning", loa_storage.recall_past_chat(query="architecture"))
+        self.assertIn("Architecture planning", loa_storage.recall_past_chat(query="meridian"))
+        self.assertIn("Garden planning", loa_storage.recall_past_chat("latest"))
+        self.assertIn("Garden planning", loa_storage.recall_past_chat("latest", "cobalt"))
+        self.assertIn("No saved chat matches query", loa_storage.recall_past_chat(query="nonexistent"))
+        self.assertIn("Garden planning", loa_storage.recall_past_chat())
+
+        older["archived"] = True
+        loa_storage.save_chat_session(older)
+        self.assertIn("No saved chat matches query", loa_storage.recall_past_chat(query="cobalt database"))
+
+    def test_agent_query_only_recall_searches_saved_chats(self):
+        chat = loa_storage.new_chat_session()
+        chat["messages"] = [{"role": "user", "content": "The project uses cobalt storage."}]
+        loa_storage.save_chat_session(chat)
+        tool_response = {"tool_calls": [{"function": {
+            "name": "recall_past_chat", "arguments": {"query": "cobalt storage"},
+        }}]}
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", side_effect=[
+                (tool_response, True), ({"content": "Found it."}, True),
+            ]),
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(),
+                [{"role": "user", "content": "What did we use for storage?"}],
+                active_chat_id="a" * 32,
+            )
+        result = next(item for item in reply["history"] if item.get("tool_name") == "recall_past_chat")
+        self.assertIn("cobalt storage", result["content"])
+
+    def test_query_finds_short_unicode_terms_inside_long_messages(self):
+        chat = loa_storage.new_chat_session()
+        chat["messages"] = [
+            {"role": "user", "content": "x" * 3000 + " Zürich KI project"},
+        ]
+        loa_storage.save_chat_session(chat)
+        for query in ("Zürich", "KI"):
+            result = loa_storage.recall_past_chat(query=query)
+            self.assertIn(query, result)
+            self.assertLessEqual(len(result), 1200)
+
+    def test_latest_breaks_timestamp_ties_using_last_saved_file(self):
+        first = loa_storage.new_chat_session()
+        second = loa_storage.new_chat_session()
+        first["messages"] = [{"role": "user", "content": "First chat."}]
+        second["messages"] = [{"role": "user", "content": "Second chat."}]
+        with patch.object(loa_storage, "_timestamp", return_value="2026-01-01T00:00:00+00:00"):
+            loa_storage.save_chat_session(first)
+            loa_storage.save_chat_session(second)
+        first_path = loa_storage.chats_directory_path() / f"{first['id']}.json"
+        second_path = loa_storage.chats_directory_path() / f"{second['id']}.json"
+        os.utime(first_path, (100, 100))
+        os.utime(second_path, (200, 200))
+        self.assertIn("Second chat", loa_storage.recall_past_chat("latest"))
+
+    def test_approved_recall_preserves_current_chat_selector(self):
+        chat = loa_storage.new_chat_session()
+        chat["messages"] = [{"role": "user", "content": "We chose amber storage."}]
+        loa_storage.save_chat_session(chat)
+        history = [{"role": "assistant", "tool_calls": [{"function": {
+            "name": "recall_past_chat",
+            "arguments": {"chat_id": "current", "query": "amber storage"},
+        }}]}]
+        action = loa_agent.restore_pending_action(history, chat["id"])
+        self.assertIn("amber storage", loa_agent.execute_approved_action(action))
+
+    def test_active_chat_can_be_recalled_without_becoming_a_past_chat(self):
+        chat = loa_storage.new_chat_session()
+        chat["title"] = "Active conversation"
+        chat["messages"] = [
+            {"role": "user", "content": "The launch code is amber lantern."},
+            {"role": "assistant", "content": "I will keep that in mind."},
+        ]
+        loa_storage.save_chat_session(chat)
+
+        catalog = loa_storage.build_chat_catalog(active_chat_id=chat["id"])
+        self.assertIn("chat_id='current'", catalog)
+        self.assertIn(chat["id"], catalog)
+        self.assertIn(
+            "amber lantern",
+            loa_storage.recall_past_chat(
+                "current",
+                "launch code",
+                exclude_chat_id=chat["id"],
+                current_chat_id=chat["id"],
+            ),
+        )
+        self.assertIn(
+            "No saved chat matches",
+            loa_storage.recall_past_chat(
+                "latest",
+                exclude_chat_id=chat["id"],
+                current_chat_id=chat["id"],
+            ),
+        )
+        for selector in (None, chat["id"], "Active conversation"):
+            self.assertIn(
+                "amber lantern",
+                loa_storage.recall_past_chat(
+                    selector, "launch code",
+                    exclude_chat_id=chat["id"], current_chat_id=chat["id"],
+                ),
+            )
+
+        chat["hidden"] = True
+        loa_storage.save_chat_session(chat)
+        self.assertNotIn(
+            "amber lantern",
+            loa_storage.recall_past_chat(
+                "current",
+                "launch code",
+                exclude_chat_id=chat["id"],
+                current_chat_id=chat["id"],
+            ),
+        )
+
     def test_pin_and_hidden_chat_persist_without_recall_leaks(self):
         with self.assertRaises(ValueError):
             loa_storage.set_hidden_chat_pin("12")

@@ -78,6 +78,7 @@ const elements = {
   modelName: document.querySelector("#model-name"),
   ollamaHost: document.querySelector("#ollama-host"),
   modelUsage: document.querySelector("#model-usage"),
+  contextCompactionThreshold: document.querySelector("#context-compaction-threshold"),
   menuIcons: document.querySelector("#menu-icons"),
   imageGenEnabled: document.querySelector("#image-gen-enabled"),
   imageGenProvider: document.querySelector("#image-gen-provider"),
@@ -880,7 +881,7 @@ function pendingActionText(action) {
     sections.push(
       `Tool: ${action.remote_tool_name || action.tool_name || ""}\nServer: ${action.server_name || "User skill"}\nArguments:\n${JSON.stringify(action.arguments || {}, null, 2)}`,
     );
-  } else if (action.type === "tool_call") {
+  } else if (action.type === "tool_call" || action.type === "brain_forget") {
     sections.push(
       `Tool: ${action.tool_name || ""}\nArguments:\n${JSON.stringify(action.arguments || {}, null, 2)}`,
     );
@@ -1100,6 +1101,7 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.modelName.value = config.model;
   elements.ollamaHost.value = config.ollama_host || defaultOllamaHost;
   elements.modelUsage.value = JSON.stringify(config.model_usage || {}, null, 2);
+  elements.contextCompactionThreshold.value = config.context_compaction_threshold_tokens;
   elements.menuIcons.checked = config.menu_icons === true;
   setAlwaysMenuIcons(elements.menuIcons.checked);
   elements.ollamaHost.placeholder = defaultOllamaHost;
@@ -2522,6 +2524,10 @@ elements.settingsForm.addEventListener("submit", async (event) => {
   try {
     const mcpServers = JSON.parse(elements.mcpServers.value || "[]");
     const modelUsage = JSON.parse(elements.modelUsage.value || "{}");
+    const threshold = elements.contextCompactionThreshold.valueAsNumber;
+    if (!Number.isSafeInteger(threshold) || threshold < 0) {
+      throw new Error("Context compaction threshold must be a non-negative integer.");
+    }
     if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
       throw new Error("Model usage settings must be a JSON object.");
     }
@@ -2547,6 +2553,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       skill_states: skillStates,
       menu_icons: elements.menuIcons.checked,
       model_usage: modelUsage,
+      context_compaction_threshold_tokens: threshold,
     });
     currentSkillStates = skillStates;
     setAlwaysMenuIcons(elements.menuIcons.checked);

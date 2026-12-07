@@ -172,6 +172,50 @@ const run = new Function("document", "elements", "api", "setStatus", `
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class GeneralSettingsDomTests(unittest.TestCase):
+    def test_compaction_threshold_is_submitted_and_invalid_values_are_rejected(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const handler = source.slice(
+  source.indexOf('elements.settingsForm.addEventListener("submit"'),
+  source.indexOf('elements.mcpServers.addEventListener("input"')
+);
+const elements = {
+  settingsForm: {addEventListener: (_event, fn) => { elements.submit = fn; }, querySelectorAll: () => []},
+  settingsStatus: {}, mcpServers: {value: "[]"}, modelUsage: {value: "{}"},
+  contextCompactionThreshold: {valueAsNumber: 7500},
+  mcpControls: {querySelectorAll: () => []}, skillsList: {querySelectorAll: () => []},
+  modelName: {value: "model"}, ollamaHost: {value: "http://localhost"},
+  menuIcons: {checked: false}, statusLine: {}, settingsToggle: {}, chatsToggle: {},
+  settingsPanel: {}, chatsPanel: {}, chatForm: {}
+};
+const calls = [];
+const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayload",
+  "setAlwaysMenuIcons", "renderSkillControls", "showHome", `
+  let currentSkillStates = {}, configured = false, readOnlyChat = false, activeChatId = null;
+  ${handler}
+`)(elements, async (_path, payload) => { calls.push(payload); return {name: "LOA"}; },
+   (element, text) => { element.text = text; }, () => ({}), () => {}, () => {}, async () => {});
+(async () => {
+  await elements.submit({preventDefault() {}});
+  assert.equal(calls[0].context_compaction_threshold_tokens, 7500);
+  elements.contextCompactionThreshold.valueAsNumber = 0;
+  await elements.submit({preventDefault() {}});
+  assert.equal(calls[1].context_compaction_threshold_tokens, 0);
+  elements.contextCompactionThreshold.valueAsNumber = -1;
+  await elements.submit({preventDefault() {}});
+  assert.equal(calls.length, 2);
+  assert.match(elements.settingsStatus.text, /non-negative integer/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class WebIconTests(unittest.TestCase):
     def test_asset_directory_is_relative_to_module_not_pyinstaller_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -485,6 +529,18 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def test_config_endpoint_returns_compaction_threshold(self):
+        self.state.config["context_compaction_threshold_tokens"] = 7000
+        with (
+            patch.object(loa_web, "list_user_skills", return_value=[]),
+            patch.object(loa_web, "load_about_me", return_value={}),
+            patch.object(loa_web, "list_brain_entries", return_value=[]),
+            patch.object(loa_web, "list_cron_jobs", return_value=[]),
+        ):
+            status, config = self.request("/api/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(config["context_compaction_threshold_tokens"], 7000)
 
     def wait_finished(self, chat_id):
         deadline = time.monotonic() + 3
@@ -2099,6 +2155,7 @@ class WebSettingsTests(unittest.TestCase):
         payload.pop("prompt")
         payload["image_gen"]["model"] = "test-image-model"
         payload["menu_icons"] = True
+        payload["context_compaction_threshold_tokens"] = 7500
         payload["model_usage"] = {
             "test-model": {
                 "context_limit": 32000,
@@ -2120,11 +2177,35 @@ class WebSettingsTests(unittest.TestCase):
                 handler._save_settings(payload)
                 self.assertTrue(loa_storage.load_config()["menu_icons"])
                 self.assertEqual(loa_storage.load_config()["model_usage"], payload["model_usage"])
+                self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], 7500)
             saved = json.loads(path.read_text())
         self.assertEqual(saved["name"], loa_web.DEFAULT_NAME)
         self.assertEqual(saved["prompt"], loa_web.DEFAULT_PROMPT)
         self.assertEqual(saved["image_gen"]["model"], "test-image-model")
         self.assertTrue(saved["menu_icons"])
+        self.assertEqual(saved["context_compaction_threshold_tokens"], 7500)
+
+    def test_compaction_threshold_validation_and_default_migration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            config = loa_web.default_config()
+            del config["context_compaction_threshold_tokens"]
+            path.write_text(json.dumps(config))
+            with (
+                patch.object(loa_storage, "config_file_path", return_value=path),
+                patch.object(loa_storage, "ensure_skills_directory"),
+            ):
+                loaded = loa_storage.load_config()
+                self.assertEqual(loaded["context_compaction_threshold_tokens"], 30000)
+                self.assertEqual(json.loads(path.read_text())["context_compaction_threshold_tokens"], 30000)
+                for value in (0, 1, 90000):
+                    loaded["context_compaction_threshold_tokens"] = value
+                    loa_storage.save_config(loaded)
+                    self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], value)
+                for value in (-1, True, 1.5, "12", None):
+                    loaded["context_compaction_threshold_tokens"] = value
+                    with self.assertRaisesRegex(ValueError, "non-negative integer"):
+                        loa_storage.save_config(loaded)
 
     def test_settings_reject_changes_to_fixed_identity(self):
         state = loa_web.WebChatState(loa_web.default_config())

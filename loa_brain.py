@@ -176,11 +176,39 @@ def search_brain(query: str, limit: int = 5) -> list[dict[str, Any]]:
     return list_brain_entries(query, limit)
 
 
-def delete_brain_entry(entry_id: str) -> None:
-    if not re.fullmatch(r"[a-f0-9]{32}", entry_id):
+def get_brain_entry(entry_id: str) -> dict[str, Any]:
+    if not isinstance(entry_id, str) or not re.fullmatch(r"[a-f0-9]{32}", entry_id):
         raise ValueError("Invalid Brain entry id.")
     try:
         with _managed_connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM brain_entries WHERE id = ?", (entry_id,)
+            ).fetchone()
+    except sqlite3.Error as error:
+        raise RuntimeError(f"Could not read Brain entry {entry_id}: {error}") from error
+    if row is None:
+        raise ValueError(f"Brain entry {entry_id} was not found.")
+    return _entry_from_row(row)
+
+
+def delete_brain_entry(
+    entry_id: str, *, expected_content: str | None = None,
+    expected_category: str | None = None,
+) -> None:
+    if not isinstance(entry_id, str) or not re.fullmatch(r"[a-f0-9]{32}", entry_id):
+        raise ValueError("Invalid Brain entry id.")
+    try:
+        with _managed_connection() as connection:
+            if expected_content is not None or expected_category is not None:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT content, category FROM brain_entries WHERE id = ?",
+                    (entry_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError(f"Brain entry {entry_id} was not found.")
+                if row["content"] != expected_content or row["category"] != expected_category:
+                    raise ValueError("The Brain entry changed since approval was requested.")
             connection.execute("DELETE FROM brain_search WHERE entry_id = ?", (entry_id,))
             connection.execute("DELETE FROM brain_entries WHERE id = ?", (entry_id,))
     except sqlite3.Error as error:

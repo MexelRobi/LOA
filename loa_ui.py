@@ -57,6 +57,7 @@ from loa_agent import (
 )
 from loa_config import (
     AssistantConfig,
+    DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     DEFAULT_COREML_SD_MODEL,
     DEFAULT_NAME,
     DEFAULT_OLLAMA_HOST,
@@ -901,6 +902,9 @@ class SettingsScreen(Screen):
             "skill_states": skill_states,
             "menu_icons": self.query_one("#menu_icons", Checkbox).value,
             "model_usage": deepcopy(self.config.get("model_usage", {})),
+            "context_compaction_threshold_tokens": self.config.get(
+                "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+            ),
         }
         if not all(config[key] for key in ("model", "ollama_host")):
             self.query_one("#settings_error", Label).update(
@@ -1711,7 +1715,7 @@ class ChatScreen(Screen):
             )
         else:
             self._refresh_system_prompt()
-        self.pending_action = restore_pending_action(self.messages)
+        self.pending_action = restore_pending_action(self.messages, self.session["id"])
         self.busy = False
         self.current_cancellation: AgentCancellation | None = None
         self.operation_id = 0
@@ -2142,7 +2146,7 @@ class ChatScreen(Screen):
             raise ValueError("Archived chats are read-only.")
         self.session = session
         self.messages = [message.copy() for message in session["messages"]]
-        self.pending_action = restore_pending_action(self.messages)
+        self.pending_action = restore_pending_action(self.messages, self.session["id"])
         if not self.messages:
             self.messages.append(
                 {"role": "system", "content": self._system_prompt()}

@@ -82,6 +82,10 @@
           <label for="model-usage">Model context limits and rates (JSON)</label>
           <textarea id="model-usage" rows="5" spellcheck="false"></textarea>
           <p>Optional per-model context limits and USD or credit rates per million tokens. See the documentation for the JSON format.</p>
+          <label for="context-compaction-threshold">Context Compaction Threshold (tokens)</label>
+          <input id="context-compaction-threshold" name="context_compaction_threshold_tokens"
+            type="number" min="0" step="1" required aria-describedby="context-compaction-help">
+          <p id="context-compaction-help">Compacts older history when the estimated prompt exceeds this limit. Use 0 for the default of 30,000 tokens.</p>
           <label class="menu-icons-option">
             <input id="menu-icons" type="checkbox">
             Always use menu icons

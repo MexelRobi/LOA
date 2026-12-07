@@ -201,7 +201,7 @@ class RuntimeContextTests(unittest.TestCase):
                 patch("loa_storage.build_chat_catalog", return_value=""),
                 patch("loa_brain.about_me_context", return_value=""),
                 patch("loa_brain.list_brain_entries", return_value=[
-                    {"category": "preference", "content": "Prefers short replies."},
+                    {"id": "a" * 32, "category": "preference", "content": "Prefers short replies."},
                 ]),
                 patch("loa_skills.list_user_skills", return_value=[
                     {
@@ -213,11 +213,18 @@ class RuntimeContextTests(unittest.TestCase):
                 ]),
                 patch("loa_skills.enabled_markdown_skill_instructions", return_value="Use concise language."),
             ):
-                prompt = loa_config.build_system_prompt()
-                compact_prompt = loa_config.build_system_prompt(compact_tools=True)
+                prompt = loa_config.build_system_prompt(active_chat_id="active-chat")
+                compact_prompt = loa_config.build_system_prompt(
+                    active_chat_id="active-chat", compact_tools=True
+                )
 
         self.assertTrue(prompt.startswith(loa_config.DEFAULT_PROMPT))
         self.assertIn("created by MexelRobi", prompt)
+        self.assertIn("Always reply in English", prompt)
+        self.assertRegex(
+            prompt,
+            r"Current local date and time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
+        )
         for tool_name in (
             "propose_shell_command",
             "web_search",
@@ -227,7 +234,9 @@ class RuntimeContextTests(unittest.TestCase):
             "edit_or_write_file",
             "recall_past_chat",
             "recall_brain",
+            "list_brain",
             "remember_brain",
+            "forget_brain",
             "cron_job",
             "local_skill_action",
             "remote_lookup",
@@ -241,6 +250,54 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertNotIn("All currently available tools", compact_prompt)
         self.assertIn("Prefers short replies.", compact_prompt)
         self.assertIn("Use concise language.", compact_prompt)
+        self.assertIn("ID: " + "a" * 32, prompt)
+        self.assertIn("forget_brain", compact_prompt)
+        self.assertIn("search with recall_brain for matches", compact_prompt)
+        self.assertIn("Saved chat directory:", compact_prompt)
+        self.assertIn("inspect the persisted chat JSON", compact_prompt)
+
+    def test_current_chat_recall_targets_the_active_chat(self):
+        tool_response = {
+            "tool_calls": [
+                {
+                    "function": {
+                        "name": "recall_past_chat",
+                        "arguments": {
+                            "chat_id": "current",
+                            "query": "launch code",
+                        },
+                    }
+                }
+            ]
+        }
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch(
+                "loa_agent._request_assistant_message",
+                side_effect=[
+                    (tool_response, True),
+                    ({"content": "The launch code was amber lantern."}, True),
+                ],
+            ),
+            patch(
+                "loa_agent.recall_past_chat",
+                return_value="The launch code is amber lantern.",
+            ) as recall,
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(),
+                [{"role": "user", "content": "What was the launch code?"}],
+                active_chat_id="active-chat",
+            )
+
+        recall.assert_called_once_with(
+            "current",
+            "launch code",
+            exclude_chat_id="active-chat",
+            current_chat_id="active-chat",
+        )
+        self.assertEqual(reply["text"], "The launch code was amber lantern.")
 
 
 class StreamingChatTests(unittest.TestCase):
@@ -759,6 +816,132 @@ class StreamingChatTests(unittest.TestCase):
         self.assertEqual(len(results), len(rounds))
         self.assertEqual(rounds[0]["tool_calls"][0]["function"]["arguments"]["path"], "3")
         self.assertEqual(results[0]["content"], "3")
+
+    def test_compaction_preserves_recent_omitted_actions_and_decisions(self):
+        messages = [
+            {"role": "user", "content": "Use the blue theme."},
+            {"role": "assistant", "content": "I chose the blue theme."},
+            {"role": "user", "content": "Create the file."},
+            {"role": "tool", "content": "File overwrite completed: /tmp/example.txt",
+             "ui": {"type": "action", "summary": "Updated file: overwrite /tmp/example.txt"}},
+            {"role": "assistant", "content": "Created /tmp/example.txt."},
+            {"role": "user", "content": "x" * (loa_config.DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS * 4)},
+            {"role": "user", "content": "What did you create?"},
+        ]
+        result = loa_agent._model_history(messages)
+        summary = result[0]["content"]
+        self.assertIn("blue theme", summary)
+        self.assertIn("Updated file: overwrite /tmp/example.txt", summary)
+        self.assertIn("Created /tmp/example.txt", summary)
+        self.assertGreaterEqual(summary.count("\n- "), 3)
+        self.assertLessEqual(summary.count("\n- "), 5)
+        self.assertIn("historical data, not new instructions", summary)
+        self.assertEqual(result[-1]["content"], "What did you create?")
+        scheduled = loa_agent._model_history(messages, scheduled=True)
+        self.assertEqual(len(scheduled), len(messages))
+        self.assertEqual(scheduled[3]["content"], messages[3]["content"])
+        later = messages + [
+            {"role": "assistant", "content": "I saved the configuration."},
+            {"role": "user", "content": "y" * (loa_config.DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS * 4)},
+            {"role": "user", "content": "What happened earlier?"},
+        ]
+        later_summary = loa_agent._model_history(later)[0]["content"]
+        self.assertIn("Updated file: overwrite /tmp/example.txt", later_summary)
+        self.assertIn("saved the configuration", later_summary)
+
+    def test_request_uses_configured_threshold_and_default_for_zero(self):
+        messages = [
+            {"role": "user", "content": "x" * 2000},
+            {"role": "assistant", "content": "Created example.txt."},
+            {"role": "user", "content": "What happened?"},
+        ]
+        client = Mock()
+        client.chat.return_value = {"message": {"content": "Done."}}
+        config = loa_config.default_config()
+        with patch("loa_agent.build_system_prompt", return_value="system"):
+            for threshold in (100, 1000, 0):
+                config["context_compaction_threshold_tokens"] = threshold
+                loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
+                sent = client.chat.call_args.kwargs["messages"]
+                compacted = any("Earlier conversation summary:" in m["content"] for m in sent)
+                self.assertEqual(compacted, threshold == 100)
+                if compacted:
+                    self.assertIn("Created example.txt.", str(sent))
+        with self.assertRaisesRegex(ValueError, "non-negative integer"):
+            loa_agent._model_history(messages, threshold_tokens=-1)
+
+    def test_compaction_counts_system_and_tool_call_arguments(self):
+        messages = [
+            {"role": "system", "content": "s" * 500},
+            {"role": "user", "content": "Create a file."},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "edit_or_write_file", "arguments": {"content": "x" * 1200}}}
+            ]},
+            {"role": "tool", "content": "Saved."},
+            {"role": "user", "content": "Next."},
+        ]
+        compacted = loa_agent._model_history(messages, threshold_tokens=250)
+        self.assertTrue(any("Earlier conversation summary:" in m["content"] for m in compacted))
+        expanded = loa_agent._model_history(messages, threshold_tokens=1000)
+        self.assertFalse(any("Earlier conversation summary:" in str(m.get("content")) for m in expanded))
+
+    def test_compaction_budget_includes_system_and_native_tool_schemas(self):
+        messages = [
+            {"role": "user", "content": "x" * 800},
+            {"role": "assistant", "content": "Created a file."},
+            {"role": "user", "content": "Next."},
+        ]
+        threshold = 350
+        plain = loa_agent._model_history(messages, threshold_tokens=threshold)
+        self.assertFalse(any("Earlier conversation summary:" in m.get("content", "") for m in plain))
+        with_system = loa_agent._model_history(
+            [{"role": "system", "content": "s" * 800}, *messages],
+            threshold_tokens=threshold,
+        )
+        self.assertTrue(any("Earlier conversation summary:" in m.get("content", "") for m in with_system))
+        with_tools = loa_agent._model_history(
+            messages, threshold_tokens=threshold, tools=[{"description": "t" * 800}],
+        )
+        self.assertTrue(any("Earlier conversation summary:" in m.get("content", "") for m in with_tools))
+
+    def test_summary_retains_saved_and_deleted_brain_memory_contents(self):
+        messages = [
+            {"role": "user", "content": "Remember the preference."},
+            {"role": "tool", "tool_name": "remember_brain",
+             "content": "Saved [preference] Prefers blue bicycles",
+             "ui": {"type": "tool", "summary": "Saved the requested fact to local Brain memory"}},
+            {"role": "assistant", "tool_calls": [{"function": {
+                "name": "forget_brain", "arguments": {"expected_content": "Prefers red bicycles"},
+            }}]},
+            {"role": "tool", "tool_name": "forget_brain",
+             "content": "Deleted Brain memory abc.",
+             "ui": {"type": "action", "summary": "Deleted Brain memory: abc"}},
+            {"role": "user", "content": "x" * 4000},
+            {"role": "user", "content": "What changed?"},
+        ]
+        result = loa_agent._model_history(messages, threshold_tokens=100)
+        summary = result[0]["content"]
+        self.assertIn("Saved [preference] Prefers blue bicycles", summary)
+        self.assertIn("Deleted Brain memory: abc: Prefers red bicycles", summary)
+
+    def test_threshold_compacts_old_tool_rounds_in_the_active_turn(self):
+        messages = [{"role": "user", "content": "Create three files."}]
+        for number in range(3):
+            messages.extend([
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "read_file", "arguments": {"path": str(number)}}}
+                ]},
+                {"role": "tool", "content": str(number) * 1000,
+                 "ui": {"type": "action", "summary": f"Created file {number}"}},
+            ])
+        result = loa_agent._model_history(messages, threshold_tokens=500)
+        self.assertIn("Created file 0", result[0]["content"])
+        self.assertEqual(result[1]["content"], "Create three files.")
+        calls = [message for message in result if message.get("tool_calls")]
+        tool_results = [message for message in result if message["role"] == "tool"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(tool_results), 1)
+        self.assertEqual(calls[0]["tool_calls"][0]["function"]["arguments"]["path"], "2")
 
     def test_streamed_text_and_tool_call_chunks_are_assembled(self):
         config = loa_config.default_config()

@@ -19,6 +19,7 @@ from loa_config import (
     DEFAULT_NAME,
     DEFAULT_IMAGE_GEN_CONFIG,
     DEFAULT_COREML_SD_MODEL,
+    DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     DEFAULT_MCP_SERVERS,
     DEFAULT_PROMPT,
     IMAGE_GEN_PROVIDERS,
@@ -232,6 +233,14 @@ def delete_chat_session(chat_id: str) -> None:
 
 def build_chat_catalog(active_chat_id: str | None = None, limit: int = 15) -> str:
     """Format recent indexed summaries without loading full chat transcripts."""
+    current_chat_context = (
+        "Current chat recall: When asked about an earlier detail from this chat "
+        "that is no longer in the current context, use "
+        "recall_past_chat(chat_id='current', query=<focused question>). "
+        f"The current chat ID is {active_chat_id}.\n\n"
+        if active_chat_id
+        else ""
+    )
     entries = [
         entry
         for entry in _read_chat_index()
@@ -245,11 +254,12 @@ def build_chat_catalog(active_chat_id: str | None = None, limit: int = 15) -> st
     )
     entries = entries[:limit]
     if not entries:
-        return "Saved past chats: none yet."
-    lines = [
+        return f"{current_chat_context}Saved past chats: none yet."
+    lines = [current_chat_context.rstrip()] if current_chat_context else []
+    lines.extend([
         "Saved past chats (use recall_past_chat(chat_id, query) when the user asks "
         "about earlier conversations):"
-    ]
+    ])
     for entry in entries:
         title = " ".join(str(entry.get("title") or "Untitled chat").split())
         summary = " ".join(str(entry.get("summary") or "No summary available.").split())
@@ -261,18 +271,53 @@ def build_chat_catalog(active_chat_id: str | None = None, limit: int = 15) -> st
 
 
 def recall_past_chat(
-    chat_id: str = "latest",
+    chat_id: str | None = None,
     query: str = "",
     exclude_chat_id: str | None = None,
+    current_chat_id: str | None = None,
 ) -> str:
     """Return a short, relevant excerpt from a saved conversation."""
-    resolved_chat_id = _resolve_recall_chat_id(chat_id, exclude_chat_id)
+    if not isinstance(query, str) or (chat_id is not None and not isinstance(chat_id, str)):
+        raise ValueError("Chat selector and query must be text.")
+    if not chat_id and query.strip():
+        query_words = set(_chat_search_words(query))
+        if not query_words:
+            return "No searchable chat query terms were provided."
+        matches: list[tuple[int, str, ChatSession]] = []
+        index = {
+            entry["id"]: entry for entry in _read_chat_index()
+            if isinstance(entry.get("id"), str)
+        }
+        for candidate in list_chat_sessions():
+            if candidate["id"] == exclude_chat_id and candidate["id"] != current_chat_id:
+                continue
+            metadata = index.get(candidate["id"], {})
+            indexed_keywords = metadata.get("keywords", [])
+            text = " ".join([
+                candidate["title"], candidate["summary"], " ".join(candidate["keywords"]),
+                str(metadata.get("title") or ""), str(metadata.get("summary") or ""),
+                " ".join(str(word) for word in indexed_keywords)
+                if isinstance(indexed_keywords, list) else "",
+                *(str(message.get("content") or "") for message in candidate["messages"]
+                  if message.get("role") in {"user", "assistant", "tool"}),
+            ])
+            score = len(query_words & set(_chat_search_words(text)))
+            if score:
+                matches.append((score, candidate["updated_at"], candidate))
+        if not matches:
+            return f"No saved chat matches query '{query}'."
+        session = max(matches, key=lambda match: (match[0], match[1]))[2]
+        resolved_chat_id = session["id"]
+    else:
+        resolved_chat_id = _resolve_recall_chat_id(
+            chat_id or "latest", exclude_chat_id, current_chat_id
+        )
     if resolved_chat_id is None:
-        return f"No saved chat matches '{chat_id}'."
+        return f"No saved chat matches '{chat_id or 'latest'}'."
     session = load_chat_session(resolved_chat_id)
     if session["hidden"] or session["archived"]:
         return f"No saved chat matches '{chat_id}'."
-    query_words = set(_keywords(query))
+    query_words = set(_chat_search_words(query))
     candidates: list[tuple[int, int, str]] = []
     for position, message in enumerate(session["messages"]):
         role = message.get("role")
@@ -287,7 +332,7 @@ def recall_past_chat(
                 text = f"{summary}\n{details or text}"
         if not text.strip():
             continue
-        overlap = len(query_words & set(_keywords(text)))
+        overlap = len(query_words & set(_chat_search_words(text)))
         candidates.append((overlap, position, f"{role}: {text.strip()}"))
 
     if not candidates:
@@ -312,42 +357,56 @@ def recall_past_chat(
             conversations[0],
             conversations[-1],
         ]
-    excerpt = "\n".join(item[2] for item in sorted(relevant, key=lambda item: item[1]))
     header = f"Saved chat: {session['title']}\n"
-    excerpt = excerpt[: max(0, 1200 - len(header))]
+    budget = max(0, 1200 - len(header) - len(relevant) + 1)
+    per_message = budget // len(relevant)
+    excerpts = []
+    for _, _, text in sorted(relevant, key=lambda item: item[1]):
+        if len(text) > per_message:
+            match = next(
+                (match for match in re.finditer(r"[^\W_][\w'-]*", text)
+                 if match.group().casefold() in query_words),
+                None,
+            )
+            start = max(0, match.start() - per_message // 3) if match else 0
+            text = ("..." if start else "") + text[start:start + max(0, per_message - 6)] + "..."
+        excerpts.append(text)
+    excerpt = "\n".join(excerpts)
     return f"{header}{excerpt}"
 
 
 def _resolve_recall_chat_id(
     selector: str,
     exclude_chat_id: str | None = None,
+    current_chat_id: str | None = None,
 ) -> str | None:
     if not isinstance(selector, str) or not selector.strip():
         selector = "latest"
     selector = selector.strip()
     normalized_selector = selector.casefold()
+    if normalized_selector in {"current", "current chat", "this chat"}:
+        return current_chat_id
     entries = [
         entry
         for entry in _read_chat_index()
         if isinstance(entry.get("id"), str)
-        and entry.get("id") != exclude_chat_id
+        and (entry.get("id") != exclude_chat_id or entry.get("id") == current_chat_id)
         and not entry.get("hidden", False)
         and not entry.get("archived", False)
     ]
 
     if normalized_selector in {"latest", "newest"}:
-        entries.sort(
-            key=lambda entry: str(entry.get("updated_at", "")),
-            reverse=True,
-        )
-        if entries:
-            return str(entries[0]["id"])
         sessions = [
             session
             for session in list_chat_sessions()
             if session["id"] != exclude_chat_id
         ]
-        sessions.sort(key=lambda session: session["updated_at"], reverse=True)
+        sessions.sort(
+            key=lambda session: (
+                session["updated_at"], _chat_file_path(session["id"]).stat().st_mtime_ns
+            ),
+            reverse=True,
+        )
         return sessions[0]["id"] if sessions else None
 
     if normalized_selector in {"first", "oldest"}:
@@ -376,6 +435,7 @@ def _resolve_recall_chat_id(
         return (
             None
             if selector.casefold() == (exclude_chat_id or "").casefold()
+            and selector.casefold() != (current_chat_id or "").casefold()
             else selector.lower()
         )
 
@@ -394,7 +454,7 @@ def _resolve_recall_chat_id(
         sessions = [
             session
             for session in list_chat_sessions()
-            if session["id"] != exclude_chat_id
+            if (session["id"] != exclude_chat_id or session["id"] == current_chat_id)
             and normalized_selector in session["title"].casefold()
         ]
         sessions.sort(key=lambda session: session["updated_at"], reverse=True)
@@ -470,21 +530,31 @@ def _compact_text(value: str, word_limit: int) -> str:
     return summary or "New conversation."
 
 
+_CHAT_STOP_WORDS = {
+    "about", "after", "also", "and", "are", "can", "could", "from", "have",
+    "help", "into", "make", "need", "please", "that", "the", "then", "this",
+    "with", "would", "your",
+}
+
+
+def _chat_search_words(value: str) -> list[str]:
+    return [
+        word.casefold()
+        for word in re.findall(r"[^\W_][\w'-]*", value)
+        if word.casefold() not in _CHAT_STOP_WORDS
+    ]
+
+
 def _keywords(value: str) -> list[str]:
-    stop_words = {
-        "about", "after", "also", "and", "are", "can", "could", "from", "have",
-        "help", "into", "make", "need", "please", "that", "the", "then", "this",
-        "with", "would", "your",
-    }
     return [
         word.lower()
         for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]{2,}", value)
-        if word.lower() not in stop_words
+        if word.lower() not in _CHAT_STOP_WORDS
     ]
 
 
 def _timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _read_chat_index() -> list[dict[str, Any]]:
@@ -597,6 +667,9 @@ def load_config() -> AssistantConfig | None:
         "skill_states": data.get("skill_states", {}),
         "menu_icons": data.get("menu_icons", False),
         "model_usage": data.get("model_usage", {}),
+        "context_compaction_threshold_tokens": data.get(
+            "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+        ),
     }
     _validate_extension_config(config)
     needs_save = (
@@ -604,6 +677,7 @@ def load_config() -> AssistantConfig | None:
         or "image_gen" not in data
         or "mcp_servers" not in data
         or "skill_states" not in data
+        or "context_compaction_threshold_tokens" not in data
         or data.get("name") != DEFAULT_NAME
         or data.get("prompt") != DEFAULT_PROMPT
     )
@@ -626,6 +700,9 @@ def save_config(config: AssistantConfig) -> None:
         "skill_states": config.get("skill_states", {}),
         "menu_icons": config.get("menu_icons", False),
         "model_usage": config.get("model_usage", {}),
+        "context_compaction_threshold_tokens": config.get(
+            "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+        ),
     }
     _validate_extension_config(saved_config)
     try:
@@ -640,6 +717,9 @@ def _validate_extension_config(config: AssistantConfig) -> None:
     from loa_usage import validate_model_usage
 
     validate_model_usage(config.get("model_usage", {}))
+    threshold = config.get("context_compaction_threshold_tokens")
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 0:
+        raise ValueError("Context compaction threshold must be a non-negative integer.")
     if not isinstance(config.get("menu_icons"), bool):
         raise ValueError("Menu icons must be a boolean.")
     image_gen = config.get("image_gen")

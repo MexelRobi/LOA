@@ -72,6 +72,7 @@ from loa_shell import shell_sessions
 from loa_config import (
     AssistantConfig,
     build_system_prompt,
+    DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     DEFAULT_NAME,
     DEFAULT_OLLAMA_HOST,
     DEFAULT_PROMPT,
@@ -586,6 +587,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "skill_states": state.config.get("skill_states", {}),
                         "menu_icons": state.config.get("menu_icons", False),
                         "model_usage": state.config.get("model_usage", {}),
+                        "context_compaction_threshold_tokens": state.config.get(
+                            "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+                        ),
                         "skills": list_user_skills(state.config.get("skill_states", {})),
                         "mcp_status": mcp_manager.statuses(),
                         "default_ollama_host": DEFAULT_OLLAMA_HOST,
@@ -1004,6 +1008,12 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             ),
             "menu_icons": payload.get("menu_icons", state.config.get("menu_icons", False)),
             "model_usage": payload.get("model_usage", state.config.get("model_usage", {})),
+            "context_compaction_threshold_tokens": payload.get(
+                "context_compaction_threshold_tokens",
+                state.config.get(
+                    "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+                ),
+            ),
         }
         if (assistant_config["skill_states"] != state.config.get("skill_states", {})
                 and any(operation.get("running") for operation in state.chat_operations.values())):
@@ -1487,7 +1497,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 action = operation["state"].pending_action
             else:
                 transcript = _session_transcript(session["messages"])
-                action = restore_pending_action(session["messages"])
+                action = restore_pending_action(session["messages"], session["id"])
         else:
             transcript = []
             action = None
@@ -1587,7 +1597,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         elif operation is not None:
             state.pending_action = deepcopy(operation["state"].pending_action)
         else:
-            state.pending_action = restore_pending_action(state.messages)
+            state.pending_action = restore_pending_action(state.messages, session["id"])
         state.pending_command = (
             state.pending_action.get("command")
             if state.pending_action
