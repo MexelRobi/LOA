@@ -220,7 +220,7 @@ class RuntimeContextTests(unittest.TestCase):
 
         self.assertTrue(prompt.startswith(loa_config.DEFAULT_PROMPT))
         self.assertIn("created by MexelRobi", prompt)
-        self.assertIn("Always reply in English", prompt)
+        self.assertIn("Reply in the user's preferred language", prompt)
         self.assertRegex(
             prompt,
             r"Current local date and time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
