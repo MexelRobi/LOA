@@ -31,6 +31,146 @@ class BrainSearchTests(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
             connection.execute("SELECT 1")
 
+    def test_legacy_database_migrates_without_losing_entries_or_search(self):
+        entry_id = "a" * 32
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            connection.execute(
+                """CREATE TABLE brain_entries (
+                    id TEXT PRIMARY KEY, content TEXT NOT NULL, category TEXT NOT NULL,
+                    tokens TEXT NOT NULL, created_at TEXT NOT NULL
+                )"""
+            )
+            connection.execute(
+                """CREATE VIRTUAL TABLE brain_search
+                   USING fts5(entry_id UNINDEXED, content, tokens, category,
+                              tokenize='unicode61')"""
+            )
+            connection.execute(
+                "INSERT INTO brain_entries VALUES (?, ?, ?, ?, ?)",
+                (entry_id, "Legacy violet observatory fact", "fact",
+                 '[{"token":"violet","weight":1}]', "2024-01-01T00:00:00+00:00"),
+            )
+            connection.execute(
+                "INSERT INTO brain_search VALUES (?, ?, ?, ?)",
+                (entry_id, "Legacy violet observatory fact", "violet", "fact"),
+            )
+
+        entry = loa_brain.get_brain_entry(entry_id)
+        self.assertEqual(entry["content"], "Legacy violet observatory fact")
+        self.assertIsNone(entry["source"])
+        self.assertIsNone(entry["source_metadata"])
+        self.assertIsNone(entry["source_type"])
+        self.assertEqual([item["id"] for item in loa_brain.search_brain("violet")], [entry_id])
+        self.assertEqual(
+            [item["id"] for item in loa_brain.list_brain_entries()],
+            [entry_id],
+        )
+
+    def test_source_metadata_and_project_scope_persist_with_global_entries(self):
+        global_entry = loa_brain.add_brain_entry("Global quartz memory")
+        project_entry = loa_brain.add_brain_entry(
+            "Project quartz memory",
+            source="chat",
+            source_metadata={"method": "local_extraction"},
+            source_type="chat",
+            source_chat_id="chat-123",
+            project_id="project-a",
+        )
+        other_project_entry = loa_brain.add_brain_entry(
+            "Other quartz memory", project_id="project-b"
+        )
+
+        persisted = loa_brain.get_brain_entry(project_entry["id"])
+        self.assertEqual(persisted["source"], "chat")
+        self.assertEqual(persisted["source_metadata"], {"method": "local_extraction"})
+        self.assertEqual(persisted["source_type"], "chat")
+        self.assertEqual(persisted["source_chat_id"], "chat-123")
+        self.assertEqual(persisted["project_id"], "project-a")
+        self.assertTrue(all(
+            global_entry[key] is None
+            for key in ("source", "source_metadata", "source_type", "source_chat_id", "project_id")
+        ))
+
+        scoped_ids = {
+            entry["id"] for entry in loa_brain.list_brain_entries(project_id="project-a")
+        }
+        self.assertEqual(scoped_ids, {global_entry["id"], project_entry["id"]})
+        search_ids = {
+            entry["id"]
+            for entry in loa_brain.search_brain("quartz", project_id="project-a")
+        }
+        self.assertEqual(search_ids, {global_entry["id"], project_entry["id"]})
+        self.assertNotIn(other_project_entry["id"], scoped_ids)
+
+    def test_related_links_explain_shared_weighted_terms_and_respect_project(self):
+        global_entry = loa_brain.add_brain_entry("Orchid lunar telescope")
+        same_project = loa_brain.add_brain_entry(
+            "Orchid lunar garden", project_id="project-a"
+        )
+        other_project = loa_brain.add_brain_entry(
+            "Orchid lunar observatory", project_id="project-b"
+        )
+
+        links = loa_brain.list_brain_links(same_project["id"])
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["source_entry_id"], same_project["id"])
+        self.assertEqual(links[0]["target_entry_id"], global_entry["id"])
+        self.assertEqual(links[0]["relationship"], "related")
+        self.assertEqual(
+            links[0]["link_metadata"],
+            {
+                "method": "weighted_token_overlap",
+                "shared_terms": ["lunar", "orchid"],
+                "score": 2,
+            },
+        )
+        other_links = loa_brain.list_brain_links(other_project["id"])
+        self.assertEqual(len(other_links), 1)
+        self.assertEqual(other_links[0]["target_entry_id"], global_entry["id"])
+        self.assertNotEqual(other_links[0]["target_entry_id"], same_project["id"])
+
+    def test_brain_search_expands_one_hop_with_explanation(self):
+        source = loa_brain.add_brain_entry("Comet schedule lemon")
+        related = loa_brain.add_brain_entry("Comet project planning")
+
+        results = loa_brain.search_brain("schedule")
+
+        self.assertEqual(results[0]["id"], source["id"])
+        linked = next(entry for entry in results if entry["id"] == related["id"])
+        self.assertEqual(linked["related_via"][0]["entry_id"], source["id"])
+        self.assertEqual(
+            linked["related_via"][0]["link_metadata"]["shared_terms"],
+            ["comet"],
+        )
+
+    def test_explicit_links_can_be_listed_removed_and_are_deleted_with_entries(self):
+        first = loa_brain.add_brain_entry("Amber comet")
+        second = loa_brain.add_brain_entry("Cobalt meadow")
+        third = loa_brain.add_brain_entry("Ivory harbor")
+        edge = loa_brain.add_brain_link(
+            first["id"], second["id"], "supports",
+            link_metadata={"reason": "same decision"},
+        )
+        loa_brain.add_brain_link(second["id"], third["id"], "contrasts")
+
+        self.assertEqual(edge["link_metadata"], {"reason": "same decision"})
+        self.assertEqual(len(loa_brain.list_brain_links(first["id"])), 1)
+        self.assertEqual(len(loa_brain.list_brain_links(second["id"])), 2)
+        loa_brain.remove_brain_link(first["id"], second["id"], "supports")
+        self.assertEqual(loa_brain.list_brain_links(first["id"]), [])
+
+        loa_brain.delete_brain_entry(second["id"])
+        self.assertEqual(loa_brain.list_brain_links(third["id"]), [])
+
+    def test_legacy_entry_apis_still_work_with_optional_metadata(self):
+        entry = loa_brain.add_brain_entry("Legacy caller stores a memory", "fact")
+
+        self.assertEqual(loa_brain.get_brain_entry(entry["id"])["content"], entry["content"])
+        self.assertEqual(loa_brain.search_brain("legacy caller")[0]["id"], entry["id"])
+        self.assertEqual(loa_brain.list_brain_entries()[0]["id"], entry["id"])
+        loa_brain.delete_brain_entry(entry["id"])
+        self.assertEqual(loa_brain.search_brain("legacy caller"), [])
+
     def test_empty_and_whitespace_queries_list_recent_entries(self):
         first = loa_brain.add_brain_entry("First saved fact")
         second = loa_brain.add_brain_entry("Second saved fact")

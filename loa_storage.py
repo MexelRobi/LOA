@@ -32,6 +32,7 @@ class ChatSession(TypedDict):
     """Persisted conversation and its locally generated search metadata."""
 
     id: str
+    project_id: str | None
     title: str
     created_at: str
     updated_at: str
@@ -117,9 +118,13 @@ def ensure_skills_directory() -> Path:
 
 def new_chat_session() -> ChatSession:
     """Create an unsaved chat record with a unique id and empty transcript."""
+    from loa_projects import get_active_project
+
     timestamp = _timestamp()
+    project = get_active_project()
     return {
         "id": uuid.uuid4().hex,
+        "project_id": project["id"] if project else None,
         "title": "New Chat",
         "created_at": timestamp,
         "updated_at": timestamp,
@@ -144,6 +149,18 @@ def list_chat_sessions(hidden: bool = False, archived: bool = False) -> list[Cha
         and session["archived"] == archived
     ]
     return sorted(sessions, key=lambda chat: chat["updated_at"], reverse=True)
+
+
+def assign_chat_project(chat_id: str, project_id: str | None) -> ChatSession:
+    """Assign a saved chat to an existing project or clear its project."""
+    session = load_chat_session(chat_id)
+    if project_id is not None:
+        from loa_projects import get_project
+
+        get_project(project_id)
+    session["project_id"] = project_id
+    save_chat_session(session)
+    return session
 
 
 def has_hidden_chat_pin() -> bool:
@@ -233,6 +250,10 @@ def delete_chat_session(chat_id: str) -> None:
 
 def build_chat_catalog(active_chat_id: str | None = None, limit: int = 15) -> str:
     """Format recent indexed summaries without loading full chat transcripts."""
+    from loa_projects import project_context_for_chat
+
+    active_project = project_context_for_chat(active_chat_id)
+    project_id = active_project["id"] if active_project is not None else None
     current_chat_context = (
         "Current chat recall: When asked about an earlier detail from this chat "
         "that is no longer in the current context, use "
@@ -247,6 +268,7 @@ def build_chat_catalog(active_chat_id: str | None = None, limit: int = 15) -> st
         if isinstance(entry.get("id"), str) and entry.get("id") != active_chat_id
         and not entry.get("hidden", False)
         and not entry.get("archived", False)
+        and entry.get("project_id") in (None, project_id)
     ]
     entries.sort(
         key=lambda entry: str(entry.get("updated_at", "")),
@@ -275,6 +297,7 @@ def recall_past_chat(
     query: str = "",
     exclude_chat_id: str | None = None,
     current_chat_id: str | None = None,
+    project_id: str | None = None,
 ) -> str:
     """Return a short, relevant excerpt from a saved conversation."""
     if not isinstance(query, str) or (chat_id is not None and not isinstance(chat_id, str)):
@@ -290,6 +313,8 @@ def recall_past_chat(
         }
         for candidate in list_chat_sessions():
             if candidate["id"] == exclude_chat_id and candidate["id"] != current_chat_id:
+                continue
+            if candidate.get("project_id") not in (None, project_id):
                 continue
             metadata = index.get(candidate["id"], {})
             indexed_keywords = metadata.get("keywords", [])
@@ -310,12 +335,14 @@ def recall_past_chat(
         resolved_chat_id = session["id"]
     else:
         resolved_chat_id = _resolve_recall_chat_id(
-            chat_id or "latest", exclude_chat_id, current_chat_id
+            chat_id or "latest", exclude_chat_id, current_chat_id, project_id
         )
     if resolved_chat_id is None:
         return f"No saved chat matches '{chat_id or 'latest'}'."
     session = load_chat_session(resolved_chat_id)
     if session["hidden"] or session["archived"]:
+        return f"No saved chat matches '{chat_id}'."
+    if session.get("project_id") not in (None, project_id):
         return f"No saved chat matches '{chat_id}'."
     query_words = set(_chat_search_words(query))
     candidates: list[tuple[int, int, str]] = []
@@ -379,6 +406,7 @@ def _resolve_recall_chat_id(
     selector: str,
     exclude_chat_id: str | None = None,
     current_chat_id: str | None = None,
+    project_id: str | None = None,
 ) -> str | None:
     if not isinstance(selector, str) or not selector.strip():
         selector = "latest"
@@ -393,6 +421,7 @@ def _resolve_recall_chat_id(
         and (entry.get("id") != exclude_chat_id or entry.get("id") == current_chat_id)
         and not entry.get("hidden", False)
         and not entry.get("archived", False)
+        and entry.get("project_id") in (None, project_id)
     ]
 
     if normalized_selector in {"latest", "newest"}:
@@ -400,6 +429,7 @@ def _resolve_recall_chat_id(
             session
             for session in list_chat_sessions()
             if session["id"] != exclude_chat_id
+            and session.get("project_id") in (None, project_id)
         ]
         sessions.sort(
             key=lambda session: (
@@ -414,6 +444,7 @@ def _resolve_recall_chat_id(
             session
             for session in list_chat_sessions()
             if session["id"] != exclude_chat_id
+            and session.get("project_id") in (None, project_id)
         ]
         if sessions:
             oldest = min(sessions, key=lambda session: session["created_at"])
@@ -455,6 +486,7 @@ def _resolve_recall_chat_id(
             session
             for session in list_chat_sessions()
             if (session["id"] != exclude_chat_id or session["id"] == current_chat_id)
+            and session.get("project_id") in (None, project_id)
             and normalized_selector in session["title"].casefold()
         ]
         sessions.sort(key=lambda session: session["updated_at"], reverse=True)
@@ -488,6 +520,7 @@ def _load_chat_file(path: Path) -> ChatSession:
         raise RuntimeError(f"Saved chat {path.stem} is invalid.")
     return {
         "id": data["id"],
+        "project_id": data.get("project_id") if isinstance(data.get("project_id"), str) else None,
         "title": str(data.get("title") or "New Chat"),
         "created_at": str(data.get("created_at") or ""),
         "updated_at": str(data.get("updated_at") or ""),
@@ -590,6 +623,7 @@ def find_saved_chat_id(chat_id: str) -> str | None:
 def _update_chat_index(session: ChatSession) -> None:
     entry = {
         "id": session["id"],
+        "project_id": session.get("project_id"),
         "title": session["title"],
         "updated_at": session["updated_at"],
         "summary": _compact_text(session["summary"], 15),

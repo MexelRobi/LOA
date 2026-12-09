@@ -296,6 +296,7 @@ class RuntimeContextTests(unittest.TestCase):
             "launch code",
             exclude_chat_id="active-chat",
             current_chat_id="active-chat",
+            project_id=None,
         )
         self.assertEqual(reply["text"], "The launch code was amber lantern.")
 

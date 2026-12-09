@@ -56,6 +56,8 @@ from loa_agent import (
 from loa_brain import (
     add_brain_entry,
     delete_brain_entry,
+    get_brain_entry,
+    list_brain_links,
     list_brain_entries,
     load_about_me,
     save_about_me,
@@ -82,6 +84,7 @@ from loa_config import (
 )
 from loa_storage import (
     ChatSession,
+    assign_chat_project,
     delete_chat_session,
     list_chat_sessions,
     load_chat_session,
@@ -96,6 +99,15 @@ from loa_storage import (
     has_hidden_chat_pin,
     set_hidden_chat_pin,
     verify_hidden_chat_pin,
+)
+from loa_projects import (
+    create_project,
+    delete_project,
+    get_active_project,
+    get_project,
+    list_projects,
+    set_active_project,
+    update_project,
 )
 from loa_mcp import mcp_manager
 from loa_usage import usage_totals
@@ -558,6 +570,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "chats": [
                             {
                                 "id": chat["id"],
+                                "project_id": chat.get("project_id"),
+                                "archived": chat["archived"],
                                 "title": chat["title"],
                                 "updated_at": chat["updated_at"],
                                 "summary": chat["summary"],
@@ -577,6 +591,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/api/config":
                 state = self.server.state
+                brain_project_id = (
+                    state.session.get("project_id")
+                    if state.session is not None
+                    else (get_active_project() or {}).get("id")
+                )
                 self._send_json(
                     {
                         "name": state.config["name"],
@@ -598,7 +617,16 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "configured": self.server.state.configured,
                         "allow_all": state.allow_all,
                         "profile": load_about_me(),
-                        "brain_entries": list_brain_entries(),
+                        "current_chat_project_id": (
+                            state.session.get("project_id")
+                            if state.session is not None
+                            else None
+                        ),
+                        "brain_entries": list_brain_entries(
+                            project_id=brain_project_id
+                        ),
+                        "projects": list_projects(),
+                        "active_project": get_active_project(),
                         "cron_jobs": list_cron_jobs(),
                     }
                 )
@@ -628,8 +656,44 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     }
                 )
             elif path == "/api/brain":
-                query = parse_qs(urlsplit(self.path).query).get("q", [""])[0].strip()
-                self._send_json({"entries": list_brain_entries(query)})
+                query = parse_qs(urlsplit(self.path).query)
+                entry_id = query.get("id", [""])[0].strip()
+                if entry_id:
+                    entry = get_brain_entry(entry_id)
+                    links = list_brain_links(entry_id)
+                    related_entries = []
+                    for link in links:
+                        related_id = (
+                            link["target_entry_id"]
+                            if link["source_entry_id"] == entry_id
+                            else link["source_entry_id"]
+                        )
+                        related_entries.append({
+                            **link,
+                            "entry": get_brain_entry(related_id),
+                        })
+                    self._send_json({
+                        "entry": entry,
+                        "links": related_entries,
+                    })
+                else:
+                    query_text = query.get("q", [""])[0].strip()
+                    state = self.server.state
+                    current_project_id = (
+                        state.session.get("project_id")
+                        if state.session is not None
+                        else (get_active_project() or {}).get("id")
+                    )
+                    self._send_json({
+                        "entries": list_brain_entries(
+                            query_text, project_id=current_project_id
+                        )
+                    })
+            elif path == "/api/projects":
+                self._send_json({
+                    "projects": list_projects(),
+                    "active_project": get_active_project(),
+                })
             elif path == "/api/profile":
                 self._send_json({"profile": load_about_me()})
             elif path == "/api/cronjobs":
@@ -704,6 +768,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._handle_mcp(payload)
                 elif path == "/api/brain":
                     self._handle_brain(payload)
+                elif path == "/api/projects":
+                    self._handle_projects(payload)
                 elif path == "/api/profile":
                     self._save_profile(payload)
                 elif path == "/api/cronjobs":
@@ -1193,21 +1259,133 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             category = payload.get("category", "fact")
             if not isinstance(content, str) or not isinstance(category, str):
                 raise ValueError("Brain entry content and category must be text.")
-            entry = add_brain_entry(content, category)
-            self._send_json({"ok": True, "entry": entry, "entries": list_brain_entries()})
+            state = self.server.state
+            project_id = (
+                state.session.get("project_id")
+                if state.session is not None
+                else (get_active_project() or {}).get("id")
+            )
+            entry = add_brain_entry(
+                content,
+                category,
+                source="user",
+                source_metadata={"method": "manual"},
+                source_type="manual",
+                source_chat_id=state.session["id"] if state.session else None,
+                project_id=project_id,
+            )
+            self._send_json({
+                "ok": True,
+                "entry": entry,
+                "entries": list_brain_entries(project_id=project_id),
+            })
         elif operation == "delete":
             entry_id = payload.get("id")
             if not isinstance(entry_id, str):
                 raise ValueError("Brain entry id is required.")
             delete_brain_entry(entry_id)
-            self._send_json({"ok": True, "entries": list_brain_entries()})
+            project_id = (
+                self.server.state.session.get("project_id")
+                if self.server.state.session is not None
+                else (get_active_project() or {}).get("id")
+            )
+            self._send_json({
+                "ok": True,
+                "entries": list_brain_entries(project_id=project_id),
+            })
         elif operation == "search":
             query = payload.get("query", "")
             if not isinstance(query, str):
                 raise ValueError("Brain search query must be text.")
-            self._send_json({"ok": True, "entries": list_brain_entries(query)})
+            project_id = (
+                self.server.state.session.get("project_id")
+                if self.server.state.session is not None
+                else (get_active_project() or {}).get("id")
+            )
+            self._send_json({
+                "ok": True,
+                "entries": list_brain_entries(query, project_id=project_id),
+            })
         else:
             raise ValueError("Choose add, delete, or search for Brain management.")
+
+    def _handle_projects(self, payload: dict[str, Any]) -> None:
+        operation = payload.get("action")
+        project: dict[str, Any] | None = None
+        if operation == "create":
+            name = _required_string(payload, "name")
+            directory = payload.get("directory", "")
+            description = payload.get("description", "")
+            if not isinstance(directory, str) or not isinstance(description, str):
+                raise ValueError("Project directory and description must be text.")
+            project = create_project(name, directory, description)
+        elif operation == "update":
+            project_id = _required_string(payload, "project_id")
+            updates: dict[str, str] = {}
+            for key in ("name", "directory", "description"):
+                if key in payload:
+                    if not isinstance(payload[key], str):
+                        raise ValueError(f"Project {key} must be text.")
+                    updates[key] = payload[key]
+            active_chat_id = (
+                self.server.state.session["id"]
+                if self.server.state.session is not None
+                and self.server.state.session.get("project_id") == project_id
+                else None
+            )
+            if active_chat_id is not None:
+                if self.server.state.chat_operations.get(active_chat_id, {}).get("running"):
+                    raise ValueError("Wait for the chat operation to finish first.")
+            project = update_project(project_id, **updates)
+            if active_chat_id is not None:
+                self._activate_chat(load_chat_session(active_chat_id))
+        elif operation == "delete":
+            project_id = _required_string(payload, "project_id")
+            active_chat_id = (
+                self.server.state.session["id"]
+                if self.server.state.session is not None
+                else None
+            )
+            if (
+                active_chat_id is not None
+                and self.server.state.session.get("project_id") == project_id
+                and self.server.state.chat_operations.get(active_chat_id, {}).get("running")
+            ):
+                raise ValueError("Wait for the chat operation to finish first.")
+            delete_project(project_id)
+            if (
+                active_chat_id is not None
+                and self.server.state.session.get("project_id") == project_id
+            ):
+                self._activate_chat(load_chat_session(active_chat_id))
+        elif operation == "activate":
+            project_id = payload.get("project_id")
+            if project_id is not None and not isinstance(project_id, str):
+                raise ValueError("Project id must be text or null.")
+            set_active_project(project_id)
+        elif operation == "assign_chat":
+            chat_id = _required_string(payload, "chat_id")
+            project_id = payload.get("project_id")
+            if project_id is not None and not isinstance(project_id, str):
+                raise ValueError("Project id must be text or null.")
+            operation_state = self.server.state.chat_operations.get(chat_id, {})
+            if operation_state.get("running"):
+                raise ValueError("Wait for the chat operation to finish first.")
+            session = assign_chat_project(chat_id, project_id)
+            if self.server.state.session and self.server.state.session["id"] == chat_id:
+                self._activate_chat(session)
+            project = next(
+                (item for item in list_projects() if item["id"] == project_id),
+                None,
+            ) if project_id else None
+        else:
+            raise ValueError("Choose create, update, delete, activate, or assign_chat.")
+        self._send_json({
+            "ok": True,
+            "project": project,
+            "projects": list_projects(),
+            "active_project": get_active_project(),
+        })
 
     def _save_profile(self, payload: dict[str, Any]) -> None:
         profile = payload.get("profile")
@@ -1347,6 +1525,13 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Unlock hidden chats first.")
         if operation == "new":
             session = new_chat_session()
+            if "project_id" in payload:
+                project_id = payload["project_id"]
+                if project_id is not None and not isinstance(project_id, str):
+                    raise ValueError("Project id must be text or null.")
+                if project_id is not None:
+                    get_project(project_id)
+                session["project_id"] = project_id
             self._activate_chat(session)
         else:
             chat_id = payload.get("chat_id")
@@ -1564,7 +1749,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "chat_id": chat_id,
             "title": session["title"] if session else None,
             "chat": (
-                {key: session[key] for key in ("id", "title", "updated_at", "summary")}
+                {key: session[key] for key in (
+                    "id", "project_id", "title", "updated_at", "summary"
+                )}
                 if session else None
             ),
             "transcript": transcript,

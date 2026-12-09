@@ -1020,6 +1020,70 @@ textarea {
   overscroll-behavior: contain;
 }
 
+.projects-panel {
+  width: 100%;
+}
+
+.projects-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.projects-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.project-card {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #1b2432;
+}
+
+.project-card h3,
+.project-card h4 {
+  margin: 0 0 7px;
+}
+
+.project-card h4 {
+  margin-top: 12px;
+}
+
+.project-card p {
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+}
+
+.project-directory {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.project-chat-list {
+  display: grid;
+  max-height: 220px;
+  gap: 5px;
+  overflow-y: auto;
+}
+
+.projects-form {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
 .saved-chats {
   display: grid;
   max-height: 45vh;
@@ -1233,6 +1297,7 @@ textarea {
 
 .memory-entry {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
@@ -1244,7 +1309,13 @@ textarea {
 
 .memory-entry > div:first-child {
   display: grid;
+  flex: 1 1 100%;
   gap: 3px;
+}
+
+.memory-details {
+  flex: 1 1 100%;
+  white-space: pre-wrap;
 }
 
 .cron-one-time-badge {

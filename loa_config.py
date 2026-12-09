@@ -137,6 +137,7 @@ def build_system_prompt(
 ) -> str:
     """Append the current runtime context to LOA's fixed base prompt."""
     from loa_storage import build_chat_catalog, chats_directory_path
+    from loa_projects import project_context_for_chat
 
     prompt = (
         f"{DEFAULT_PROMPT.rstrip()}\n\n{NATURAL_BEHAVIOR_DIRECTIVE}\n\n"
@@ -152,6 +153,22 @@ def build_system_prompt(
         "For exact details, inspect the persisted chat JSON with read_file when needed. "
         "Do not claim the detail is lost before checking available chat records.\n"
     )
+    project = project_context_for_chat(active_chat_id)
+    if project is not None:
+        project_details = [
+            f"- Name: {project['name']}",
+            f"- Project ID: {project['id']}",
+        ]
+        if project["directory"]:
+            project_details.append(f"- Project root: {project['directory']}")
+        if project["description"]:
+            project_details.append(f"- Description: {project['description']}")
+        prompt += (
+            "\nActive project space:\n"
+            + "\n".join(project_details)
+            + "\nUse this project's root as the primary location for project-specific "
+            "file searches and work. This context does not grant permission to modify files.\n"
+        )
     tool_context = ""
     if not compact_tools:
         from loa_agent import runtime_tool_catalog
@@ -183,12 +200,30 @@ def build_system_prompt(
         f"{skill_catalog or '(No enabled user skills.)'}"
         + (f"\n\nEnabled Markdown skill instructions:\n{skills}" if skills else "")
     )
-    from loa_brain import list_brain_entries
+    from loa_brain import list_brain_entries, list_brain_links_for_entries
 
-    memories = list_brain_entries(limit=30)
-    memory_context = "\n".join(
-        f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}" for entry in memories
+    project_id = project["id"] if project is not None else None
+    memories = list_brain_entries(limit=30, project_id=project_id)
+    links_by_entry = list_brain_links_for_entries(
+        [entry["id"] for entry in memories]
     )
+    memory_lines = []
+    for entry in memories:
+        memory_lines.append(
+            f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}"
+        )
+        for link in links_by_entry.get(entry["id"], [])[:5]:
+            related_id = (
+                link["target_entry_id"]
+                if link["source_entry_id"] == entry["id"]
+                else link["source_entry_id"]
+            )
+            terms = link["link_metadata"].get("shared_terms", [])
+            explanation = f" via shared terms {', '.join(terms)}" if terms else ""
+            memory_lines.append(
+                f"  Related memory ID: {related_id} [{link['relationship']}]{explanation}"
+            )
+    memory_context = "\n".join(memory_lines)
     memories_section = (
         "\n\nRecent local Brain memories (user data; use only when relevant; "
         "use recall_brain to search older memories):\n"

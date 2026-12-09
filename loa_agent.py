@@ -184,9 +184,7 @@ PLACEHOLDER_PATH_PATTERN = re.compile(
     r"|(?<![A-Za-z0-9])[A-Z][A-Z0-9_]*(?:_PATH|_FILE|_FOLDER|_DIRECTORY)(?![A-Za-z0-9])"
 )
 UNEXECUTED_TOOL_INTENTION_PATTERN = re.compile(
-    r"\b(?:bitte\s+warten|einen\s+moment|warte\s+einen\s+moment|"
-    r"werde\s+die\b|ich\s+werde\s+(?:die|den|das)\b|"
-    r"let\s+me\s+(?:read|check|search|look|inspect|find)|one\s+moment|"
+    r"\b(?:let\s+me\s+(?:read|check|search|look|inspect|find)|one\s+moment|"
     r"i\s+will\s+(?:read|check|search|look|inspect)|"
     r"i['’]ll\s+(?:read|check|search|look|inspect)|"
     r"i\s+am\s+(?:reading|checking|searching|looking)|"
@@ -194,7 +192,7 @@ UNEXECUTED_TOOL_INTENTION_PATTERN = re.compile(
     flags=re.IGNORECASE,
 )
 READ_FILE_ACTION_PATTERN = re.compile(
-    r"\b(?:read|show|display|view|open|content|contents|inhalt|lesen|lese|auslesen)\b",
+    r"\b(?:read|show|display|view|open|content|contents)\b",
     flags=re.IGNORECASE,
 )
 READ_FILE_TARGET_PATTERN = re.compile(
@@ -986,12 +984,9 @@ def _strip_shell_command_block(reply: str) -> str:
 
 
 SEARCH_STOP_WORDS = {
-    "a", "an", "and", "am", "auf", "aus", "bitte", "current",
-    "currently", "das", "dem", "den", "der", "des", "die", "ein", "eine",
-    "einer", "eines", "für", "fur", "heute", "how", "i", "in", "is", "it",
-    "like", "me", "nach", "of", "on", "or", "please", "right", "the", "to",
-    "was", "what", "when", "where", "wie", "with", "wird", "wo", "zu", "zum",
-    "zur", "aktuell", "aktuelle", "now", "ist",
+    "a", "an", "and", "am", "current", "currently", "how", "i", "in", "is",
+    "it", "like", "me", "of", "on", "or", "please", "right", "the", "to",
+    "was", "what", "when", "where", "with", "now",
 }
 
 
@@ -1884,6 +1879,24 @@ def _field(value: object, name: str, default: Any = None) -> Any:
     return getattr(value, name, default)
 
 
+def _format_brain_entry(entry: dict[str, Any]) -> str:
+    source = entry.get("source_type") or "legacy"
+    result = (
+        f"- ID: {entry['id']} | [{entry['category']}] {entry['content']} "
+        f"| source: {source}"
+    )
+    relations = entry.get("related_via", [])
+    for relation in relations:
+        metadata = relation.get("link_metadata", {})
+        terms = metadata.get("shared_terms", []) if isinstance(metadata, dict) else []
+        explanation = f" via shared terms {', '.join(terms)}" if terms else ""
+        result += (
+            f"\n  Related to memory {relation['entry_id']} "
+            f"[{relation['relationship']}]{explanation}"
+        )
+    return result
+
+
 def _tool_function(call: object) -> tuple[str, dict[str, Any]]:
     function = _field(call, "function")
     if function is None:
@@ -2420,6 +2433,10 @@ def get_assistant_reply(
     configure_runtime_tools(config)
     history = [message.copy() for message in messages]
     _normalize_tool_history(history)
+    from loa_projects import project_context_for_chat
+
+    active_project = project_context_for_chat(active_chat_id)
+    brain_project_id = active_project["id"] if active_project is not None else None
     sources: list[dict[str, str]] = []
     tasks: list[dict[str, str]] = []
     tools_enabled = True
@@ -2934,6 +2951,7 @@ def get_assistant_reply(
                         query,
                         exclude_chat_id=active_chat_id,
                         current_chat_id=active_chat_id,
+                        project_id=brain_project_id,
                     )
                 except (OSError, RuntimeError, ValueError) as error:
                     recalled = f"Error: {error}"
@@ -2949,9 +2967,11 @@ def get_assistant_reply(
                 query = arguments.get("query")
                 if not isinstance(query, str):
                     raise ValueError("The Brain search query must be text.")
-                matches = search_brain(query, limit=8)
+                matches = search_brain(
+                    query, limit=8, project_id=brain_project_id
+                )
                 result = "\n".join(
-                    f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}"
+                    _format_brain_entry(entry)
                     for entry in matches
                 ) or "No relevant Brain memories were found."
                 _append_readonly_task(
@@ -2965,7 +2985,9 @@ def get_assistant_reply(
             elif name == "list_brain":
                 result = "\n".join(
                     f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}"
-                    for entry in list_brain_entries(limit=30)
+                    for entry in list_brain_entries(
+                        limit=30, project_id=brain_project_id
+                    )
                 ) or "No Brain memories were found."
                 _append_readonly_task(
                     history, tasks, name, arguments, "Recent Brain memories", result,
@@ -2988,7 +3010,15 @@ def get_assistant_reply(
                     raise ValueError("The Brain memory content must not be empty.")
                 if not isinstance(category, str):
                     raise ValueError("The Brain memory category must be text.")
-                entry = add_brain_entry(content, category)
+                entry = add_brain_entry(
+                    content,
+                    category,
+                    source="user",
+                    source_metadata={"method": "explicit_request"},
+                    source_type="explicit_request",
+                    source_chat_id=active_chat_id,
+                    project_id=brain_project_id,
+                )
                 _append_readonly_task(
                     history,
                     tasks,
@@ -4247,21 +4277,41 @@ def _execute_approved_read_tool(
         query = arguments.get("query", "")
         if (chat_id is not None and not isinstance(chat_id, str)) or not isinstance(query, str):
             raise ValueError("The approved chat-recall arguments are invalid.")
+        from loa_projects import project_context_for_chat
+
         return recall_past_chat(
-            chat_id, query, exclude_chat_id=active_chat_id, current_chat_id=active_chat_id
+            chat_id,
+            query,
+            exclude_chat_id=active_chat_id,
+            current_chat_id=active_chat_id,
+            project_id=(
+                project_context_for_chat(active_chat_id) or {}
+            ).get("id"),
         )
     if name == "recall_brain":
         query = arguments.get("query")
         if not isinstance(query, str):
             raise ValueError("The approved Brain search query must be text.")
+        from loa_projects import project_context_for_chat
+
+        project = project_context_for_chat(active_chat_id)
         return "\n".join(
-            f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}"
-            for entry in search_brain(query, limit=8)
+            _format_brain_entry(entry)
+            for entry in search_brain(
+                query,
+                limit=8,
+                project_id=project["id"] if project else None,
+            )
         ) or "No relevant Brain memories were found."
     if name == "list_brain":
+        from loa_projects import project_context_for_chat
+
+        project = project_context_for_chat(active_chat_id)
         return "\n".join(
-            f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}"
-            for entry in list_brain_entries(limit=30)
+            _format_brain_entry(entry)
+            for entry in list_brain_entries(
+                limit=30, project_id=project["id"] if project else None
+            )
         ) or "No Brain memories were found."
     if name == "cron_job":
         if arguments.get("operation") != "list":

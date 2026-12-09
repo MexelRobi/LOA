@@ -218,6 +218,16 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
 
 
 class WebIconTests(unittest.TestCase):
+    def test_projects_navigation_has_a_home_entry_and_settings_icon(self):
+        html = (Path(__file__).parent / "web" / "index.html").read_text()
+        script = (Path(__file__).parent / "web" / "app.js").read_text()
+        self.assertIn('id="home-projects"', html)
+        self.assertIn('id="projects-no-project"', html)
+        self.assertIn('data-tab="projects"', html)
+        self.assertRegex(script, r'"home-projects":\s*"M3 7')
+        self.assertRegex(script, r'\n\s*projects:\s*"M3 7')
+        self.assertIn('action: "activate", project_id: null', script)
+
     def test_asset_directory_is_relative_to_module_not_pyinstaller_state(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(loa_web.sys, "_MEIPASS", directory, create=True):
@@ -253,6 +263,46 @@ class WebIconTests(unittest.TestCase):
 
 
 class ChatFileUploadTests(unittest.TestCase):
+    def test_reopening_picker_appends_files_and_clear_resets_selection(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const functions = source.slice(
+  source.indexOf("function updateChatFileSelection()"),
+  source.indexOf("function updateAllowAll(")
+);
+const elements = {
+  chatFiles: {files: [], value: ""},
+  chatFileNames: {textContent: ""},
+  clearChatFiles: {hidden: true},
+};
+const run = new Function("elements", `
+  let selectedChatFiles = [];
+  ${functions}
+  return {
+    updateChatFileSelection,
+    clearChatFileSelection,
+    getFiles: () => selectedChatFiles,
+  };
+`)(elements);
+elements.chatFiles.files = [{name: "first.png"}, {name: "second.png"}];
+run.updateChatFileSelection();
+elements.chatFiles.files = [{name: "third.png"}];
+run.updateChatFileSelection();
+assert.deepEqual(run.getFiles().map(file => file.name), ["first.png", "second.png", "third.png"]);
+assert.equal(elements.chatFileNames.textContent, "first.png, second.png, third.png");
+assert.equal(elements.chatFiles.value, "");
+elements.chatFiles.files = [];
+run.clearChatFileSelection();
+assert.equal(run.getFiles().length, 0);
+assert.equal(elements.clearChatFiles.hidden, true);
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_upload_preserves_general_file_bytes_and_private_permissions(self):
         data = b"print('hello')\n"
         handler = object.__new__(loa_web.LoaRequestHandler)
@@ -421,6 +471,113 @@ class EventAndShellSessionRoutesTests(unittest.TestCase):
             server.shutdown()
             thread.join()
             server.server_close()
+
+class ProjectSpaceRoutesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.config_path = Path(self.temp_dir.name) / "config.json"
+        self.path_patcher = patch(
+            "loa_storage.config_file_path", return_value=self.config_path
+        )
+        self.path_patcher.start()
+        self.state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)
+        self.server = loa_web.LoaHTTPServer(
+            ("127.0.0.1", 0), loa_web.LoaRequestHandler, self.state
+        )
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+        self.connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_address[1], timeout=5
+        )
+
+    def tearDown(self):
+        self.connection.close()
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+        self.path_patcher.stop()
+        self.temp_dir.cleanup()
+
+    def _post(self, payload):
+        self.connection.request(
+            "POST",
+            "/api/projects",
+            json.dumps(payload),
+            {"Content-Type": "application/json"},
+        )
+        response = self.connection.getresponse()
+        return response.status, json.loads(response.read())
+
+    def test_new_chat_can_target_a_project_without_changing_active_project(self):
+        with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True):
+            _, default_project = self._post({"action": "create", "name": "Default"})
+            _, target_project = self._post({"action": "create", "name": "Target"})
+            loa_web.set_active_project(default_project["project"]["id"])
+            payload = json.dumps({
+                "action": "new",
+                "project_id": target_project["project"]["id"],
+            })
+            self.connection.request(
+                "POST", "/api/chats", payload,
+                {"Content-Type": "application/json"},
+            )
+            response = self.connection.getresponse()
+            result = json.loads(response.read())
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            self.state.session["project_id"], target_project["project"]["id"]
+        )
+        self.assertEqual(
+            loa_web.get_active_project()["id"], default_project["project"]["id"]
+        )
+
+    def test_project_routes_create_activate_and_assign_to_chat(self):
+        project_dir = Path(self.temp_dir.name) / "workspace"
+        project_dir.mkdir()
+        with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True):
+            status, created = self._post({
+                "action": "create",
+                "name": "LOA",
+                "directory": str(project_dir),
+                "description": "Assistant source.",
+            })
+            self.assertEqual(status, 200)
+            project_id = created["project"]["id"]
+
+            status, activated = self._post({
+                "action": "activate", "project_id": project_id,
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(activated["active_project"]["id"], project_id)
+
+            chat = loa_storage.new_chat_session()
+            chat["project_id"] = None
+            loa_storage.save_chat_session(chat)
+            status, assigned = self._post({
+                "action": "assign_chat",
+                "chat_id": chat["id"],
+                "project_id": project_id,
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                loa_storage.load_chat_session(chat["id"])["project_id"], project_id
+            )
+            self.assertEqual(assigned["projects"][0]["id"], project_id)
+
+    def test_project_route_can_clear_default_project(self):
+        with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True):
+            _, created = self._post({"action": "create", "name": "LOA"})
+            project_id = created["project"]["id"]
+            self._post({"action": "activate", "project_id": project_id})
+            status, cleared = self._post({
+                "action": "activate",
+                "project_id": None,
+            })
+
+        self.assertEqual(status, 200)
+        self.assertIsNone(cleared["active_project"])
+        self.assertIsNone(loa_web.get_active_project())
 
 
 class ImageProgressTests(unittest.TestCase):

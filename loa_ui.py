@@ -67,6 +67,7 @@ from loa_config import (
 )
 from loa_storage import (
     ChatSession,
+    assign_chat_project,
     delete_chat_session,
     list_chat_sessions,
     load_chat_session,
@@ -78,9 +79,19 @@ from loa_storage import (
     set_hidden_chat_pin,
     verify_hidden_chat_pin,
 )
+from loa_projects import (
+    create_project,
+    delete_project,
+    get_active_project,
+    list_projects,
+    set_active_project,
+    update_project,
+)
 from loa_brain import (
     add_brain_entry,
     delete_brain_entry,
+    get_brain_entry,
+    list_brain_links,
     list_brain_entries,
     load_about_me,
     save_about_me,
@@ -95,7 +106,7 @@ from loa_cron import (
     update_cron_job,
 )
 from loa_agent import run_scheduled_prompt
-from loa_shell import inspect_shell_session
+from loa_shell import inspect_shell_session, shell_sessions
 from loa_mcp import mcp_manager
 from loa_skills import (
     activate_skill_command,
@@ -198,6 +209,9 @@ class SettingsScreen(Screen):
         self.skill_toggle_ids: dict[str, str] = {}
         self.editing_skill_name: str | None = None
         self.brain_entries: list[dict[str, object]] = []
+        self.brain_source_chat_id: str | None = None
+        self.brain_project_id: str | None = None
+        self.projects: list[dict[str, object]] = []
         self.cron_jobs: list[dict[str, object]] = []
         self.shell_sessions: list[dict[str, object]] = []
         self.editing_cron_job_id: str | None = None
@@ -208,7 +222,16 @@ class SettingsScreen(Screen):
         skills = list_user_skills(self.config.get("skill_states", {}))
         mcp_servers = self.config.get("mcp_servers", [])
         profile = load_about_me()
-        self.brain_entries = list_brain_entries()
+        chat_screen = self._current_chat_screen()
+        self.brain_source_chat_id = chat_screen.session["id"] if chat_screen else None
+        self.brain_project_id = (
+            chat_screen.session.get("project_id")
+            if chat_screen
+            else (get_active_project() or {}).get("id")
+        )
+        self.brain_entries = list_brain_entries(project_id=self.brain_project_id)
+        self.projects = list_projects()
+        active_project = get_active_project()
         self.cron_jobs = list_cron_jobs()
         self.mcp_toggle_ids = {
             str(server["name"]): f"mcp-toggle-{index}"
@@ -267,18 +290,23 @@ class SettingsScreen(Screen):
                                 yield Button("Save About Me", id="save_profile")
                         with TabPane("Brain / Memory", id="brain-settings"):
                             with VerticalScroll(classes="settings-tab-scroll"):
-                                yield Label("Local token search only; entries stay on this device.")
+                                yield Label(
+                                    "Local weighted-token search with explainable links; "
+                                    "entries stay on this device."
+                                )
                                 yield Input(placeholder="Search Brain entries", id="brain_search")
                                 yield ListView(
-                                    *[
+                                    *([
                                         ListItem(Static(
                                             f"[{entry['category']}] {entry['content']}",
                                             markup=False,
                                         ))
                                         for entry in self.brain_entries
-                                    ],
+                                    ] or [ListItem(Static("No Brain entries yet.", markup=False))]),
                                     id="brain_entries",
                                 )
+                                yield Button("Inspect selected memory", id="brain_inspect")
+                                yield Static("", id="brain_details")
                                 yield Input(placeholder="Memory text", id="brain_content")
                                 yield Input(value="fact", placeholder="Category", id="brain_category")
                                 yield Horizontal(
@@ -287,6 +315,42 @@ class SettingsScreen(Screen):
                                     id="brain_actions",
                                 )
                                 yield Label("", id="brain_status")
+                        with TabPane("Projects", id="project-settings"):
+                            with VerticalScroll(classes="settings-tab-scroll"):
+                                yield Label(
+                                    "Project spaces keep related chats and local context together."
+                                )
+                                yield ListView(
+                                    ListItem(Static(
+                                        "No project (global context)",
+                                        markup=False,
+                                    )),
+                                    *[
+                                        ListItem(Static(
+                                            f"{'[ACTIVE FOR NEW CHATS] ' if active_project and active_project['id'] == project['id'] else ''}"
+                                            f"{project['name']} | {project['directory'] or 'No folder'}\n"
+                                            f"{project['description']}",
+                                            markup=False,
+                                        ))
+                                        for project in self.projects
+                                    ],
+                                    id="project_spaces",
+                                )
+                                yield Input(placeholder="Project name", id="project_name")
+                                yield Input(
+                                    placeholder="Existing project folder (optional)",
+                                    id="project_directory",
+                                )
+                                yield TextArea("", id="project_description")
+                                yield Horizontal(
+                                    Button("Create project", id="project_create"),
+                                    Button("Edit selected", id="project_edit"),
+                                    Button("Save project details", id="project_update"),
+                                    Button("Use for new chats", id="project_activate"),
+                                    Button("Assign to current chat", id="project_assign"),
+                                    Button("Delete project", id="project_delete"),
+                                )
+                                yield Label("", id="project_status")
                         with TabPane("Cronjobs", id="cron-settings"):
                             with VerticalScroll(classes="settings-tab-scroll"):
                                 yield Label(
@@ -374,7 +438,13 @@ class SettingsScreen(Screen):
                                     "environment, and running processes between approved commands."
                                 )
                                 yield ListView(id="shell_sessions")
-                                yield Button("Refresh sessions", id="shell_sessions_refresh")
+                                yield Horizontal(
+                                    Button("Inspect selected", id="shell_sessions_inspect"),
+                                    Button("Terminate selected", id="shell_sessions_terminate"),
+                                    Button("Delete selected", id="shell_sessions_delete"),
+                                    Button("Refresh sessions", id="shell_sessions_refresh"),
+                                )
+                                yield Static("", id="shell_session_details")
                         with TabPane("Skills", id="skills-settings"):
                             with VerticalScroll(classes="settings-tab-scroll"):
                                 yield Label("Installed skill toggles:")
@@ -694,11 +764,23 @@ class SettingsScreen(Screen):
                 add_brain_entry(
                     self.query_one("#brain_content", Input).value,
                     self.query_one("#brain_category", Input).value or "fact",
+                    source="user",
+                    source_metadata={"method": "manual"},
+                    source_type="manual",
+                    source_chat_id=self.brain_source_chat_id,
+                    project_id=self.brain_project_id,
                 )
                 self.query_one("#brain_content", Input).value = ""
                 self._refresh_brain_entries()
             except (OSError, RuntimeError, ValueError) as error:
                 self.query_one("#brain_status", Label).update(str(error))
+            return
+        if event.button.id == "brain_inspect":
+            index = self.query_one("#brain_entries", ListView).index
+            if index is None or index >= len(self.brain_entries):
+                self.query_one("#brain_status", Label).update("Select a Brain entry first.")
+                return
+            self._show_brain_details(self.brain_entries[index])
             return
         if event.button.id == "brain_delete":
             index = self.query_one("#brain_entries", ListView).index
@@ -710,6 +792,108 @@ class SettingsScreen(Screen):
                 self._refresh_brain_entries()
             except (OSError, RuntimeError, ValueError) as error:
                 self.query_one("#brain_status", Label).update(str(error))
+            return
+        if event.button.id in {
+            "project_create", "project_edit", "project_update", "project_activate",
+            "project_assign", "project_delete",
+        }:
+            try:
+                project_index = self.query_one("#project_spaces", ListView).index
+                project = (
+                    self.projects[project_index - 1]
+                    if project_index is not None
+                    and project_index > 0
+                    and project_index - 1 < len(self.projects)
+                    else None
+                )
+                if event.button.id == "project_edit":
+                    if project is None:
+                        raise ValueError("Select a project first.")
+                    self.query_one("#project_name", Input).value = str(project["name"])
+                    self.query_one("#project_directory", Input).value = str(
+                        project["directory"]
+                    )
+                    self.query_one("#project_description", TextArea).text = str(
+                        project["description"]
+                    )
+                    self.query_one("#project_status", Label).update(
+                        "Edit the project details, then save them."
+                    )
+                    return
+                elif event.button.id == "project_create":
+                    project = create_project(
+                        self.query_one("#project_name", Input).value,
+                        self.query_one("#project_directory", Input).value,
+                        self.query_one("#project_description", TextArea).text,
+                    )
+                    set_active_project(str(project["id"]))
+                    self.query_one("#project_name", Input).value = ""
+                    self.query_one("#project_directory", Input).value = ""
+                    self.query_one("#project_description", TextArea).text = ""
+                elif event.button.id == "project_update":
+                    if project is None:
+                        raise ValueError("Select a project first.")
+                    chat_screen = self._current_chat_screen()
+                    if (
+                        chat_screen is not None
+                        and chat_screen.session.get("project_id") == project["id"]
+                        and chat_screen.busy
+                    ):
+                        raise ValueError("Wait for the chat operation to finish first.")
+                    updated = update_project(
+                        str(project["id"]),
+                        name=self.query_one("#project_name", Input).value,
+                        directory=self.query_one("#project_directory", Input).value,
+                        description=self.query_one("#project_description", TextArea).text,
+                    )
+                    if (
+                        chat_screen is not None
+                        and chat_screen.session.get("project_id") == updated["id"]
+                    ):
+                        chat_screen.load_session(
+                            load_chat_session(chat_screen.session["id"])
+                        )
+                    self.query_one("#project_name", Input).value = str(updated["name"])
+                elif event.button.id == "project_activate":
+                    set_active_project(str(project["id"]) if project else None)
+                elif event.button.id == "project_assign":
+                    chat_screen = next(
+                        (
+                            screen for screen in reversed(self.app.screen_stack)
+                            if isinstance(screen, ChatScreen)
+                        ),
+                        None,
+                    )
+                    if chat_screen is None:
+                        raise ValueError("Open a chat before assigning a project.")
+                    if chat_screen.busy:
+                        raise ValueError("Wait for the chat operation to finish first.")
+                    updated = assign_chat_project(
+                        chat_screen.session["id"],
+                        str(project["id"]) if project else None,
+                    )
+                    chat_screen.load_session(updated)
+                    self.brain_source_chat_id = updated["id"]
+                    self.brain_project_id = updated.get("project_id")
+                    self._refresh_brain_entries()
+                elif event.button.id == "project_delete":
+                    if project is None:
+                        raise ValueError("Select a project first.")
+                    project_id = str(project["id"])
+                    self.app.push_screen(
+                        ConfirmationScreen(
+                            f'Delete project "{project["name"]}"? Chats will be kept and memories will become global.'
+                        ),
+                        lambda confirmed: self._delete_project(project_id)
+                        if confirmed else None,
+                    )
+                    return
+                self._refresh_projects()
+                self.query_one("#project_status", Label).update(
+                    "Project settings updated."
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                self.query_one("#project_status", Label).update(str(error))
             return
         if event.button.id == "cron_create":
             try:
@@ -767,6 +951,46 @@ class SettingsScreen(Screen):
             return
         if event.button.id == "shell_sessions_refresh":
             self._refresh_shell_sessions()
+            return
+        if event.button.id in {
+            "shell_sessions_inspect",
+            "shell_sessions_terminate",
+            "shell_sessions_delete",
+        }:
+            index = self.query_one("#shell_sessions", ListView).index
+            if index is None or index >= len(self.shell_sessions):
+                self.query_one("#settings_error", Label).update(
+                    "Select a shell session first."
+                )
+                return
+            session_name = str(self.shell_sessions[index]["session_name"])
+            try:
+                if event.button.id == "shell_sessions_inspect":
+                    session = inspect_shell_session("read", session_name)
+                    if not isinstance(session, dict):
+                        raise RuntimeError("The shell session details are unavailable.")
+                    details = (
+                        f"Session: {session['session_name']} | {session['status']}\n"
+                        f"PID: {session.get('pid', 'N/A')} | "
+                        f"Working directory: {session.get('pwd') or 'Unavailable'}\n"
+                        f"Commands:\n" + "\n".join(session.get("commands", []))
+                        + f"\n\nRecent output:\n{session.get('output') or 'No output captured.'}"
+                    )
+                    self.query_one("#shell_session_details", Static).update(details)
+                elif event.button.id == "shell_sessions_terminate":
+                    shell_sessions.terminate(session_name)
+                    self.query_one("#shell_session_details", Static).update(
+                        f"Terminated shell session {session_name}."
+                    )
+                    self._refresh_shell_sessions()
+                else:
+                    shell_sessions.delete(session_name)
+                    self.query_one("#shell_session_details", Static).update(
+                        f"Deleted shell session {session_name}."
+                    )
+                    self._refresh_shell_sessions()
+            except (OSError, RuntimeError, ValueError) as error:
+                self.query_one("#settings_error", Label).update(str(error))
             return
         if event.button.id in {"cron_toggle", "cron_delete", "cron_run", "cron_history_button"}:
             index = self.query_one("#cron_jobs", ListView).index
@@ -1005,9 +1229,15 @@ class SettingsScreen(Screen):
 
     def _refresh_brain_entries(self, query: str = "") -> None:
         try:
-            self.brain_entries = list_brain_entries(query)
+            self.brain_entries = list_brain_entries(
+                query, project_id=self.brain_project_id
+            )
             list_view = self.query_one("#brain_entries", ListView)
             list_view.clear()
+            if not self.brain_entries:
+                list_view.append(ListItem(Static("No Brain entries found.", markup=False)))
+                self.query_one("#brain_details", Static).update("")
+                return
             list_view.extend(
                 ListItem(Static(
                     f"[{entry['category']}] {entry['content']}",
@@ -1020,6 +1250,102 @@ class SettingsScreen(Screen):
             )
         except (OSError, RuntimeError, ValueError) as error:
             self.query_one("#brain_status", Label).update(str(error))
+
+    def _current_chat_screen(self) -> ChatScreen | None:
+        return next(
+            (
+                screen for screen in reversed(self.app.screen_stack)
+                if isinstance(screen, ChatScreen)
+            ),
+            None,
+        )
+
+    def _show_brain_details(self, entry: dict[str, object]) -> None:
+        try:
+            details = [
+                f"[{entry['category']}] {entry['content']}",
+                f"Created: {entry['created_at']}",
+                f"Source: {entry.get('source_type') or 'Unknown'}",
+            ]
+            if entry.get("source_chat_id"):
+                details.append(f"Source chat ID: {entry['source_chat_id']}")
+            if entry.get("project_id"):
+                details.append(f"Project ID: {entry['project_id']}")
+            metadata = entry.get("source_metadata")
+            if isinstance(metadata, dict) and metadata:
+                details.append(
+                    "Source details: "
+                    + json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+                )
+            links = list_brain_links(str(entry["id"]))
+            if not links:
+                details.append("Related memories: none")
+            else:
+                details.append("Related memories:")
+                for link in links[:20]:
+                    related_id = (
+                        link["target_entry_id"]
+                        if link["source_entry_id"] == entry["id"]
+                        else link["source_entry_id"]
+                    )
+                    related = get_brain_entry(related_id)
+                    link_metadata = link["link_metadata"]
+                    shared_terms = link_metadata.get("shared_terms", [])
+                    explanation = (
+                        f" — shared terms: {', '.join(shared_terms)}"
+                        if shared_terms
+                        else ""
+                    )
+                    details.append(
+                        f"- [{link['relationship']}] {related['content']}{explanation}"
+                    )
+            self.query_one("#brain_details", Static).update("\n".join(details))
+        except (OSError, RuntimeError, ValueError) as error:
+            self.query_one("#brain_status", Label).update(str(error))
+
+    def _refresh_projects(self) -> None:
+        try:
+            self.projects = list_projects()
+            active = get_active_project()
+            list_view = self.query_one("#project_spaces", ListView)
+            list_view.clear()
+            list_view.append(ListItem(Static("No project (global context)", markup=False)))
+            list_view.extend(
+                ListItem(Static(
+                    f"{'[ACTIVE FOR NEW CHATS] ' if active and active['id'] == project['id'] else ''}"
+                    f"{project['name']} | {project['directory'] or 'No folder'}\n"
+                    f"{project['description']}",
+                    markup=False,
+                ))
+                for project in self.projects
+            )
+            if active is not None:
+                list_view.index = 1 + next(
+                    index for index, project in enumerate(self.projects)
+                    if project["id"] == active["id"]
+                )
+            elif self.projects:
+                list_view.index = 0
+        except (OSError, RuntimeError, ValueError) as error:
+            self.query_one("#project_status", Label).update(str(error))
+
+    def _delete_project(self, project_id: str) -> None:
+        try:
+            chat_screen = self._current_chat_screen()
+            if chat_screen and chat_screen.session.get("project_id") == project_id and chat_screen.busy:
+                raise ValueError("Wait for the chat operation to finish first.")
+            delete_project(project_id)
+            if chat_screen and chat_screen.session.get("project_id") == project_id:
+                chat_screen.load_session(load_chat_session(chat_screen.session["id"]))
+                self.brain_source_chat_id = chat_screen.session["id"]
+                self.brain_project_id = None
+                self._refresh_brain_entries()
+            self._refresh_projects()
+            self.query_one("#project_status", Label).update(
+                "Project deleted. Chats were kept and memories are now global."
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            self.query_one("#project_status", Label).update(str(error))
 
     def _refresh_cron_jobs(self) -> None:
         self.cron_jobs = list_cron_jobs()

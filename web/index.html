@@ -26,6 +26,7 @@
           <button id="home-continue-chat" class="quiet-button" type="button" disabled>
             Continue Last Chat
           </button>
+          <button id="home-projects" class="quiet-button" type="button">Projects</button>
           <button id="home-settings" class="quiet-button" type="button">Settings</button>
           <button id="home-hidden-chats" class="quiet-button" type="button">Hidden Chats</button>
           <button id="home-archived-chats" class="quiet-button" type="button">Archived Chats</button>
@@ -35,6 +36,38 @@
         <div id="home-recent-chats" class="home-recent-chats"></div>
         <p id="home-status" class="status" aria-live="polite"></p>
       </div>
+    </section>
+
+    <section id="projects-panel" class="settings-panel projects-panel" hidden
+      aria-labelledby="projects-heading">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">WORKSPACES</p>
+          <h2 id="projects-heading">Projects</h2>
+        </div>
+        <div class="projects-heading-actions">
+          <button id="projects-no-project" class="quiet-button" type="button">
+            Use No Project for new chats
+          </button>
+          <button id="projects-close" class="quiet-button" type="button">Home</button>
+        </div>
+      </div>
+      <p class="home-copy">View and manage projects, their chats, and project-specific conversations.</p>
+      <div id="projects-list" class="projects-list" aria-live="polite"></div>
+      <form id="projects-form" class="projects-form">
+        <h3 id="projects-form-heading">Create project</h3>
+        <label for="projects-name">Project name</label>
+        <input id="projects-name" autocomplete="off" required>
+        <label for="projects-directory">Project folder (optional)</label>
+        <input id="projects-directory" autocomplete="off" placeholder="~/Developer/example">
+        <label for="projects-description">Description</label>
+        <textarea id="projects-description" rows="3"></textarea>
+        <div class="prompt-actions">
+          <button id="projects-save" class="primary-button" type="submit">Create project</button>
+          <button id="projects-cancel-edit" class="quiet-button" type="button" hidden>Cancel edit</button>
+        </div>
+        <p id="projects-status" class="status" aria-live="polite"></p>
+      </form>
     </section>
 
     <section id="login-panel" class="login-panel" hidden>
@@ -62,6 +95,7 @@
         <nav class="settings-tabs" aria-label="Settings sections">
           <button type="button" class="settings-tab is-active" data-tab="general">General</button>
           <button type="button" class="settings-tab" data-tab="about-me">About Me</button>
+          <button type="button" class="settings-tab" data-tab="projects">Projects</button>
           <button type="button" class="settings-tab" data-tab="brain">Brain / Memory</button>
           <button type="button" class="settings-tab" data-tab="cronjobs">Cronjobs</button>
           <button type="button" class="settings-tab" data-tab="shell-sessions">Shell sessions</button>
@@ -115,9 +149,31 @@
             <p id="profile-status" class="status" aria-live="polite"></p>
           </div>
         </section>
+        <section class="settings-tab-panel" data-settings-panel="projects" hidden>
+          <h3>Project spaces</h3>
+          <p>Keep project chats and memory focused around a local folder and its description.</p>
+          <label for="project-selection">Project</label>
+          <select id="project-selection"></select>
+          <div class="prompt-actions">
+            <button id="project-activate" class="quiet-button" type="button">Use for new chats</button>
+            <button id="project-assign-chat" class="quiet-button" type="button">
+              Assign to current chat
+            </button>
+            <button id="project-update" class="quiet-button" type="button">Save project details</button>
+            <button id="project-delete" class="quiet-button" type="button">Delete project</button>
+          </div>
+          <label for="project-name">New project name</label>
+          <input id="project-name" autocomplete="off">
+          <label for="project-directory">Project folder (optional)</label>
+          <input id="project-directory" autocomplete="off" placeholder="~/Developer/example">
+          <label for="project-description">Description</label>
+          <textarea id="project-description" rows="3"></textarea>
+          <button id="project-create" class="primary-button" type="button">Create project</button>
+          <p id="project-status" class="status" aria-live="polite"></p>
+        </section>
         <section class="settings-tab-panel" data-settings-panel="brain" hidden>
           <h3>Brain / Memory</h3>
-          <p>Local token search only. Entries stay on this device.</p>
+          <p>Local weighted-token search with explainable links. Entries stay on this device.</p>
           <label for="brain-search">Search memories</label>
           <input id="brain-search" autocomplete="off" placeholder="Search facts and tokens">
           <div id="brain-entries" class="memory-list"></div>

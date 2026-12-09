@@ -82,10 +82,10 @@ class HiddenChatStorageTests(HiddenChatTestCase):
     def test_query_finds_short_unicode_terms_inside_long_messages(self):
         chat = loa_storage.new_chat_session()
         chat["messages"] = [
-            {"role": "user", "content": "x" * 3000 + " Zürich KI project"},
+            {"role": "user", "content": "x" * 3000 + " café search project"},
         ]
         loa_storage.save_chat_session(chat)
-        for query in ("Zürich", "KI"):
+        for query in ("café", "search"):
             result = loa_storage.recall_past_chat(query=query)
             self.assertIn(query, result)
             self.assertLessEqual(len(result), 1200)

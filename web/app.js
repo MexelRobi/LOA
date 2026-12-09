@@ -16,12 +16,25 @@ const elements = {
   homePanel: document.querySelector("#home-panel"),
   homeNewChat: document.querySelector("#home-new-chat"),
   homeContinueChat: document.querySelector("#home-continue-chat"),
+  homeProjects: document.querySelector("#home-projects"),
   homeHiddenChats: document.querySelector("#home-hidden-chats"),
   homeArchivedChats: document.querySelector("#home-archived-chats"),
   homeSettings: document.querySelector("#home-settings"),
   homeLogout: document.querySelector("#home-logout"),
   homeRecentChats: document.querySelector("#home-recent-chats"),
   homeStatus: document.querySelector("#home-status"),
+  projectsPanel: document.querySelector("#projects-panel"),
+  projectsNoProject: document.querySelector("#projects-no-project"),
+  projectsClose: document.querySelector("#projects-close"),
+  projectsList: document.querySelector("#projects-list"),
+  projectsForm: document.querySelector("#projects-form"),
+  projectsFormHeading: document.querySelector("#projects-form-heading"),
+  projectsName: document.querySelector("#projects-name"),
+  projectsDirectory: document.querySelector("#projects-directory"),
+  projectsDescription: document.querySelector("#projects-description"),
+  projectsSave: document.querySelector("#projects-save"),
+  projectsCancelEdit: document.querySelector("#projects-cancel-edit"),
+  projectsStatus: document.querySelector("#projects-status"),
   chatPanel: document.querySelector("#chat-panel"),
   activeChatTitle: document.querySelector("#active-chat-title"),
   chatUsage: document.querySelector("#chat-usage"),
@@ -119,6 +132,16 @@ const elements = {
   profileNotes: document.querySelector("#about-notes"),
   saveProfile: document.querySelector("#save-profile"),
   profileStatus: document.querySelector("#profile-status"),
+  projectSelection: document.querySelector("#project-selection"),
+  projectActivate: document.querySelector("#project-activate"),
+  projectAssignChat: document.querySelector("#project-assign-chat"),
+  projectUpdate: document.querySelector("#project-update"),
+  projectDelete: document.querySelector("#project-delete"),
+  projectName: document.querySelector("#project-name"),
+  projectDirectory: document.querySelector("#project-directory"),
+  projectDescription: document.querySelector("#project-description"),
+  projectCreate: document.querySelector("#project-create"),
+  projectStatus: document.querySelector("#project-status"),
   brainSearch: document.querySelector("#brain-search"),
   brainEntries: document.querySelector("#brain-entries"),
   brainContent: document.querySelector("#brain-content"),
@@ -188,6 +211,7 @@ let queueChatId = null;
 let defaultOllamaHost = "http://127.0.0.1:11434";
 let commandPending = false;
 let activeChatId = null;
+let currentChatProjectId = null;
 let selectedChatId = null;
 let hiddenChatsMode = false;
 let archivedChatsMode = false;
@@ -197,7 +221,11 @@ let imageProgressCard = null;
 let currentSkillStates = {};
 let currentSkillCommands = [];
 let editingSkillName = null;
+let projectEntries = [];
+let activeProjectId = null;
 let savedChatEntries = [];
+let selectedChatFiles = [];
+let editingProjectId = null;
 let editingCronJobId = null;
 let allowAll = false;
 let sessionPollGeneration = 0;
@@ -213,6 +241,7 @@ const copiedIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stro
 const menuIcons = {
   "home-new-chat": "M12 5v14M5 12h14",
   "home-continue-chat": "M4 12a8 8 0 1 0 3-6M4 4v5h5M12 8v5l3 2",
+  "home-projects": "M3 7h7l2 2h9v10H3zM3 7V5h7l2 2",
   "home-settings": "M12 3l2 2 3-.5 1 3 2 2-1 3 1 3-2 2-1 3-3-.5-2 2-2-2-3 .5-1-3-2-2 1-3-1-3 2-2 1-3 3 .5zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
   "home-hidden-chats": "M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6zM9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0M4 4l16 16",
   "home-archived-chats": "M3 5h18v4H3zM5 9v10h14V9M10 13h4",
@@ -255,6 +284,7 @@ const menuIcons = {
 const tabIcons = {
   general: "M4 7h16M4 17h16M8 4v6M16 14v6",
   "about-me": "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M5 20a7 7 0 0 1 14 0",
+  projects: "M3 7h7l2 2h9v10H3zM3 7V5h7l2 2",
   brain: "M12 5a4 4 0 0 0-7 3 4 4 0 0 0 0 7 4 4 0 0 0 7 4 4 4 0 0 0 7-4 4 4 0 0 0 0-7 4 4 0 0 0-7-3v14",
   cronjobs: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l4 2",
   "shell-sessions": "M4 5h16v14H4zM7 9l3 3-3 3M12 15h5",
@@ -997,9 +1027,16 @@ function renderQueue(queue = [], revision = null, force = false) {
 }
 
 function updateChatFileSelection() {
-  const files = [...elements.chatFiles.files];
-  elements.chatFileNames.textContent = files.map((file) => file.name).join(", ");
-  elements.clearChatFiles.hidden = files.length === 0;
+  selectedChatFiles.push(...elements.chatFiles.files);
+  elements.chatFiles.value = "";
+  elements.chatFileNames.textContent = selectedChatFiles.map((file) => file.name).join(", ");
+  elements.clearChatFiles.hidden = selectedChatFiles.length === 0;
+}
+
+function clearChatFileSelection() {
+  selectedChatFiles = [];
+  elements.chatFiles.value = "";
+  updateChatFileSelection();
 }
 
 function updateAllowAll(enabled) {
@@ -1067,10 +1104,7 @@ elements.addFileButton.addEventListener("click", () => {
   elements.chatFiles.click();
 });
 elements.chatFiles.addEventListener("change", updateChatFileSelection);
-elements.clearChatFiles.addEventListener("click", () => {
-  elements.chatFiles.value = "";
-  updateChatFileSelection();
-});
+elements.clearChatFiles.addEventListener("click", clearChatFileSelection);
 
 function selectSettingsTab(name) {
   for (const button of elements.settingsTabs.querySelectorAll("[data-tab]")) {
@@ -1092,6 +1126,7 @@ function showSettings(config, isSetup, openPanel = true) {
   }
   if (openPanel) {
     elements.settingsPanel.hidden = false;
+    elements.projectsPanel.hidden = true;
     elements.homePanel.hidden = true;
     elements.chatsPanel.hidden = true;
     elements.chatPanel.hidden = true;
@@ -1125,6 +1160,12 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.profileRoutines.value = profile.routines || "";
   elements.profileGoals.value = profile.goals || "";
   elements.profileNotes.value = profile.notes || "";
+  currentChatProjectId = config.current_chat_project_id || null;
+  renderProjects(
+    config.projects || [],
+    config.active_project || null,
+    currentChatProjectId || config.active_project?.id || "",
+  );
   renderBrainEntries(config.brain_entries || []);
   renderCronJobs(config.cron_jobs || []);
   selectSettingsTab("general");
@@ -1134,6 +1175,7 @@ function showSettings(config, isSetup, openPanel = true) {
   renderSkillControls(config.skills || []);
   if (isSetup) {
     elements.settingsPanel.hidden = false;
+    elements.projectsPanel.hidden = true;
     elements.homePanel.hidden = true;
     elements.chatPanel.hidden = true;
     elements.settingsToggle.hidden = true;
@@ -1170,6 +1212,8 @@ async function refreshHomeChats() {
   pinConfigured = result.pin_configured;
   savedChatEntries = result.chats || [];
   activeChatId = result.active_chat_id;
+  currentChatProjectId =
+    savedChatEntries.find((chat) => chat.id === activeChatId)?.project_id || null;
   elements.homeRecentChats.replaceChildren();
   elements.homeContinueChat.disabled = savedChatEntries.length === 0;
   if (!savedChatEntries.length) {
@@ -1208,12 +1252,14 @@ async function showHome() {
   readOnlyChat = false;
   sessionPollGeneration += 1;
   activeChatId = null;
+  currentChatProjectId = null;
   selectedChatId = null;
   commandPending = false;
   stopRequested = false;
   elements.messages.replaceChildren();
   elements.homePanel.hidden = !configured;
   elements.settingsPanel.hidden = true;
+  elements.projectsPanel.hidden = true;
   elements.chatsPanel.hidden = true;
   elements.chatPanel.hidden = true;
   elements.chatForm.hidden = true;
@@ -1225,6 +1271,140 @@ async function showHome() {
     } catch (error) {
       setStatus(elements.homeStatus, error.message);
     }
+  }
+}
+
+function renderProjectCards(projects, chats) {
+  elements.projectsList.replaceChildren();
+  if (!projects.length) {
+    const empty = document.createElement("p");
+    empty.className = "home-copy";
+    empty.textContent = "No projects yet. Create one below.";
+    elements.projectsList.append(empty);
+    return;
+  }
+
+  for (const project of projects) {
+    const card = document.createElement("article");
+    card.className = "project-card";
+    const heading = document.createElement("h3");
+    heading.textContent = project.name;
+    card.append(heading);
+
+    if (project.description) {
+      const description = document.createElement("p");
+      description.textContent = project.description;
+      card.append(description);
+    }
+    if (project.directory) {
+      const directory = document.createElement("p");
+      directory.className = "project-directory";
+      directory.textContent = project.directory;
+      card.append(directory);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "project-actions";
+    for (const [action, label, className] of [
+      ["new-chat", "New chat", "primary-button"],
+      ["activate", "Use for new chats", "quiet-button"],
+      ["manage", "Manage", "quiet-button"],
+      ["delete", "Delete", "quiet-button"],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.dataset.projectAction = action;
+      button.dataset.projectId = project.id;
+      button.textContent = label;
+      actions.append(button);
+    }
+    card.append(actions);
+
+    const projectChats = chats.filter((chat) => chat.project_id === project.id);
+    const chatsHeading = document.createElement("h4");
+    chatsHeading.textContent = `Chats (${projectChats.length})`;
+    card.append(chatsHeading);
+    if (!projectChats.length) {
+      const emptyChats = document.createElement("p");
+      emptyChats.className = "home-copy";
+      emptyChats.textContent = "No chats assigned yet.";
+      card.append(emptyChats);
+    } else {
+      const chatList = document.createElement("div");
+      chatList.className = "project-chat-list";
+      for (const chat of projectChats) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "home-chat-choice";
+        button.dataset.projectChatId = chat.id;
+        const title = document.createElement("strong");
+        title.textContent = chat.title;
+        const detail = document.createElement("small");
+        detail.textContent =
+          `${relativeChatTime(chat.updated_at)} · ${chat.message_count} messages${chat.archived ? " · archived" : ""}`;
+        button.append(title, detail);
+        chatList.append(button);
+      }
+      card.append(chatList);
+    }
+    elements.projectsList.append(card);
+  }
+}
+
+async function refreshProjectsPage(preferredProjectId = null) {
+  const [projectResult, currentChats, archivedChats] = await Promise.all([
+    api("/api/projects"),
+    api("/api/chats"),
+    api("/api/chats?archived=1"),
+  ]);
+  projectEntries = projectResult.projects || [];
+  activeProjectId = projectResult.active_project?.id || null;
+  renderProjects(
+    projectEntries,
+    projectResult.active_project || null,
+    preferredProjectId || currentChatProjectId || activeProjectId || "",
+  );
+  renderProjectCards(projectEntries, [
+    ...(currentChats.chats || []),
+    ...(archivedChats.chats || []),
+  ]);
+}
+
+function resetProjectEditor() {
+  editingProjectId = null;
+  elements.projectsFormHeading.textContent = "Create project";
+  elements.projectsName.value = "";
+  elements.projectsDirectory.value = "";
+  elements.projectsDescription.value = "";
+  elements.projectsSave.textContent = "Create project";
+  elements.projectsCancelEdit.hidden = true;
+}
+
+function editProjectOnPage(project) {
+  editingProjectId = project.id;
+  elements.projectsFormHeading.textContent = `Manage ${project.name}`;
+  elements.projectsName.value = project.name;
+  elements.projectsDirectory.value = project.directory || "";
+  elements.projectsDescription.value = project.description || "";
+  elements.projectsSave.textContent = "Save project";
+  elements.projectsCancelEdit.hidden = false;
+  elements.projectsForm.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function showProjects() {
+  elements.homePanel.hidden = true;
+  elements.settingsPanel.hidden = true;
+  elements.chatsPanel.hidden = true;
+  elements.chatPanel.hidden = true;
+  elements.projectsPanel.hidden = false;
+  elements.chatForm.hidden = true;
+  resetProjectEditor();
+  try {
+    await refreshProjectsPage();
+    setStatus(elements.projectsStatus, "");
+  } catch (error) {
+    setStatus(elements.projectsStatus, error.message);
   }
 }
 
@@ -1241,17 +1421,56 @@ function renderBrainEntries(entries) {
     const content = document.createElement("strong");
     content.textContent = entry.content;
     const meta = document.createElement("small");
-    meta.textContent = `${entry.category} · ${entry.created_at.slice(0, 10)}`;
+    meta.textContent = `${entry.category} · ${entry.created_at.slice(0, 10)} · ${entry.source_type || "legacy"}${entry.project_id ? " · project-specific" : ""}`;
     text.append(content, meta);
+    const details = document.createElement("button");
+    details.type = "button";
+    details.className = "quiet-button";
+    details.textContent = "Show source and links";
+    details.dataset.brainDetails = entry.id;
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "quiet-button always-icon-button";
     remove.textContent = "Delete";
     remove.dataset.deleteBrain = entry.id;
     addButtonIcon(remove, menuIcons["chat-delete"], "Delete memory");
-    row.append(text, remove);
+    row.append(text, details, remove);
     elements.brainEntries.append(row);
   }
+}
+
+function renderProjects(projects, activeProject, preferredProjectId = null) {
+  projectEntries = Array.isArray(projects) ? projects : [];
+  activeProjectId = activeProject?.id || null;
+  const selectedProjectId = elements.projectSelection.value;
+  elements.projectSelection.replaceChildren();
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "No project";
+  elements.projectSelection.append(none);
+  for (const project of projectEntries) {
+    const option = document.createElement("option");
+    option.value = project.id;
+    option.textContent = `${project.name}${project.id === activeProjectId ? " (active for new chats)" : ""}`;
+    elements.projectSelection.append(option);
+  }
+  const selectedProject = preferredProjectId !== null
+    ? preferredProjectId
+    : selectedProjectId || currentChatProjectId || activeProjectId || "";
+  elements.projectSelection.value = projectEntries.some(
+    (project) => project.id === selectedProject,
+  ) ? selectedProject : "";
+  const project = projectEntries.find(
+    (item) => item.id === elements.projectSelection.value,
+  );
+  elements.projectName.value = project?.name || "";
+  elements.projectDirectory.value = project?.directory || "";
+  elements.projectDescription.value = project?.description || "";
+  elements.projectActivate.disabled =
+    (elements.projectSelection.value || null) === activeProjectId;
+  elements.projectAssignChat.disabled = !activeChatId || readOnlyChat;
+  elements.projectUpdate.disabled = !elements.projectSelection.value;
+  elements.projectDelete.disabled = !elements.projectSelection.value;
 }
 
 function renderCronJobs(jobs) {
@@ -1762,6 +1981,8 @@ async function refreshChatList() {
   pinConfigured = result.pin_configured;
   savedChatEntries = result.chats;
   activeChatId = result.active_chat_id;
+  currentChatProjectId =
+    result.chats.find((chat) => chat.id === activeChatId)?.project_id || null;
   elements.savedChats.replaceChildren();
   for (const chat of result.chats) {
     const button = document.createElement("button");
@@ -1839,6 +2060,7 @@ async function showChats() {
     elements.chatPanel.hidden = true;
     elements.homePanel.hidden = true;
     elements.settingsPanel.hidden = true;
+    elements.projectsPanel.hidden = true;
     elements.chatsPanel.hidden = false;
     setStatus(elements.chatsStatus, "");
   } catch (error) {
@@ -1851,6 +2073,7 @@ function showChatTranscript(result) {
   if (typeof result.allow_all === "boolean") updateAllowAll(result.allow_all);
   updateChatUsage(result.usage, result.telemetry);
   activeChatId = result.active_chat_id;
+  currentChatProjectId = result.chat?.project_id || null;
   readOnlyChat = Boolean(result.read_only);
   if (!activeChatId) {
     void showHome();
@@ -1871,6 +2094,7 @@ function showChatTranscript(result) {
   }
   elements.chatsPanel.hidden = true;
   elements.settingsPanel.hidden = true;
+  elements.projectsPanel.hidden = true;
   elements.homePanel.hidden = true;
   elements.chatPanel.hidden = false;
   elements.chatForm.hidden = readOnlyChat;
@@ -1935,6 +2159,7 @@ async function pollSession(chatId) {
         displayedTranscriptStreaming = streamingAssistant;
       }
       if (result.chat?.title) elements.activeChatTitle.textContent = result.chat.title;
+      if (result.chat) currentChatProjectId = result.chat.project_id || null;
       setStatus(elements.connectionStatus, result.status || "");
       const pending = result.pending_approval || result.pending_action;
       if (pending) {
@@ -1974,6 +2199,7 @@ async function loadApplication() {
       if (linkPassword !== null) {
         elements.loginPanel.hidden = false;
         elements.homePanel.hidden = true;
+        elements.projectsPanel.hidden = true;
         elements.chatPanel.hidden = true;
         await signIn(linkPassword, true, auth.allow_http_auto_login === true);
         return;
@@ -1981,6 +2207,7 @@ async function loadApplication() {
     }
     elements.loginPanel.hidden = false;
     elements.homePanel.hidden = true;
+    elements.projectsPanel.hidden = true;
     elements.chatPanel.hidden = true;
     elements.chatForm.hidden = true;
     elements.settingsPanel.hidden = true;
@@ -2039,6 +2266,113 @@ elements.homeSettings.addEventListener("click", async () => {
     showSettings(await api("/api/config"), false);
   } catch (error) {
     setStatus(elements.homeStatus, error.message);
+  }
+});
+
+elements.homeProjects.addEventListener("click", () => {
+  void showProjects();
+});
+
+elements.projectsClose.addEventListener("click", () => {
+  void showHome();
+});
+
+elements.projectsNoProject.addEventListener("click", async () => {
+  elements.projectsNoProject.disabled = true;
+  try {
+    await api("/api/projects", { action: "activate", project_id: null });
+    await refreshProjectsPage();
+    setStatus(elements.projectsStatus, "New chats will not use a project.");
+  } catch (error) {
+    setStatus(elements.projectsStatus, error.message);
+  } finally {
+    elements.projectsNoProject.disabled = false;
+  }
+});
+
+elements.projectsCancelEdit.addEventListener("click", () => {
+  resetProjectEditor();
+  setStatus(elements.projectsStatus, "");
+});
+
+elements.projectsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const action = editingProjectId ? "update" : "create";
+  const payload = {
+    action,
+    name: elements.projectsName.value,
+    directory: elements.projectsDirectory.value,
+    description: elements.projectsDescription.value,
+  };
+  if (editingProjectId) payload.project_id = editingProjectId;
+  setStatus(elements.projectsStatus, action === "create" ? "Creating project..." : "Saving project...");
+  try {
+    const result = await api("/api/projects", payload);
+    const projectId = result.project?.id || editingProjectId;
+    if (action === "create" && projectId) {
+      await api("/api/projects", { action: "activate", project_id: projectId });
+    }
+    resetProjectEditor();
+    await refreshProjectsPage(projectId);
+    setStatus(
+      elements.projectsStatus,
+      action === "create" ? "Project created and selected for new chats." : "Project saved.",
+    );
+  } catch (error) {
+    setStatus(elements.projectsStatus, error.message);
+  }
+});
+
+elements.projectsList.addEventListener("click", async (event) => {
+  const chatButton = event.target.closest("button[data-project-chat-id]");
+  if (chatButton) {
+    try {
+      showChatTranscript(await api("/api/chats", {
+        action: "open",
+        chat_id: chatButton.dataset.projectChatId,
+      }));
+    } catch (error) {
+      setStatus(elements.projectsStatus, error.message);
+    }
+    return;
+  }
+
+  const button = event.target.closest("button[data-project-action]");
+  if (!button) return;
+  const project = projectEntries.find((item) => item.id === button.dataset.projectId);
+  if (!project) return;
+  try {
+    switch (button.dataset.projectAction) {
+      case "new-chat":
+        showChatTranscript(await api("/api/chats", {
+          action: "new",
+          project_id: project.id,
+        }));
+        selectedChatId = activeChatId;
+        break;
+      case "activate":
+        await api("/api/projects", { action: "activate", project_id: project.id });
+        await refreshProjectsPage(project.id);
+        setStatus(elements.projectsStatus, `${project.name} is selected for new chats.`);
+        break;
+      case "manage":
+        editProjectOnPage(project);
+        setStatus(elements.projectsStatus, "");
+        break;
+      case "delete":
+        if (!window.confirm(
+          `Delete project "${project.name}"? Chats will be kept and unassigned. Its memories will become global.`,
+        )) return;
+        await api("/api/projects", { action: "delete", project_id: project.id });
+        if (editingProjectId === project.id) resetProjectEditor();
+        await refreshProjectsPage();
+        setStatus(elements.projectsStatus, "Project deleted. Its chats were kept and unassigned.");
+        break;
+      default:
+        break;
+    }
+  } catch (error) {
+    setStatus(elements.projectsStatus, error.message);
   }
 });
 
@@ -2271,6 +2605,105 @@ elements.saveProfile.addEventListener("click", async () => {
   }
 });
 
+elements.projectCreate.addEventListener("click", async () => {
+  setStatus(elements.projectStatus, "Creating project...");
+  try {
+    const result = await api("/api/projects", {
+      action: "create",
+      name: elements.projectName.value,
+      directory: elements.projectDirectory.value,
+      description: elements.projectDescription.value,
+    });
+    const project = result.project;
+    await api("/api/projects", { action: "activate", project_id: project.id });
+    elements.projectName.value = "";
+    elements.projectDirectory.value = "";
+    elements.projectDescription.value = "";
+    const updated = await api("/api/projects");
+    renderProjects(updated.projects, updated.active_project, project.id);
+    setStatus(elements.projectStatus, `Created ${project.name} and selected it for new chats.`);
+  } catch (error) {
+    setStatus(elements.projectStatus, error.message);
+  }
+});
+
+elements.projectSelection.addEventListener("change", () => {
+  const project = projectEntries.find(
+    (item) => item.id === elements.projectSelection.value,
+  );
+  elements.projectName.value = project?.name || "";
+  elements.projectDirectory.value = project?.directory || "";
+  elements.projectDescription.value = project?.description || "";
+  elements.projectUpdate.disabled = !project;
+  elements.projectDelete.disabled = !project;
+});
+
+elements.projectUpdate.addEventListener("click", async () => {
+  const projectId = elements.projectSelection.value;
+  if (!projectId) return;
+  try {
+    const result = await api("/api/projects", {
+      action: "update",
+      project_id: projectId,
+      name: elements.projectName.value,
+      directory: elements.projectDirectory.value,
+      description: elements.projectDescription.value,
+    });
+    renderProjects(result.projects, result.active_project, projectId);
+    setStatus(elements.projectStatus, "Project details saved.");
+  } catch (error) {
+    setStatus(elements.projectStatus, error.message);
+  }
+});
+
+elements.projectActivate.addEventListener("click", async () => {
+  try {
+    const projectId = elements.projectSelection.value || null;
+    const result = await api("/api/projects", {
+      action: "activate",
+      project_id: projectId,
+    });
+    renderProjects(result.projects, result.active_project);
+    setStatus(elements.projectStatus, "New chats will use the selected project.");
+  } catch (error) {
+    setStatus(elements.projectStatus, error.message);
+  }
+});
+
+elements.projectAssignChat.addEventListener("click", async () => {
+  if (!activeChatId || readOnlyChat) {
+    return;
+  }
+  try {
+    await api("/api/projects", {
+      action: "assign_chat",
+      chat_id: activeChatId,
+      project_id: elements.projectSelection.value || null,
+    });
+    setStatus(elements.projectStatus, "Project assigned to the current chat.");
+  } catch (error) {
+    setStatus(elements.projectStatus, error.message);
+  }
+});
+
+elements.projectDelete.addEventListener("click", async () => {
+  const projectId = elements.projectSelection.value;
+  const project = projectEntries.find((item) => item.id === projectId);
+  if (!project || !window.confirm(`Delete project "${project.name}"? Chats will be kept and unassigned. Its memories will become global.`)) {
+    return;
+  }
+  try {
+    const result = await api("/api/projects", {
+      action: "delete",
+      project_id: projectId,
+    });
+    renderProjects(result.projects, result.active_project);
+    setStatus(elements.projectStatus, "Project deleted. Chats were kept and memories are now global.");
+  } catch (error) {
+    setStatus(elements.projectStatus, error.message);
+  }
+});
+
 elements.brainSearch.addEventListener("input", async () => {
   try {
     const result = await api(`/api/brain?q=${encodeURIComponent(elements.brainSearch.value)}`);
@@ -2298,6 +2731,43 @@ elements.brainAdd.addEventListener("click", async () => {
 
 elements.brainEntries.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-delete-brain]");
+  const detailsButton = event.target.closest("[data-brain-details]");
+  if (detailsButton) {
+    try {
+      const result = await api(`/api/brain?id=${encodeURIComponent(detailsButton.dataset.brainDetails)}`);
+      const { entry, links } = result;
+      const source = entry.source_type || "Unknown";
+      const lines = [
+        `Created: ${entry.created_at}`,
+        `Source: ${source}`,
+      ];
+      if (entry.source_chat_id) lines.push(`Source chat ID: ${entry.source_chat_id}`);
+      if (entry.project_id) lines.push(`Project ID: ${entry.project_id}`);
+      if (entry.source_metadata && Object.keys(entry.source_metadata).length) {
+        lines.push(`Source details: ${JSON.stringify(entry.source_metadata)}`);
+      }
+      if (!links.length) {
+        lines.push("Related memories: none");
+      } else {
+        lines.push("Related memories:");
+        for (const link of links) {
+          const sharedTerms = link.link_metadata?.shared_terms || [];
+          const reason = sharedTerms.length ? ` — shared terms: ${sharedTerms.join(", ")}` : "";
+          lines.push(`- [${link.relationship}] ${link.entry.content}${reason}`);
+        }
+      }
+      const details = document.createElement("small");
+      details.className = "memory-details";
+      details.textContent = lines.join("\n");
+      const row = detailsButton.closest(".memory-entry");
+      const existing = row.querySelector(".memory-details");
+      if (existing) existing.remove();
+      row.append(details);
+    } catch (error) {
+      setStatus(elements.brainStatus, error.message);
+    }
+    return;
+  }
   if (!button) {
     return;
   }
@@ -2829,10 +3299,10 @@ elements.chatForm.addEventListener("submit", async (event) => {
   setStatus(elements.connectionStatus, "Thinking...");
   try {
     const attachments = [];
-    if (elements.chatFiles.files.length > 12) {
+    if (selectedChatFiles.length > 12) {
       throw new Error("Attach no more than 12 files per message.");
     }
-    for (const file of elements.chatFiles.files) {
+    for (const file of selectedChatFiles) {
       if (file.size > 8000000) {
         throw new Error(`${file.name} must be at most 8 MB.`);
       }
@@ -2855,8 +3325,7 @@ elements.chatForm.addEventListener("submit", async (event) => {
     }
     if (stopRequested) return;
     const result = await api("/api/chat", { chat_id: activeChatId, message, attachments });
-    elements.chatFiles.value = "";
-    updateChatFileSelection();
+    clearChatFileSelection();
     if (result.chat_id) activeChatId = result.chat_id;
     if (stopRequested) await api("/api/break-loop", { chat_id: activeChatId });
     void pollSession(activeChatId);
@@ -3016,6 +3485,7 @@ elements.logoutButton.addEventListener("click", async () => {
     elements.messages.replaceChildren();
     elements.loginPanel.hidden = false;
     elements.homePanel.hidden = true;
+    elements.projectsPanel.hidden = true;
     elements.chatPanel.hidden = true;
     elements.settingsPanel.hidden = true;
     elements.chatsPanel.hidden = true;
