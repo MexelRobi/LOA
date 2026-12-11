@@ -121,6 +121,11 @@
             type="number" min="0" step="1" required aria-describedby="context-compaction-help">
           <p id="context-compaction-help">Compacts older history when the estimated prompt exceeds this limit. Use 0 for the default of 30,000 tokens.</p>
           <label class="menu-icons-option">
+            <input id="mcp-lazy-loading" type="checkbox">
+            Load MCP tools on demand
+          </label>
+          <p>Expose MCP server tools only after the assistant activates that server.</p>
+          <label class="menu-icons-option">
             <input id="menu-icons" type="checkbox">
             Always use menu icons
           </label>

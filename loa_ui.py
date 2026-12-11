@@ -2491,6 +2491,7 @@ class ChatScreen(Screen):
         return build_system_prompt(
             self.session["id"],
             self.config.get("skill_states", {}),
+            mcp_servers=self.config.get("mcp_servers", []),
         )
 
     def _handle_skills_command(self, text: str) -> None:

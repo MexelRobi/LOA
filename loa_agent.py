@@ -161,6 +161,7 @@ SUPPORTED_TOOL_NAMES = {
     "cron_job",
     "generate_image",
     "load_skill",
+    "activate_mcp_tools",
 }
 TOOL_CALL_BLOCK = re.compile(
     r"<tool_call>(.*?)</tool_call>",
@@ -660,6 +661,28 @@ TOOLS = [
                     },
                 },
                 "required": ["prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "activate_mcp_tools",
+            "description": (
+                "Activate schemas for enabled MCP servers so their tools can be used "
+                "in the next step. This only exposes tool definitions and does not "
+                "call a server or require approval."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "servers": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Enabled MCP server names from the system prompt catalog.",
+                    },
+                },
+                "required": ["servers"],
             },
         },
     },
@@ -1477,7 +1500,10 @@ def _request_assistant_message(
         system_message = {
             "role": "system",
             "content": build_system_prompt(
-                active_chat_id, config.get("skill_states", {}), compact_tools=compact_tools,
+                active_chat_id,
+                config.get("skill_states", {}),
+                compact_tools=compact_tools,
+                mcp_servers=config.get("mcp_servers", []),
             ),
         }
         system_index = next(
@@ -2043,11 +2069,16 @@ def _compact_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "Event settings: folder_change uses path, pattern, operations (create, modify, delete, rename); "
                     "folder_new_file is legacy create-only; device_connected uses match; webhook uses event_name."
                 )
-    return compact
+    return sorted(
+        compact,
+        key=lambda tool: str(
+            (tool.get("function") or {}).get("name", "")
+        ),
+    )
 
 
 def runtime_tool_catalog(names_only: bool = False) -> str:
-    """Describe every tool currently exposed to the assistant."""
+    """Describe built-in and skill tools without expanding MCP tool schemas."""
     catalog: list[str] = []
     for schema in TOOLS:
         function = schema.get("function")
@@ -2055,9 +2086,29 @@ def runtime_tool_catalog(names_only: bool = False) -> str:
             continue
         name = function.get("name")
         description = function.get("description")
-        if isinstance(name, str) and isinstance(description, str):
+        if (
+            isinstance(name, str)
+            and name not in MCP_TOOL_NAMES
+            and isinstance(description, str)
+        ):
             catalog.append(f"- {name}:" if names_only else f"- {name}: {description}")
     return "\n".join(catalog)
+
+
+def _tools_for_mcp_servers(active_mcp_servers: set[str]) -> list[dict[str, Any]]:
+    """Select built-in and skill schemas plus schemas for the active MCP servers."""
+    return [
+        schema
+        for schema in TOOLS
+        if schema.get("function", {}).get("name") not in MCP_TOOL_NAMES
+        or (
+            (info := mcp_manager.tool_info(
+                str(schema.get("function", {}).get("name", ""))
+            ))
+            is not None
+            and info[0] in active_mcp_servers
+        )
+    ]
 
 
 def read_text_file(path: str, start_line: int = 1, end_line: int = 200) -> str:
@@ -2437,6 +2488,18 @@ def get_assistant_reply(
 
     active_project = project_context_for_chat(active_chat_id)
     brain_project_id = active_project["id"] if active_project is not None else None
+    enabled_mcp_servers = {
+        server["name"]
+        for server in config.get("mcp_servers", [])
+        if isinstance(server, dict)
+        and server.get("enabled") is True
+        and isinstance(server.get("name"), str)
+    }
+    active_mcp_servers = (
+        set()
+        if config.get("mcp_lazy_loading", True) is not False
+        else enabled_mcp_servers.copy()
+    )
     sources: list[dict[str, str]] = []
     tasks: list[dict[str, str]] = []
     tools_enabled = True
@@ -2518,6 +2581,7 @@ def get_assistant_reply(
                 on_token=on_token,
                 track_usage=True,
                 compact_history=compact_history,
+                tools_override=_tools_for_mcp_servers(active_mcp_servers),
                 **({"scheduled": True} if scheduled else {}),
             )
             compact_history = False
@@ -2749,6 +2813,9 @@ def get_assistant_reply(
                 break
             _check_cancellation(cancellation)
             name, arguments = _tool_function(call)
+            server_info = mcp_manager.tool_info(name)
+            if server_info is not None:
+                active_mcp_servers.add(server_info[0])
             call_key = _tool_call_key(name, arguments)
             if not scheduled and recent_calls[-8:].count(call_key) >= 2:
                 blocked_calls += 1
@@ -2790,7 +2857,37 @@ def get_assistant_reply(
                     }
                 )
                 continue
-            if name == "load_skill":
+            if name == "activate_mcp_tools":
+                servers = arguments.get("servers")
+                if (
+                    not isinstance(servers, list)
+                    or not servers
+                    or any(not isinstance(server, str) or not server for server in servers)
+                ):
+                    result = "Error: Provide one or more enabled MCP server names."
+                else:
+                    requested_servers = set(servers)
+                    unavailable = requested_servers - enabled_mcp_servers
+                    if unavailable:
+                        result = (
+                            "Error: MCP server is not enabled: "
+                            + ", ".join(sorted(unavailable))
+                        )
+                    else:
+                        active_mcp_servers.update(requested_servers)
+                        result = (
+                            "Activated MCP tools for: "
+                            + ", ".join(sorted(requested_servers))
+                        )
+                _append_readonly_task(
+                    history,
+                    tasks,
+                    name,
+                    arguments,
+                    "Activated MCP tools",
+                    result,
+                )
+            elif name == "load_skill":
                 skill_name = arguments.get("name")
                 try:
                     if tainted_context:
@@ -4079,6 +4176,7 @@ def run_scheduled_prompt(config: AssistantConfig, job: dict[str, Any]) -> str:
             "role": "system",
             "content": build_system_prompt(
                 skill_states=config.get("skill_states", {}),
+                mcp_servers=config.get("mcp_servers", []),
             ),
         },
         {"role": "user", "content": prompt},

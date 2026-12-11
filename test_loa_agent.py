@@ -215,7 +215,9 @@ class RuntimeContextTests(unittest.TestCase):
             ):
                 prompt = loa_config.build_system_prompt(active_chat_id="active-chat")
                 compact_prompt = loa_config.build_system_prompt(
-                    active_chat_id="active-chat", compact_tools=True
+                    active_chat_id="active-chat",
+                    compact_tools=True,
+                    mcp_servers=[{"name": "test", "enabled": True}],
                 )
 
         self.assertTrue(prompt.startswith(loa_config.DEFAULT_PROMPT))
@@ -223,7 +225,12 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertIn("Reply in the user's preferred language", prompt)
         self.assertRegex(
             prompt,
-            r"Current local date and time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
+            r"Current local date and time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}",
+        )
+        self.assertIn(loa_config.SECURITY_DIRECTIVE, prompt)
+        self.assertLess(
+            prompt.index(loa_config.SECURITY_DIRECTIVE),
+            prompt.index("Current runtime environment:"),
         )
         for tool_name in (
             "propose_shell_command",
@@ -238,11 +245,13 @@ class RuntimeContextTests(unittest.TestCase):
             "remember_brain",
             "forget_brain",
             "cron_job",
+            "activate_mcp_tools",
             "local_skill_action",
-            "remote_lookup",
         ):
             with self.subTest(tool_name=tool_name):
                 self.assertIn(f"- {tool_name}:", prompt)
+        self.assertNotIn("- remote_lookup:", prompt)
+        self.assertIn("- test: Access tools provided by the test MCP server.", compact_prompt)
         self.assertIn("only when the user's request is directly related", prompt)
         self.assertIn("Installed user skills:", prompt)
         self.assertIn("Use concise language.", prompt)
@@ -255,6 +264,118 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertIn("search with recall_brain for matches", compact_prompt)
         self.assertIn("Saved chat directory:", compact_prompt)
         self.assertIn("inspect the persisted chat JSON", compact_prompt)
+
+    def test_mcp_schemas_activate_only_when_requested_during_the_turn(self):
+        config = loa_config.default_config()
+        config["mcp_servers"] = [{"name": "test", "enabled": True}]
+        mcp_schema = {
+            "type": "function",
+            "function": {
+                "name": "mcp_test_read_echo",
+                "description": "Read from the test server.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+        activate_call = {
+            "tool_calls": [{
+                "function": {
+                    "name": "activate_mcp_tools",
+                    "arguments": {"servers": ["test"]},
+                },
+            }],
+        }
+        captured_requests = []
+
+        def request(*_args, **kwargs):
+            captured_requests.append(kwargs)
+            return activate_call if len(captured_requests) == 1 else {
+                "content": "Finished.",
+            }, True
+
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent.mcp_manager.tool_info", return_value=("test", "read_echo")),
+            patch.object(loa_agent, "MCP_TOOL_NAMES", {"mcp_test_read_echo"}),
+            patch.object(
+                loa_agent,
+                "SUPPORTED_TOOL_NAMES",
+                loa_agent.SUPPORTED_TOOL_NAMES | {"mcp_test_read_echo"},
+            ),
+            patch.object(
+                loa_agent,
+                "TOOLS",
+                [*loa_agent.BASE_TOOLS, mcp_schema],
+            ),
+            patch("loa_agent._request_assistant_message", side_effect=request),
+        ):
+            reply = loa_agent.get_assistant_reply(
+                config,
+                [{"role": "user", "content": "Use the test server."}],
+            )
+
+        first_names = {
+            item["function"]["name"]
+            for item in captured_requests[0]["tools_override"]
+        }
+        second_names = {
+            item["function"]["name"]
+            for item in captured_requests[1]["tools_override"]
+        }
+        self.assertIn("activate_mcp_tools", first_names)
+        self.assertNotIn("mcp_test_read_echo", first_names)
+        self.assertIn("mcp_test_read_echo", second_names)
+        self.assertEqual(reply["text"], "Finished.")
+        self.assertTrue(any(
+            "Activated MCP tools for: test" in str(message.get("content", ""))
+            for message in reply["history"]
+        ))
+
+    def test_tool_definitions_are_sorted_by_name(self):
+        definitions = [
+            {"type": "function", "function": {"name": name, "parameters": {}}}
+            for name in ("z_tool", "a_tool", "m_tool")
+        ]
+        ordered = loa_agent._compact_tools(definitions)
+        self.assertEqual(
+            [item["function"]["name"] for item in ordered],
+            ["a_tool", "m_tool", "z_tool"],
+        )
+        self.assertEqual(ordered, loa_agent._compact_tools(definitions))
+
+    def test_disabling_lazy_loading_includes_all_enabled_server_schemas(self):
+        config = loa_config.default_config()
+        config["mcp_servers"] = [{"name": "test", "enabled": True}]
+        config["mcp_lazy_loading"] = False
+        mcp_schema = {
+            "type": "function",
+            "function": {
+                "name": "mcp_test_read_echo",
+                "description": "Read from the test server.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent.mcp_manager.tool_info", return_value=("test", "read_echo")),
+            patch.object(loa_agent, "MCP_TOOL_NAMES", {"mcp_test_read_echo"}),
+            patch.object(loa_agent, "TOOLS", [*loa_agent.BASE_TOOLS, mcp_schema]),
+            patch(
+                "loa_agent._request_assistant_message",
+                return_value=({"content": "Finished."}, True),
+            ) as request,
+        ):
+            loa_agent.get_assistant_reply(
+                config,
+                [{"role": "user", "content": "Use the test server."}],
+            )
+
+        tool_names = {
+            item["function"]["name"]
+            for item in request.call_args.kwargs["tools_override"]
+        }
+        self.assertIn("mcp_test_read_echo", tool_names)
 
     def test_current_chat_recall_targets_the_active_chat(self):
         tool_response = {

@@ -71,6 +71,17 @@ _PATH_ARGUMENT_NAMES = frozenset(
 )
 _PLAYWRIGHT_PACKAGE = "@playwright/mcp"
 _MCP_SHUTDOWN_TIMEOUT = 5.0
+_MCP_SERVER_SUMMARIES = {
+    "apple-music": "Search and control Apple Music.",
+    "blitz-iphone": "Inspect and control connected Blitz iPhone devices.",
+    "context7": "Retrieve current library and framework documentation.",
+    "github": "Search and manage GitHub repositories, issues, and pull requests.",
+    "macos-mcp": "Read macOS system and application information and control supported apps.",
+    "playwright": "Browse and interact with web pages.",
+    "serena": "Explore and edit code repositories using language-aware tools.",
+    "whatsapp": "Read and manage WhatsApp conversations and contacts.",
+    "wikipedia": "Search and retrieve Wikipedia articles.",
+}
 # MCP creates a separate process group; its watchdog stops that group on LOA shutdown.
 _MCP_PARENT_WATCHDOG = """
 owner=$1
@@ -171,6 +182,21 @@ def is_sensitive_path(path_value: str) -> bool:
             ):
                 return True
     return False
+
+
+def format_mcp_server_catalog(servers: list[dict[str, Any]]) -> str:
+    """Return one concise description for each enabled MCP server."""
+    catalog = []
+    for server in servers:
+        name = server.get("name")
+        if server.get("enabled") is not True or not isinstance(name, str) or not name:
+            continue
+        summary = _MCP_SERVER_SUMMARIES.get(
+            name,
+            f"Access tools provided by the {name} MCP server.",
+        )
+        catalog.append(f"- {name}: {summary}")
+    return "\n".join(sorted(catalog, key=str.casefold))
 
 
 class MCPManager:

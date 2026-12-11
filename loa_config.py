@@ -15,6 +15,7 @@ class AssistantConfig(TypedDict):
     model: str
     prompt: str
     ollama_host: str
+    mcp_lazy_loading: bool
     image_gen: dict[str, object]
     mcp_servers: list[dict[str, object]]
     skill_states: dict[str, bool]
@@ -134,16 +135,25 @@ def build_system_prompt(
     active_chat_id: str | None = None,
     skill_states: dict[str, bool] | None = None,
     compact_tools: bool = False,
+    mcp_servers: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Append the current runtime context to LOA's fixed base prompt."""
+    """Append dynamic runtime context after LOA's fixed base instructions."""
     from loa_storage import build_chat_catalog, chats_directory_path
     from loa_projects import project_context_for_chat
 
-    prompt = (
+    static_prompt = (
         f"{DEFAULT_PROMPT.rstrip()}\n\n{NATURAL_BEHAVIOR_DIRECTIVE}\n\n"
-        f"{CONTEXT_AWARENESS_DIRECTIVE}\n\n"
+        f"{CONTEXT_AWARENESS_DIRECTIVE}\n\n{SECURITY_DIRECTIVE}"
+    )
+    if mcp_servers is None:
+        from loa_mcp import mcp_manager
+
+        mcp_servers = mcp_manager.statuses()
+    from loa_mcp import format_mcp_server_catalog
+
+    dynamic_context = (
         "Current runtime environment:\n"
-        f"- Current local date and time: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
+        f"- Current local date and time: {datetime.now().astimezone().isoformat(timespec='minutes')}\n"
         f"- Operating system: {platform.system()}\n"
         f"- Machine architecture: {platform.machine()}\n"
         f"- Working directory: {os.getcwd()}\n"
@@ -163,7 +173,7 @@ def build_system_prompt(
             project_details.append(f"- Project root: {project['directory']}")
         if project["description"]:
             project_details.append(f"- Description: {project['description']}")
-        prompt += (
+        dynamic_context += (
             "\nActive project space:\n"
             + "\n".join(project_details)
             + "\nUse this project's root as the primary location for project-specific "
@@ -175,9 +185,15 @@ def build_system_prompt(
 
         tool_catalog = runtime_tool_catalog()
         tool_context = (
-            "\n\nAll currently available tools, including MCP and enabled skill tools:\n"
+            "\n\nAvailable built-in and enabled skill tools:\n"
             f"{tool_catalog or '(No tools are currently available.)'}"
         )
+    mcp_catalog = format_mcp_server_catalog(mcp_servers)
+    mcp_context = (
+        "\n\nEnabled MCP servers (activate a server's tools with "
+        "activate_mcp_tools):\n"
+        f"{mcp_catalog or '(No enabled MCP servers.)'}"
+    )
     from loa_brain import about_me_context
 
     profile = about_me_context()
@@ -229,13 +245,11 @@ def build_system_prompt(
         "use recall_brain to search older memories):\n"
         f"{memory_context or '(No saved Brain memories.)'}"
     )
-    complete_prompt = (
-        f"{prompt}{tool_context}{profile_context}{skill_context}{memories_section}\n\n"
+    dynamic_context += (
+        f"{tool_context}{mcp_context}{profile_context}{skill_context}{memories_section}\n\n"
         f"{build_chat_catalog(active_chat_id)}"
     )
-    if not complete_prompt.rstrip().endswith(SECURITY_DIRECTIVE):
-        complete_prompt = f"{complete_prompt.rstrip()}\n\n{SECURITY_DIRECTIVE}"
-    return complete_prompt
+    return f"{static_prompt}\n\n{dynamic_context.rstrip()}"
 
 
 def default_config() -> AssistantConfig:
@@ -245,6 +259,7 @@ def default_config() -> AssistantConfig:
         "model": DEFAULT_MODEL,
         "prompt": DEFAULT_PROMPT,
         "ollama_host": default_ollama_host(),
+        "mcp_lazy_loading": True,
         "image_gen": deepcopy(DEFAULT_IMAGE_GEN_CONFIG),
         "mcp_servers": deepcopy(DEFAULT_MCP_SERVERS),
         "skill_states": {},

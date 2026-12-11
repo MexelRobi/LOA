@@ -92,6 +92,7 @@ const elements = {
   ollamaHost: document.querySelector("#ollama-host"),
   modelUsage: document.querySelector("#model-usage"),
   contextCompactionThreshold: document.querySelector("#context-compaction-threshold"),
+  mcpLazyLoading: document.querySelector("#mcp-lazy-loading"),
   menuIcons: document.querySelector("#menu-icons"),
   imageGenEnabled: document.querySelector("#image-gen-enabled"),
   imageGenProvider: document.querySelector("#image-gen-provider"),
@@ -1137,6 +1138,7 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.ollamaHost.value = config.ollama_host || defaultOllamaHost;
   elements.modelUsage.value = JSON.stringify(config.model_usage || {}, null, 2);
   elements.contextCompactionThreshold.value = config.context_compaction_threshold_tokens;
+  elements.mcpLazyLoading.checked = config.mcp_lazy_loading !== false;
   elements.menuIcons.checked = config.menu_icons === true;
   setAlwaysMenuIcons(elements.menuIcons.checked);
   elements.ollamaHost.placeholder = defaultOllamaHost;
@@ -3024,6 +3026,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       menu_icons: elements.menuIcons.checked,
       model_usage: modelUsage,
       context_compaction_threshold_tokens: threshold,
+      mcp_lazy_loading: elements.mcpLazyLoading.checked,
     });
     currentSkillStates = skillStates;
     setAlwaysMenuIcons(elements.menuIcons.checked);

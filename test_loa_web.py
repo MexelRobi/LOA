@@ -186,6 +186,7 @@ const elements = {
   settingsForm: {addEventListener: (_event, fn) => { elements.submit = fn; }, querySelectorAll: () => []},
   settingsStatus: {}, mcpServers: {value: "[]"}, modelUsage: {value: "{}"},
   contextCompactionThreshold: {valueAsNumber: 7500},
+  mcpLazyLoading: {checked: true},
   mcpControls: {querySelectorAll: () => []}, skillsList: {querySelectorAll: () => []},
   modelName: {value: "model"}, ollamaHost: {value: "http://localhost"},
   menuIcons: {checked: false}, statusLine: {}, settingsToggle: {}, chatsToggle: {},
@@ -201,6 +202,7 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
 (async () => {
   await elements.submit({preventDefault() {}});
   assert.equal(calls[0].context_compaction_threshold_tokens, 7500);
+  assert.equal(calls[0].mcp_lazy_loading, true);
   elements.contextCompactionThreshold.valueAsNumber = 0;
   await elements.submit({preventDefault() {}});
   assert.equal(calls[1].context_compaction_threshold_tokens, 0);
@@ -652,7 +654,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         for name, value in (
             ("save_chat_session", save),
             ("load_chat_session", load),
-            ("build_system_prompt", lambda *_args: "system"),
+            ("build_system_prompt", lambda *_args, **_kwargs: "system"),
             ("resolve_skill_command", lambda *_args: None),
             ("get_steering_reply", lambda *_args, **_kwargs: {"content": "Understood."}),
         ):
@@ -2357,6 +2359,7 @@ class WebSettingsTests(unittest.TestCase):
         payload.pop("prompt")
         payload["image_gen"]["model"] = "test-image-model"
         payload["menu_icons"] = True
+        payload["mcp_lazy_loading"] = False
         payload["context_compaction_threshold_tokens"] = 7500
         payload["model_usage"] = {
             "test-model": {
@@ -2380,18 +2383,21 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertTrue(loa_storage.load_config()["menu_icons"])
                 self.assertEqual(loa_storage.load_config()["model_usage"], payload["model_usage"])
                 self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], 7500)
+                self.assertFalse(loa_storage.load_config()["mcp_lazy_loading"])
             saved = json.loads(path.read_text())
         self.assertEqual(saved["name"], loa_web.DEFAULT_NAME)
         self.assertEqual(saved["prompt"], loa_web.DEFAULT_PROMPT)
         self.assertEqual(saved["image_gen"]["model"], "test-image-model")
         self.assertTrue(saved["menu_icons"])
         self.assertEqual(saved["context_compaction_threshold_tokens"], 7500)
+        self.assertFalse(saved["mcp_lazy_loading"])
 
     def test_compaction_threshold_validation_and_default_migration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             config = loa_web.default_config()
             del config["context_compaction_threshold_tokens"]
+            del config["mcp_lazy_loading"]
             path.write_text(json.dumps(config))
             with (
                 patch.object(loa_storage, "config_file_path", return_value=path),
@@ -2399,7 +2405,9 @@ class WebSettingsTests(unittest.TestCase):
             ):
                 loaded = loa_storage.load_config()
                 self.assertEqual(loaded["context_compaction_threshold_tokens"], 30000)
+                self.assertTrue(loaded["mcp_lazy_loading"])
                 self.assertEqual(json.loads(path.read_text())["context_compaction_threshold_tokens"], 30000)
+                self.assertTrue(json.loads(path.read_text())["mcp_lazy_loading"])
                 for value in (0, 1, 90000):
                     loaded["context_compaction_threshold_tokens"] = value
                     loa_storage.save_config(loaded)

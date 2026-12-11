@@ -602,6 +602,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "model": state.config["model"],
                         "prompt": state.config["prompt"],
                         "ollama_host": state.config["ollama_host"],
+                        "mcp_lazy_loading": state.config.get("mcp_lazy_loading", True),
                         "image_gen": _public_image_gen_settings(state.config),
                         "mcp_servers": state.config.get("mcp_servers", []),
                         "skill_states": state.config.get("skill_states", {}),
@@ -1064,6 +1065,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "model": model.strip(),
             "prompt": DEFAULT_PROMPT,
             "ollama_host": ollama_host,
+            "mcp_lazy_loading": payload.get(
+                "mcp_lazy_loading",
+                state.config.get("mcp_lazy_loading", True),
+            ),
             "image_gen": image_gen,
             "mcp_servers": payload.get(
                 "mcp_servers",
@@ -1101,6 +1106,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "content": build_system_prompt(
                     state.session["id"],
                     assistant_config["skill_states"],
+                    mcp_servers=assistant_config["mcp_servers"],
                 ),
             }
             _save_active_chat(state)
@@ -1108,6 +1114,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             {
                 "ok": True,
                 "name": assistant_config["name"],
+                "mcp_lazy_loading": assistant_config["mcp_lazy_loading"],
                 "image_gen": _public_image_gen_settings(assistant_config),
                 "mcp_status": state.mcp_status,
                 "skills": list_user_skills(assistant_config["skill_states"]),
@@ -1217,6 +1224,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             state.messages[0]["content"] = build_system_prompt(
                 state.session["id"],
                 state.config.get("skill_states", {}),
+                mcp_servers=state.config.get("mcp_servers", []),
             )
             _save_active_chat(state)
         self._send_json(
@@ -1399,6 +1407,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             state.messages[0]["content"] = build_system_prompt(
                 state.session["id"],
                 state.config.get("skill_states", {}),
+                mcp_servers=state.config.get("mcp_servers", []),
             )
             _save_active_chat(state)
         self._send_json({"ok": True, "profile": saved})
@@ -1773,6 +1782,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         system_prompt = build_system_prompt(
             session["id"],
             state.config.get("skill_states", {}),
+            mcp_servers=state.config.get("mcp_servers", []),
         )
         if state.messages and state.messages[0].get("role") == "system":
             state.messages[0]["content"] = system_prompt
@@ -2364,6 +2374,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             state.messages[0]["content"] = build_system_prompt(
                 state.session["id"],
                 state.config.get("skill_states", {}),
+                mcp_servers=state.config.get("mcp_servers", []),
             )
         user_message = {"role": "user", "content": text}
         if attachments:

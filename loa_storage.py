@@ -696,6 +696,7 @@ def load_config() -> AssistantConfig | None:
         "model": data["model"],
         "prompt": DEFAULT_PROMPT,
         "ollama_host": ollama_host,
+        "mcp_lazy_loading": data.get("mcp_lazy_loading", True),
         "image_gen": _normalize_image_gen_config(data.get("image_gen")),
         "mcp_servers": data.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": data.get("skill_states", {}),
@@ -710,6 +711,7 @@ def load_config() -> AssistantConfig | None:
         host_needs_save
         or "image_gen" not in data
         or "mcp_servers" not in data
+        or "mcp_lazy_loading" not in data
         or "skill_states" not in data
         or "context_compaction_threshold_tokens" not in data
         or data.get("name") != DEFAULT_NAME
@@ -729,6 +731,7 @@ def save_config(config: AssistantConfig) -> None:
         "name": DEFAULT_NAME,
         "prompt": DEFAULT_PROMPT,
         "ollama_host": host or default_ollama_host(),
+        "mcp_lazy_loading": config.get("mcp_lazy_loading", True),
         "image_gen": _normalize_image_gen_config(config.get("image_gen")),
         "mcp_servers": config.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": config.get("skill_states", {}),
@@ -756,6 +759,8 @@ def _validate_extension_config(config: AssistantConfig) -> None:
         raise ValueError("Context compaction threshold must be a non-negative integer.")
     if not isinstance(config.get("menu_icons"), bool):
         raise ValueError("Menu icons must be a boolean.")
+    if not isinstance(config.get("mcp_lazy_loading"), bool):
+        raise ValueError("MCP lazy loading must be a boolean.")
     image_gen = config.get("image_gen")
     if not isinstance(image_gen, dict):
         raise ValueError("Image generation settings must be an object.")
