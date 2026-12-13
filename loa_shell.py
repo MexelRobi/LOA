@@ -19,6 +19,8 @@ from typing import Callable
 _SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _MAX_BUFFER_CHARS = 100_000
 _SENTINEL_PREFIX = "__LOA_DONE_"
+MAX_SHELL_SESSIONS = 12
+IDLE_SESSION_TTL_SECONDS = 900
 
 
 def normalize_wait_seconds(value: object) -> int:
@@ -132,6 +134,8 @@ class _ShellSession:
     name: str
     process: subprocess.Popen[bytes]
     cwd: str
+    created_at: float = field(default_factory=time.monotonic)
+    last_activity: float = field(default_factory=time.monotonic)
     lock: threading.RLock = field(default_factory=threading.RLock)
     changed: threading.Condition = field(init=False)
     output: str = ""
@@ -146,6 +150,7 @@ class _ShellSession:
     terminating: bool = False
     terminated: bool = False
     closed: bool = False
+    cleanup_pending: bool = False
     reader_thread: threading.Thread | None = None
 
     def __post_init__(self) -> None:
@@ -171,6 +176,58 @@ class ShellSessionManager:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._sessions: dict[str, _ShellSession] = {}
+        self._pruning = False
+
+    @staticmethod
+    def _close_pipes(session: _ShellSession) -> None:
+        try:
+            if session.process.stdin is not None:
+                session.process.stdin.close()
+        finally:
+            try:
+                if session.process.stdout is not None:
+                    session.process.stdout.close()
+            finally:
+                if session.process.stderr is not None:
+                    session.process.stderr.close()
+
+    def _prune_idle_sessions(self) -> None:
+        with self._lock:
+            if self._pruning:
+                return
+            self._pruning = True
+            now = time.monotonic()
+            expired = []
+            for session in self._sessions.values():
+                with session.lock:
+                    idle = (
+                        session.active_command is None
+                        and not session.terminating
+                        and not session.cleanup_pending
+                    )
+                    if idle and now - session.last_activity >= IDLE_SESSION_TTL_SECONDS:
+                        session.cleanup_pending = True
+                        expired.append(session.name)
+        try:
+            for name in expired:
+                try:
+                    self.close(name)
+                except Exception:
+                    with self._lock:
+                        session = self._sessions.get(name)
+                        if session is not None:
+                            with session.lock:
+                                session.cleanup_pending = False
+                    raise
+        finally:
+            with self._lock:
+                for name in expired:
+                    session = self._sessions.get(name)
+                    if session is not None:
+                        with session.lock:
+                            session.cleanup_pending = False
+            with self._lock:
+                self._pruning = False
 
     @staticmethod
     def _validate_name(session_name: str) -> str:
@@ -208,12 +265,52 @@ class ShellSessionManager:
 
     def _get_or_create(self, session_name: str) -> _ShellSession:
         name = self._validate_name(session_name)
+        self._prune_idle_sessions()
         with self._lock:
             session = self._sessions.get(name)
             if session is not None:
-                if session.process.poll() is None and not session.terminating:
+                if (
+                    session.process.poll() is None
+                    and not session.terminating
+                    and not session.cleanup_pending
+                ):
                     return session
                 raise ValueError(f"Shell session {name} has exited or is terminating; delete it before reusing its name.")
+            if name != "default":
+                named_sessions = [
+                    candidate
+                    for candidate_name, candidate in self._sessions.items()
+                    if candidate_name != "default" and candidate.process.poll() is None
+                ]
+                while len(named_sessions) >= MAX_SHELL_SESSIONS:
+                    idle_sessions = []
+                    for candidate in named_sessions:
+                        with candidate.lock:
+                            if (
+                                candidate.active_command is None
+                                and not candidate.terminating
+                                and not candidate.cleanup_pending
+                            ):
+                                idle_sessions.append(candidate)
+                    if not idle_sessions:
+                        raise ValueError(
+                            f"Maximum of {MAX_SHELL_SESSIONS} persistent shell sessions reached; "
+                            "all sessions are running commands."
+                        )
+                    oldest = min(idle_sessions, key=lambda candidate: candidate.created_at)
+                    with oldest.lock:
+                        oldest.cleanup_pending = True
+                    try:
+                        self.close(oldest.name)
+                    except Exception:
+                        with oldest.lock:
+                            oldest.cleanup_pending = False
+                        raise
+                    named_sessions = [
+                        candidate
+                        for candidate_name, candidate in self._sessions.items()
+                        if candidate_name != "default" and candidate.process.poll() is None
+                    ]
             session = self._new_session(name)
             self._sessions[name] = session
             return session
@@ -258,6 +355,7 @@ class ShellSessionManager:
                         session.active_command = None
                         session.active_command_text = None
                         session.active_started = None
+                        session.last_activity = time.monotonic()
                     session.changed.notify_all()
                 pending = pending[match.end():]
         if pending:
@@ -284,6 +382,8 @@ class ShellSessionManager:
         session = self._get_or_create(session_name)
         command_id = uuid.uuid4().hex
         with session.changed:
+            if session.cleanup_pending:
+                raise ValueError(f"Shell session {session.name} is being cleaned up.")
             if session.active_command is not None:
                 raise ValueError(f"Shell session {session.name} already has a running command.")
             if session.closed or session.process.poll() is not None:
@@ -302,6 +402,7 @@ class ShellSessionManager:
             session.active_command_text = command
             session.steered_command = None
             session.active_started = time.monotonic()
+            session.last_activity = session.active_started
             invocation_prefix = (
                 " ".join(env_assignments) + " " if env_assignments else ""
             )
@@ -361,6 +462,7 @@ class ShellSessionManager:
         }
 
     def active_command_id(self, session_name: str, command: str) -> str | None:
+        self._prune_idle_sessions()
         name = self._validate_name(session_name)
         with self._lock:
             session = self._sessions.get(name)
@@ -373,6 +475,7 @@ class ShellSessionManager:
 
     def interrupt_active_command(self, session_name: str, command_id: str) -> bool:
         """Stop only the identified foreground command, preserving the shell session."""
+        self._prune_idle_sessions()
         name = self._validate_name(session_name)
         with self._lock:
             session = self._sessions.get(name)
@@ -421,6 +524,7 @@ class ShellSessionManager:
                 raise RuntimeError(f"Could not interrupt the active command in shell session {name}: {error}") from error
 
     def inspect(self, session_name: str = "default", action: str = "status") -> dict[str, object] | list[dict[str, object]]:
+        self._prune_idle_sessions()
         if action == "list":
             with self._lock:
                 sessions = list(self._sessions.values())
@@ -463,6 +567,7 @@ class ShellSessionManager:
             }
 
     def interrupt(self, session_name: str = "default") -> dict[str, object]:
+        self._prune_idle_sessions()
         name = self._validate_name(session_name)
         with self._lock:
             session = self._sessions.get(name)
@@ -492,6 +597,7 @@ class ShellSessionManager:
         return self._snapshot(session)
 
     def terminate(self, session_name: str = "default") -> dict[str, object]:
+        self._prune_idle_sessions()
         name = self._validate_name(session_name)
         with self._lock:
             session = self._sessions.get(name)
@@ -540,6 +646,7 @@ class ShellSessionManager:
                 session.terminating = False
 
     def delete(self, session_name: str = "default") -> dict[str, object]:
+        self._prune_idle_sessions()
         name = self._validate_name(session_name)
         with self._lock:
             session = self._sessions.get(name)
@@ -551,27 +658,39 @@ class ShellSessionManager:
                 if not session.terminated and _process_group_alive(session.process.pid):
                     raise ValueError(f"Terminate shell session {name} before deleting it.")
                 self._sessions.pop(name)
-        if session.reader_thread is not None:
-            session.reader_thread.join(timeout=1)
-        for stream in (session.process.stdin, session.process.stdout):
-            if stream is not None:
-                stream.close()
+        try:
+            if session.reader_thread is not None:
+                session.reader_thread.join(timeout=1)
+        finally:
+            self._close_pipes(session)
         return {"session_name": name, "status": "deleted", "deleted": True}
 
     def close(self, session_name: str = "default") -> dict[str, object]:
+        self._prune_idle_sessions()
         name = self._validate_name(session_name)
         with self._lock:
-            if name not in self._sessions:
+            session = self._sessions.get(name)
+            if session is None:
                 return {"session_name": name, "status": "not_found", "closed": False}
-        self.terminate(name)
-        self.delete(name)
+        try:
+            self.terminate(name)
+            self.delete(name)
+        finally:
+            self._close_pipes(session)
         return {"session_name": name, "status": "closed", "closed": True}
 
     def close_all(self) -> None:
         with self._lock:
             names = list(self._sessions)
+        errors: list[tuple[str, Exception]] = []
         for name in names:
-            self.close(name)
+            try:
+                self.close(name)
+            except Exception as error:
+                errors.append((name, error))
+        if errors:
+            details = "; ".join(f"{name}: {error}" for name, error in errors)
+            raise RuntimeError(f"Could not close all shell sessions: {details}") from errors[0][1]
 
 
 shell_sessions = ShellSessionManager()

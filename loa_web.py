@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import base64
 import binascii
+import errno
 import ipaddress
 import json
 import getpass
@@ -413,6 +414,7 @@ class LoaHTTPServer(ThreadingHTTPServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
 
     def __init__(
         self,
@@ -424,6 +426,28 @@ class LoaHTTPServer(ThreadingHTTPServer):
         self.state = state
         self.secure = secure
         super().__init__(address, handler)
+
+    def process_request(self, request: socket.socket, client_address: tuple[str, int]) -> None:
+        try:
+            request.settimeout(30.0)
+            super().process_request(request, client_address)
+        except OSError as error:
+            if error.errno not in {errno.EMFILE, errno.ENFILE}:
+                raise
+            logging.warning("Rejected web connection because the system is out of file descriptors.")
+            self.shutdown_request(request)
+
+    def handle_error(self, request: socket.socket, client_address: tuple[str, int]) -> None:
+        error = sys.exc_info()[1]
+        if isinstance(error, OSError):
+            if error.errno in {errno.EMFILE, errno.ENFILE}:
+                logging.warning(
+                    "Web server reached the system file descriptor limit: %s", error
+                )
+            else:
+                logging.warning("Web connection failed: %s", error)
+            return
+        super().handle_error(request, client_address)
 
 
 class LoaRequestHandler(BaseHTTPRequestHandler):

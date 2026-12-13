@@ -128,6 +128,8 @@ def install_web_service(
         "KeepAlive": True,
         "ThrottleInterval": 10,
         "ProcessType": "Background",
+        "SoftResourceLimits": {"NumberOfFiles": 8192},
+        "HardResourceLimits": {"NumberOfFiles": 8192},
         "StandardOutPath": str(log_dir / "web-service.log"),
         "StandardErrorPath": str(log_dir / "web-service-error.log"),
         "EnvironmentVariables": {

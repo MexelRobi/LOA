@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from loa_shell import (
+    MAX_SHELL_SESSIONS,
     ShellSessionManager,
     _descendant_pids,
     _process_group_alive,
@@ -194,6 +195,36 @@ class ShellSessionTests(unittest.TestCase):
         self.manager.delete("history")
         self.assertEqual(self.manager.inspect("history")["status"], "not_found")
         self.assertEqual(self.manager.run("printf reused", "history", 2)["output"], "reused")
+
+    def test_session_limit_closes_oldest_idle_session_and_its_resources(self):
+        self.manager.run("printf first", "named-0", 2)
+        oldest = self.manager._sessions["named-0"]
+        for index in range(1, MAX_SHELL_SESSIONS + 1):
+            self.manager.run("printf ready", f"named-{index}", 2)
+
+        self.assertNotIn("named-0", self.manager._sessions)
+        self.assertIsNotNone(oldest.process.poll())
+        self.assertTrue(oldest.process.stdin.closed)
+        self.assertTrue(oldest.process.stdout.closed)
+        self.assertFalse(oldest.reader_thread.is_alive())
+        self.assertIn(f"named-{MAX_SHELL_SESSIONS}", self.manager._sessions)
+        self.assertEqual(
+            sum(name != "default" for name in self.manager._sessions),
+            MAX_SHELL_SESSIONS,
+        )
+
+    def test_expired_idle_session_is_reaped_with_its_pipes_closed(self):
+        self.manager.run("printf ready", "expired", 2)
+        expired = self.manager._sessions["expired"]
+
+        with patch("loa_shell.IDLE_SESSION_TTL_SECONDS", 0):
+            self.manager.inspect("expired")
+
+        self.assertNotIn("expired", self.manager._sessions)
+        self.assertIsNotNone(expired.process.poll())
+        self.assertTrue(expired.process.stdin.closed)
+        self.assertTrue(expired.process.stdout.closed)
+        self.assertFalse(expired.reader_thread.is_alive())
 
     def test_termination_kills_process_group_with_fallback_and_retains_output(self):
         script = (

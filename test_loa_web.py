@@ -1,4 +1,5 @@
 import base64
+import errno
 import signal
 import http.client
 import concurrent.futures
@@ -220,6 +221,29 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
 
 
 class WebIconTests(unittest.TestCase):
+    def test_http_server_bounds_connections_and_handles_descriptor_exhaustion(self):
+        self.assertTrue(loa_web.LoaHTTPServer.daemon_threads)
+        self.assertEqual(loa_web.LoaHTTPServer.request_queue_size, 64)
+        server = object.__new__(loa_web.LoaHTTPServer)
+        request = Mock()
+        address = ("127.0.0.1", 12345)
+
+        with patch("loa_web.ThreadingHTTPServer.process_request") as process_request:
+            server.process_request(request, address)
+        request.settimeout.assert_called_once_with(30.0)
+        process_request.assert_called_once_with(request, address)
+
+        request.reset_mock()
+        with (
+            patch(
+                "loa_web.ThreadingHTTPServer.process_request",
+                side_effect=OSError(errno.EMFILE, "too many open files"),
+            ),
+            patch.object(loa_web.LoaHTTPServer, "shutdown_request") as shutdown_request,
+        ):
+            server.process_request(request, address)
+        shutdown_request.assert_called_once_with(request)
+
     def test_projects_navigation_has_a_home_entry_and_settings_icon(self):
         html = (Path(__file__).parent / "web" / "index.html").read_text()
         script = (Path(__file__).parent / "web" / "app.js").read_text()

@@ -54,6 +54,8 @@ class ExecutablePathTests(unittest.TestCase):
                 service = plistlib.load(file)
             self.assertEqual(service["ProgramArguments"][0], "/usr/local/bin/loa")
             self.assertEqual(service["WorkingDirectory"], "/usr/local/bin")
+            self.assertEqual(service["SoftResourceLimits"]["NumberOfFiles"], 8192)
+            self.assertEqual(service["HardResourceLimits"]["NumberOfFiles"], 8192)
 
 
 if __name__ == "__main__":
