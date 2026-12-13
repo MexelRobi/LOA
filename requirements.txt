@@ -1,5 +1,4 @@
 ollama==0.6.3
-textual==8.2.8
 rich>=13.7
 nuitka>=2.8
 ddgs>=9.0

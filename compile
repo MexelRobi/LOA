@@ -100,8 +100,6 @@ set -- \
     --output-filename=loa \
     --jobs="$JOBS" \
     --nofollow-import-to=torch \
-    --include-package=textual \
-    --include-package-data=textual \
     --include-package=ollama \
     --include-package-data=ollama \
     --include-package=ddgs \

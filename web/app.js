@@ -1,5 +1,12 @@
 "use strict";
 
+const webTabStorageKey = "loa-web-tab-id";
+let webTabId = sessionStorage.getItem(webTabStorageKey);
+if (!webTabId) {
+  webTabId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  sessionStorage.setItem(webTabStorageKey, webTabId);
+}
+
 let fragmentPassword = null;
 const fragmentParams = new URLSearchParams(window.location.hash.slice(1));
 if (fragmentParams.has("pass")) {
@@ -13,6 +20,12 @@ if (fragmentParams.has("pass")) {
 
 const elements = {
   appTitle: document.querySelector("#app-title"),
+  workspaceSidebar: document.querySelector("#workspace-sidebar"),
+  sidebarCollapse: document.querySelector("#sidebar-collapse"),
+  homeChatSearch: document.querySelector("#home-chat-search"),
+  sidebarSkills: document.querySelector("#sidebar-skills"),
+  sidebarCronjobs: document.querySelector("#sidebar-cronjobs"),
+  sidebarBrain: document.querySelector("#sidebar-brain"),
   homePanel: document.querySelector("#home-panel"),
   homeNewChat: document.querySelector("#home-new-chat"),
   homeContinueChat: document.querySelector("#home-continue-chat"),
@@ -37,6 +50,10 @@ const elements = {
   projectsStatus: document.querySelector("#projects-status"),
   chatPanel: document.querySelector("#chat-panel"),
   activeChatTitle: document.querySelector("#active-chat-title"),
+  modelPill: document.querySelector("#model-pill"),
+  exportChat: document.querySelector("#export-chat"),
+  clearChat: document.querySelector("#clear-chat"),
+  deleteActiveChat: document.querySelector("#delete-active-chat"),
   chatUsage: document.querySelector("#chat-usage"),
   usageBreakdown: document.querySelector("#usage-breakdown"),
   composerMenuToggle: document.querySelector("#composer-menu-toggle"),
@@ -171,6 +188,7 @@ const elements = {
   approveCommand: document.querySelector("#approve-command"),
   cancelCommand: document.querySelector("#cancel-command"),
   commandControls: document.querySelector("#command-controls"),
+  approvalPreview: document.querySelector("#approval-preview"),
   chatControls: document.querySelector("#chat-controls"),
   statusLine: document.querySelector("#status-line"),
   loginPanel: document.querySelector("#login-panel"),
@@ -200,6 +218,27 @@ const elements = {
   shellSessionDelete: document.querySelector("#shell-session-delete"),
   shellSessionClose: document.querySelector("#shell-session-close"),
 };
+
+if (window.matchMedia("(max-width: 680px)").matches) {
+  document.body.classList.add("sidebar-collapsed");
+}
+
+function updateSidebarToggleLabel() {
+  const label = document.body.classList.contains("sidebar-collapsed")
+    ? "Expand sidebar"
+    : "Collapse sidebar";
+  elements.sidebarCollapse.setAttribute("aria-label", label);
+  elements.sidebarCollapse.title = label;
+}
+
+function closeMobileSidebar() {
+  if (window.matchMedia("(max-width: 680px)").matches) {
+    document.body.classList.add("sidebar-collapsed");
+    updateSidebarToggleLabel();
+  }
+}
+
+updateSidebarToggleLabel();
 
 let configured = false;
 let shellSessionRefreshInFlight = false;
@@ -559,6 +598,7 @@ async function api(path, payload) {
   const response = await fetch(path, {
     method: payload === undefined ? "GET" : "POST",
     headers: {
+      "X-LOA-Tab": webTabId,
       ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
@@ -700,25 +740,35 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
       return;
     }
   }
-  if (message.role === "tool" && message.ui) {
-    const block = document.createElement("details");
-    const summary = document.createElement("summary");
-    const details = document.createElement("pre");
-    const label = message.ui.summary || "Completed tool";
-    summary.textContent = label.startsWith("TASK:") ? label : `TASK: ${label}`;
-    details.textContent = message.ui.details || message.content || "";
-    block.append(summary, details);
-    item.append(block);
-    elements.messages.append(item);
-    if (autoScroll) scrollMessages(false);
-    return;
-  }
   if (message.role === "tool") {
+    item.classList.add("tool");
     const block = document.createElement("details");
     const summary = document.createElement("summary");
     const details = document.createElement("pre");
-    summary.textContent = `TASK: ${message.tool_name || "Tool result"}`;
-    details.textContent = message.content || "";
+    const status = document.createElement("span");
+    const title = document.createElement("span");
+    const duration = document.createElement("span");
+    const label = (message.ui?.summary || message.tool_name || "Completed tool")
+      .replace(/^TASK:\s*/i, "");
+    const output = message.ui?.details || message.content || "";
+    const toolInput = message.ui?.arguments ?? message.ui?.input;
+    const failed = /\b(error|failed|denied)\b/i.test(output);
+    const running = message.ui?.running === true || message.ui?.status === "running";
+    status.className = `tool-status${failed ? " is-error" : running ? " is-running" : " is-complete"}`;
+    status.textContent = failed ? "Error" : running ? "Running" : "Completed";
+    title.textContent = label;
+    const elapsed = message.ui?.duration_ms ?? message.ui?.duration;
+    if (Number.isFinite(elapsed)) {
+      duration.className = "tool-duration";
+      duration.textContent = `${elapsed < 1000 ? `${Math.round(elapsed)} ms` : `${(elapsed / 1000).toFixed(1)} s`}`;
+    }
+    summary.append(status, title, duration);
+    details.textContent = [
+      toolInput === undefined
+        ? ""
+        : `Input:\n${typeof toolInput === "string" ? toolInput : JSON.stringify(toolInput, null, 2)}\n\n`,
+      `Output:\n${output}`,
+    ].join("");
     block.append(summary, details);
     item.append(block);
     elements.messages.append(item);
@@ -743,6 +793,17 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
     });
   } else {
     item.textContent = author ? `${author}: ${message.content}` : message.content;
+    if (message.role === "user" && Array.isArray(message.attachments) && message.attachments.length) {
+      const attachments = document.createElement("div");
+      attachments.className = "message-attachments";
+      for (const attachment of message.attachments) {
+        const chip = document.createElement("span");
+        chip.className = "attachment-chip";
+        chip.textContent = attachment.filename || "Attached file";
+        attachments.append(chip);
+      }
+      item.append(attachments);
+    }
   }
   if (message.role === "assistant" || message.role === "user") {
     const group = document.createElement("div");
@@ -784,15 +845,12 @@ function updateChatUsage(usage, telemetry) {
   const limit = chat.context_limit;
   const fill = Number.isInteger(prompt) && Number.isInteger(limit) && limit > 0
     ? prompt / limit * 100 : null;
-  const total = chat.total_tokens ?? (
-    Number.isInteger(chat.prompt_tokens) && Number.isInteger(chat.completion_tokens)
-      ? chat.prompt_tokens + chat.completion_tokens : null
-  );
   const formattedFill = fill !== null && fill > 0 && fill < 0.05
     ? "<0.1" : fill !== null && fill > 0 && fill < 1 ? fill.toFixed(1) : Math.round(fill);
-  const context = fill === null ? "N/A ctx" : `${chat.context_estimated ? "~" : ""}${formattedFill}% ctx`;
-  elements.chatUsage.textContent = `Chat tokens: ${count(total)} | ${context}`;
+  const cached = Number.isInteger(chat.cached_tokens) ? chat.cached_tokens : null;
+  elements.chatUsage.textContent = `Latest prompt: ${count(prompt)} / ${count(limit)}${cached === null ? "" : ` · Cache ${count(cached)}`}`;
   elements.chatUsage.classList.toggle("usage-warning", fill !== null && fill > 80);
+  elements.chatUsage.style.setProperty("--usage-fill", `${fill === null ? 0 : Math.min(fill, 100)}%`);
   elements.chatUsage.title = chat.context_estimated
     ? "Context fill uses the fallback limit; configure the model limit in Settings."
     : "Context fill uses the most recent reported prompt token count.";
@@ -942,24 +1000,23 @@ function pendingActionText(action) {
 function showPendingAction(action, autoScroll = true) {
   commandPending = true;
   setStatus(elements.connectionStatus, "Approval required");
-  const item = document.createElement("article");
-  item.className = "message system";
+  const heading = document.createElement("strong");
+  heading.textContent = `Approval required: ${action.type || "action"}`;
   const block = document.createElement("details");
-  block.open = true;
   const summary = document.createElement("summary");
-  summary.textContent = `Approval required: ${action.type || "action"}`;
   const details = document.createElement("pre");
+  summary.textContent = "Review action details";
   details.textContent = pendingActionText(action);
   block.append(summary, details);
-  item.append(block);
-  elements.messages.append(item);
-  if (autoScroll) scrollMessages(false);
+  elements.approvalPreview.replaceChildren(heading, block);
   elements.commandControls.hidden = false;
   setBusy(false);
+  if (autoScroll) elements.commandControls.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function setBusy(busy, paused = false) {
   chatBusy = busy;
+  elements.connectionStatus.classList.toggle("is-running", busy);
   chatPaused = Boolean(busy && paused);
   elements.sendButton.disabled = !configured || commandPending;
   elements.sendButton.textContent = busy ? "Queue" : "Send";
@@ -1038,7 +1095,13 @@ function renderQueue(queue = [], revision = null, force = false) {
 function updateChatFileSelection() {
   selectedChatFiles.push(...elements.chatFiles.files);
   elements.chatFiles.value = "";
-  elements.chatFileNames.textContent = selectedChatFiles.map((file) => file.name).join(", ");
+  elements.chatFileNames.replaceChildren();
+  for (const file of selectedChatFiles) {
+    const chip = document.createElement("span");
+    chip.className = "attachment-chip";
+    chip.textContent = file.name;
+    elements.chatFileNames.append(chip);
+  }
   elements.clearChatFiles.hidden = selectedChatFiles.length === 0;
 }
 
@@ -1070,6 +1133,16 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !elements.composerMenu.hidden) {
     closeComposerMenu();
     elements.composerMenuToggle.focus();
+    return;
+  }
+  if (commandPending && !event.target.matches("input, textarea, [contenteditable='true']")) {
+    if (event.altKey && event.key === "Enter") {
+      event.preventDefault();
+      void respondToCommand(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      void respondToCommand(false);
+    }
   }
 });
 elements.allowAllToggle.addEventListener("change", async () => {
@@ -1130,6 +1203,8 @@ function selectSettingsTab(name) {
 }
 
 function showSettings(config, isSetup, openPanel = true) {
+  elements.workspaceSidebar.hidden = !configured;
+  elements.modelPill.textContent = config.model || "";
   if (typeof config.default_ollama_host === "string") {
     defaultOllamaHost = config.default_ollama_host;
   }
@@ -1208,7 +1283,7 @@ function relativeChatTime(timestamp) {
     ["hour", 3600],
     ["minute", 60],
   ];
-  const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+  const formatter = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
   for (const [unit, duration] of units) {
     if (seconds >= duration) {
       return formatter.format(-Math.floor(seconds / duration), unit);
@@ -1217,35 +1292,77 @@ function relativeChatTime(timestamp) {
   return "just now";
 }
 
-async function refreshHomeChats() {
-  const result = await api("/api/chats");
+async function refreshHomeChats(preserveActiveChat = false) {
+  const currentActiveChatId = activeChatId;
+  const [result, bootstrap] = await Promise.all([
+    api("/api/chats"),
+    api("/api/bootstrap"),
+  ]);
   pinConfigured = result.pin_configured;
   savedChatEntries = result.chats || [];
-  activeChatId = result.active_chat_id;
-  currentChatProjectId =
-    savedChatEntries.find((chat) => chat.id === activeChatId)?.project_id || null;
+  activeChatId = preserveActiveChat ? currentActiveChatId : result.active_chat_id;
+  const activeIsRunning = Boolean(
+    activeChatId === bootstrap.active_chat_id
+    && (bootstrap.running || bootstrap.pending_approval),
+  );
+  if (!preserveActiveChat) {
+    currentChatProjectId =
+      savedChatEntries.find((chat) => chat.id === activeChatId)?.project_id || null;
+  }
   elements.homeRecentChats.replaceChildren();
   elements.homeContinueChat.disabled = savedChatEntries.length === 0;
   if (!savedChatEntries.length) {
     const empty = document.createElement("p");
-    empty.className = "home-copy";
+    empty.className = "history-empty";
     empty.textContent = "No saved conversations yet.";
     elements.homeRecentChats.append(empty);
     return;
   }
-  for (const chat of savedChatEntries.slice(0, 5)) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "home-chat-choice";
-    button.dataset.chatId = chat.id;
-    const title = document.createElement("strong");
-    title.textContent = chat.title;
-    const preview = document.createElement("small");
-    preview.textContent =
-      `${relativeChatTime(chat.updated_at)} · ${chat.message_count} messages · ${chat.summary}`;
-    button.append(title, preview);
-    elements.homeRecentChats.append(button);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const groups = new Map([["Today", []], ["Yesterday", []], ["Previous", []]]);
+  for (const chat of savedChatEntries) {
+    const updated = new Date(chat.updated_at);
+    updated.setHours(0, 0, 0, 0);
+    const key = updated.getTime() === today.getTime()
+      ? "Today"
+      : updated.getTime() === yesterday.getTime()
+        ? "Yesterday"
+        : "Previous";
+    groups.get(key).push(chat);
   }
+  for (const [label, chats] of groups) {
+    if (!chats.length) continue;
+    const group = document.createElement("section");
+    group.className = "history-group";
+    const heading = document.createElement("h2");
+    heading.className = "history-heading";
+    heading.textContent = label;
+    group.append(heading);
+    for (const chat of chats) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "home-chat-choice";
+      button.dataset.chatId = chat.id;
+      button.setAttribute("aria-current", String(chat.id === activeChatId));
+      const title = document.createElement("strong");
+      title.className = "history-chat-title";
+      title.textContent = chat.title;
+      if (chat.id === activeChatId && activeIsRunning) {
+        const dot = document.createElement("span");
+        dot.className = "history-running-dot";
+        dot.setAttribute("aria-label", "Running");
+        dot.title = "Running";
+        button.append(dot);
+      }
+      button.append(title);
+      group.append(button);
+    }
+    elements.homeRecentChats.append(group);
+  }
+  applySidebarSearch();
 }
 
 async function showHome() {
@@ -1267,12 +1384,14 @@ async function showHome() {
   commandPending = false;
   stopRequested = false;
   elements.messages.replaceChildren();
+  elements.workspaceSidebar.hidden = !configured;
   elements.homePanel.hidden = !configured;
   elements.settingsPanel.hidden = true;
   elements.projectsPanel.hidden = true;
   elements.chatsPanel.hidden = true;
   elements.chatPanel.hidden = true;
   elements.chatForm.hidden = true;
+  elements.commandControls.hidden = true;
   setBusy(false);
   if (configured) {
     try {
@@ -1403,6 +1522,7 @@ function editProjectOnPage(project) {
 }
 
 async function showProjects() {
+  elements.workspaceSidebar.hidden = !configured;
   elements.homePanel.hidden = true;
   elements.settingsPanel.hidden = true;
   elements.chatsPanel.hidden = true;
@@ -1921,6 +2041,90 @@ function applyChatSearch() {
   }
 }
 
+function applySidebarSearch() {
+  const query = elements.homeChatSearch.value.trim().toLocaleLowerCase();
+  for (const button of elements.homeRecentChats.querySelectorAll("[data-chat-id]")) {
+    button.hidden = query.length > 0 && !button.textContent.toLocaleLowerCase().includes(query);
+  }
+  for (const group of elements.homeRecentChats.querySelectorAll(".history-group")) {
+    group.hidden = !group.querySelector("[data-chat-id]:not([hidden])");
+  }
+}
+
+async function openSettingsSection(name) {
+  closeMobileSidebar();
+  try {
+    showSettings(await api("/api/config"), false);
+    selectSettingsTab(name);
+  } catch (error) {
+    setStatus(elements.homeStatus, error.message);
+  }
+}
+
+async function saveActiveChatTitle() {
+  const title = elements.activeChatTitle.textContent.trim();
+  if (!activeChatId || !title || title === elements.activeChatTitle.dataset.savedTitle) {
+    elements.activeChatTitle.textContent = elements.activeChatTitle.dataset.savedTitle || "Chat";
+    return;
+  }
+  try {
+    const result = await api("/api/chats", {
+      action: "rename",
+      chat_id: activeChatId,
+      title,
+    });
+    const savedTitle = result.chat?.title || title;
+    elements.activeChatTitle.textContent = savedTitle;
+    elements.activeChatTitle.dataset.savedTitle = savedTitle;
+    await refreshHomeChats();
+  } catch (error) {
+    elements.activeChatTitle.textContent = elements.activeChatTitle.dataset.savedTitle || "Chat";
+    setStatus(elements.connectionStatus, error.message);
+  }
+}
+
+async function exportActiveChat() {
+  if (!activeChatId) return;
+  try {
+    const chat = await api(`/api/sessions/${encodeURIComponent(activeChatId)}`);
+    const file = new Blob([JSON.stringify({
+      title: elements.activeChatTitle.textContent,
+      exported_at: new Date().toISOString(),
+      transcript: chat.transcript || [],
+    }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${(elements.activeChatTitle.textContent || "loa-chat")
+      .toLocaleLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "loa-chat"}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    setStatus(elements.connectionStatus, `Could not export chat: ${error.message}`);
+  }
+}
+
+async function clearActiveChat() {
+  if (!activeChatId || readOnlyChat || !window.confirm("Clear all messages from this conversation?")) return;
+  try {
+    const result = await api("/api/chats", { action: "clear", chat_id: activeChatId });
+    showChatTranscript(result);
+    await refreshHomeChats();
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  }
+}
+
+async function deleteActiveChat() {
+  if (!activeChatId || !window.confirm("Delete this conversation permanently?")) return;
+  try {
+    await api("/api/chats", { action: "delete", chat_id: activeChatId });
+    await showHome();
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  }
+}
+
 function renderMcpControls() {
   let servers;
   try {
@@ -2068,6 +2272,7 @@ async function loadAuthenticatedApplication() {
     updateAllowAll(config.allow_all);
     configured = config.configured;
     elements.statusLine.textContent = `${config.name} | ${config.model}`;
+    elements.modelPill.textContent = config.model || "";
     showSettings(config, !configured, !configured);
     elements.logoutButton.hidden = false;
     if (configured) {
@@ -2172,6 +2377,7 @@ function requestHiddenPin(setup) {
 async function showChats() {
   try {
     await refreshChatList();
+    elements.workspaceSidebar.hidden = !configured;
     elements.chatPanel.hidden = true;
     elements.homePanel.hidden = true;
     elements.settingsPanel.hidden = true;
@@ -2194,8 +2400,12 @@ function showChatTranscript(result) {
     void showHome();
     return;
   }
+  elements.workspaceSidebar.hidden = !configured;
   elements.activeChatTitle.textContent = result.chat?.title
     || savedChatEntries.find((chat) => chat.id === activeChatId)?.title || "Chat";
+  elements.activeChatTitle.dataset.savedTitle = elements.activeChatTitle.textContent;
+  elements.activeChatTitle.contentEditable = String(!readOnlyChat);
+  elements.clearChat.disabled = readOnlyChat;
   commandPending = false;
   stopRequested = false;
   elements.messages.replaceChildren();
@@ -2226,6 +2436,7 @@ function showChatTranscript(result) {
   } else if (result.running) {
     void pollSession(activeChatId);
   }
+  void refreshHomeChats(true).catch((error) => setStatus(elements.homeStatus, error.message));
   const openedChatId = activeChatId;
   scrollMessages(false);
   requestAnimationFrame(() => {
@@ -2273,7 +2484,10 @@ async function pollSession(chatId) {
         displayedTranscript = snapshot;
         displayedTranscriptStreaming = streamingAssistant;
       }
-      if (result.chat?.title) elements.activeChatTitle.textContent = result.chat.title;
+      if (result.chat?.title) {
+        elements.activeChatTitle.textContent = result.chat.title;
+        elements.activeChatTitle.dataset.savedTitle = result.chat.title;
+      }
       if (result.chat) currentChatProjectId = result.chat.project_id || null;
       setStatus(elements.connectionStatus, result.status || "");
       const pending = result.pending_approval || result.pending_action;
@@ -2313,6 +2527,7 @@ async function loadApplication() {
       }
       if (linkPassword !== null) {
         elements.loginPanel.hidden = false;
+        elements.workspaceSidebar.hidden = true;
         elements.homePanel.hidden = true;
         elements.projectsPanel.hidden = true;
         elements.chatPanel.hidden = true;
@@ -2376,7 +2591,31 @@ elements.settingsToggle.addEventListener("click", async () => {
   }
 });
 
+elements.sidebarCollapse.addEventListener("click", () => {
+  document.body.classList.toggle("sidebar-collapsed");
+  updateSidebarToggleLabel();
+});
+elements.homeChatSearch.addEventListener("input", applySidebarSearch);
+elements.sidebarSkills.addEventListener("click", () => openSettingsSection("skills"));
+elements.sidebarCronjobs.addEventListener("click", () => openSettingsSection("cronjobs"));
+elements.sidebarBrain.addEventListener("click", () => openSettingsSection("brain"));
+elements.activeChatTitle.addEventListener("blur", () => { void saveActiveChatTitle(); });
+elements.activeChatTitle.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    elements.activeChatTitle.blur();
+  }
+  if (event.key === "Escape") {
+    elements.activeChatTitle.textContent = elements.activeChatTitle.dataset.savedTitle || "Chat";
+    elements.activeChatTitle.blur();
+  }
+});
+elements.exportChat.addEventListener("click", () => { void exportActiveChat(); });
+elements.clearChat.addEventListener("click", () => { void clearActiveChat(); });
+elements.deleteActiveChat.addEventListener("click", () => { void deleteActiveChat(); });
+
 elements.homeSettings.addEventListener("click", async () => {
+  closeMobileSidebar();
   try {
     showSettings(await api("/api/config"), false);
   } catch (error) {
@@ -2385,6 +2624,7 @@ elements.homeSettings.addEventListener("click", async () => {
 });
 
 elements.homeProjects.addEventListener("click", () => {
+  closeMobileSidebar();
   void showProjects();
 });
 
@@ -2494,6 +2734,7 @@ elements.projectsList.addEventListener("click", async (event) => {
 elements.homeLogout.addEventListener("click", () => elements.logoutButton.click());
 
 elements.homeHiddenChats.addEventListener("click", async () => {
+  closeMobileSidebar();
   if (!pinConfigured) {
     setStatus(elements.homeStatus, "Hide a chat first to set up a PIN.");
     return;
@@ -2506,12 +2747,14 @@ elements.homeHiddenChats.addEventListener("click", async () => {
 });
 
 elements.homeArchivedChats.addEventListener("click", async () => {
+  closeMobileSidebar();
   archivedChatsMode = true;
   selectedChatId = null;
   await showChats();
 });
 
 elements.homeNewChat.addEventListener("click", async () => {
+  closeMobileSidebar();
   try {
     showChatTranscript(await api("/api/chats", { action: "new" }));
     selectedChatId = activeChatId;
@@ -2521,6 +2764,7 @@ elements.homeNewChat.addEventListener("click", async () => {
 });
 
 elements.homeContinueChat.addEventListener("click", async () => {
+  closeMobileSidebar();
   if (!savedChatEntries.length) {
     return;
   }
@@ -2540,6 +2784,7 @@ elements.homeRecentChats.addEventListener("click", async (event) => {
   if (!button) {
     return;
   }
+  closeMobileSidebar();
   try {
     showChatTranscript(await api("/api/chats", {
       action: "open",
@@ -3146,6 +3391,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     renderSkillControls(config.skills || []);
     configured = true;
     elements.statusLine.textContent = `${config.name} | ${elements.modelName.value.trim()}`;
+    elements.modelPill.textContent = elements.modelName.value.trim();
     elements.settingsToggle.hidden = false;
     elements.chatsToggle.hidden = false;
     elements.settingsPanel.hidden = true;
@@ -3443,6 +3689,7 @@ elements.chatForm.addEventListener("submit", async (event) => {
     const result = await api("/api/chat", { chat_id: activeChatId, message, attachments });
     clearChatFileSelection();
     if (result.chat_id) activeChatId = result.chat_id;
+    void refreshHomeChats(true).catch((error) => setStatus(elements.homeStatus, error.message));
     if (stopRequested) await api("/api/break-loop", { chat_id: activeChatId });
     void pollSession(activeChatId);
   } catch (error) {
@@ -3450,6 +3697,7 @@ elements.chatForm.addEventListener("submit", async (event) => {
     appendMessage({ role: "system", content: error.message });
     setStatus(elements.connectionStatus, error.message);
     setBusy(false);
+    void refreshHomeChats(true).catch((error) => setStatus(elements.homeStatus, error.message));
   }
 });
 
@@ -3532,7 +3780,11 @@ elements.resumeChat.addEventListener("click", async () => {
   }
 });
 
-elements.messageInput.addEventListener("input", renderSkillCommandHints);
+elements.messageInput.addEventListener("input", () => {
+  elements.messageInput.style.height = "auto";
+  elements.messageInput.style.height = `${Math.min(elements.messageInput.scrollHeight, 180)}px`;
+  renderSkillCommandHints();
+});
 
 async function respondToCommand(approved) {
   if (approvalInFlight || stopRequested) return;
@@ -3600,6 +3852,7 @@ elements.logoutButton.addEventListener("click", async () => {
     activeChatId = null;
     elements.messages.replaceChildren();
     elements.loginPanel.hidden = false;
+    elements.workspaceSidebar.hidden = true;
     elements.homePanel.hidden = true;
     elements.projectsPanel.hidden = true;
     elements.chatPanel.hidden = true;

@@ -65,6 +65,7 @@ class ChatTelemetryTests(unittest.TestCase):
         state.transcript = loa_web._session_transcript(state.messages)
         handler = object.__new__(loa_web.LoaRequestHandler)
         handler.server = SimpleNamespace(state=state)
+        handler.headers = {}
         totals = {
             "chat": {"requests": 1, "prompt_tokens": 20, "completion_tokens": 4,
                      "cached_tokens": 0, "total_tokens": 24, "cost_usd": 1, "credits": 2,
@@ -293,16 +294,22 @@ class ChatFileUploadTests(unittest.TestCase):
         script = r"""
 const fs = require("fs"), assert = require("assert");
 const source = fs.readFileSync("web/app.js", "utf8");
+class Element {
+  constructor() { this.children = []; this.textContent = ""; }
+  replaceChildren(...children) { this.children = children; }
+  append(child) { this.children.push(child); }
+}
 const functions = source.slice(
   source.indexOf("function updateChatFileSelection()"),
   source.indexOf("function updateAllowAll(")
 );
 const elements = {
   chatFiles: {files: [], value: ""},
-  chatFileNames: {textContent: ""},
+  chatFileNames: new Element(),
   clearChatFiles: {hidden: true},
 };
-const run = new Function("elements", `
+const document = {createElement: () => new Element()};
+const run = new Function("elements", "document", `
   let selectedChatFiles = [];
   ${functions}
   return {
@@ -310,13 +317,14 @@ const run = new Function("elements", `
     clearChatFileSelection,
     getFiles: () => selectedChatFiles,
   };
-`)(elements);
+`)(elements, document);
 elements.chatFiles.files = [{name: "first.png"}, {name: "second.png"}];
 run.updateChatFileSelection();
 elements.chatFiles.files = [{name: "third.png"}];
 run.updateChatFileSelection();
 assert.deepEqual(run.getFiles().map(file => file.name), ["first.png", "second.png", "third.png"]);
-assert.equal(elements.chatFileNames.textContent, "first.png, second.png, third.png");
+assert.deepEqual(elements.chatFileNames.children.map(chip => chip.textContent),
+  ["first.png", "second.png", "third.png"]);
 assert.equal(elements.chatFiles.value, "");
 elements.chatFiles.files = [];
 run.clearChatFileSelection();
@@ -704,10 +712,10 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.addCleanup(self.release.set)
         self.addCleanup(self.followup_release.set)
 
-    def request(self, path, payload=None, session="first"):
+    def request(self, path, payload=None, session="first", tab="default"):
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=3)
         try:
-            headers = {"Cookie": f"loa_session={session}"}
+            headers = {"Cookie": f"loa_session={session}", "X-LOA-Tab": tab}
             if payload is not None:
                 headers["Content-Type"] = "application/json"
             connection.request(
@@ -732,6 +740,47 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             status, config = self.request("/api/config")
         self.assertEqual(status, 200)
         self.assertEqual(config["context_compaction_threshold_tokens"], 7000)
+
+    def test_clear_chat_keeps_the_session_and_rebuilds_its_system_prompt(self):
+        chat = loa_storage.new_chat_session()
+        chat["title"] = "Keep this title"
+        chat["messages"] = [
+            {"role": "system", "content": "Old prompt"},
+            {"role": "user", "content": "Remove this message"},
+        ]
+        self.chats[chat["id"]] = deepcopy(chat)
+        status, _opened = self.request("/api/chats", {
+            "action": "open",
+            "chat_id": chat["id"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(self.state.session["id"], chat["id"])
+
+        status, cleared = self.request("/api/chats", {
+            "action": "clear",
+            "chat_id": chat["id"],
+        })
+
+        self.assertEqual(status, 200)
+        self.assertEqual(cleared["active_chat_id"], chat["id"])
+        self.assertEqual(cleared["chat"]["title"], "Keep this title")
+        self.assertEqual(cleared["transcript"], [])
+        self.assertEqual(self.state.messages, [{"role": "system", "content": "system"}])
+
+    def test_clear_chat_refuses_to_discard_a_pending_approval(self):
+        chat = loa_storage.new_chat_session()
+        self.chats[chat["id"]] = deepcopy(chat)
+        self.request("/api/chats", {"action": "open", "chat_id": chat["id"]})
+        self.state.pending_action = {"type": "shell_command", "command": "echo safe"}
+
+        status, response = self.request("/api/chats", {
+            "action": "clear",
+            "chat_id": chat["id"],
+        })
+
+        self.assertEqual(status, 400)
+        self.assertIn("Resolve the pending approval", response["error"])
+        self.assertIsNotNone(self.state.pending_action)
 
     def wait_finished(self, chat_id):
         deadline = time.monotonic() + 3
@@ -1331,14 +1380,16 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             finished = self.wait_finished(chat_id)
             self.assertEqual(finished["transcript"][1]["content"], "Checking.")
 
-    def test_allow_all_persists_and_requires_a_boolean(self):
+    def test_allow_all_is_tab_scoped_and_requires_a_boolean(self):
         self.assertFalse(self.request("/api/bootstrap")[1]["allow_all"])
         self.assertEqual(self.request("/api/allow-all", {"allow_all": "true"})[0], 400)
         self.assertEqual(self.request("/api/allow-all", {"allow_all": True})[0], 200)
-        self.assertTrue(self.request("/api/allow-all", session="second")[1]["allow_all"])
-        self.assertTrue(loa_web.WebChatState(loa_web.default_config()).allow_all)
-        self.assertEqual(self.request("/api/allow-all", {"allow_all": False})[0], 200)
+        self.assertTrue(self.request("/api/bootstrap")[1]["allow_all"])
+        self.assertFalse(self.request("/api/bootstrap", tab="another-tab")[1]["allow_all"])
+        self.assertFalse(self.request("/api/bootstrap", session="second")[1]["allow_all"])
         self.assertFalse(loa_web.WebChatState(loa_web.default_config()).allow_all)
+        self.assertEqual(self.request("/api/allow-all", {"allow_all": False})[0], 200)
+        self.assertFalse(self.request("/api/bootstrap")[1]["allow_all"])
 
     def test_open_chat_response_contains_persistent_usage(self):
         from loa_usage import record_usage
@@ -1440,12 +1491,12 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
                 self.request("/api/break-loop", {"chat_id": chat_id})
                 self.request("/api/chats", {"action": "new"})
 
-    def test_allow_all_save_failure_does_not_change_state(self):
-        with patch.object(loa_web, "save_web_allow_all", side_effect=RuntimeError("disk error")):
-            status, result = self.request("/api/allow-all", {"allow_all": True})
-        self.assertEqual(status, 500)
-        self.assertIn("disk error", result["error"])
+    def test_allow_all_does_not_persist_between_server_instances(self):
+        status, result = self.request("/api/allow-all", {"allow_all": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(result["allow_all"])
         self.assertFalse(self.state.allow_all)
+        self.assertFalse(loa_web.WebChatState(loa_web.default_config()).allow_all)
 
     def test_allow_all_can_be_disabled_without_unlocking_a_hidden_chat(self):
         self.request("/api/allow-all", {"allow_all": True})
@@ -1457,7 +1508,8 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         status, result = self.request("/api/allow-all", {"allow_all": False}, session="second")
         self.assertEqual(status, 200)
         self.assertEqual(result, {"allow_all": False})
-        self.assertFalse(self.state.allow_all)
+        self.assertTrue(self.state.allow_all_for_tab("first:default"))
+        self.assertFalse(self.state.allow_all_for_tab("second:default"))
 
     def test_stop_interrupts_automatically_approved_action(self):
         started = threading.Event()
@@ -1482,7 +1534,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             self.assertIsNone(snapshot["pending_approval"])
             reply.assert_called_once()
 
-    def test_opening_saved_pending_action_uses_persisted_allow_all(self):
+    def test_opening_saved_pending_action_uses_current_tab_allow_all(self):
         chat = loa_storage.new_chat_session()
         chat["messages"] = [{
             "role": "assistant", "tool_calls": [{"function": {

@@ -11,7 +11,6 @@ from unittest.mock import patch
 import loa_storage
 import loa_agent
 import loa_config
-import loa_ui
 import loa_web
 from unittest.mock import Mock
 
@@ -358,111 +357,6 @@ class HiddenChatWebTests(HiddenChatTestCase):
             self.assertEqual(request("/api/chats?archived=1")[1]["chats"], [])
             self.assertEqual(request("/api/chats", {"action": "open", "chat_id": chat_id})[0], 200)
             self.assertEqual(state.session["id"], chat_id)
-
-
-class HiddenChatTerminalTests(unittest.IsolatedAsyncioTestCase):
-    async def test_terminal_delete_requires_confirmation_but_archive_does_not(self):
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.object(loa_storage, "config_file_path", return_value=Path(directory) / "config.json"), \
-             patch.object(loa_ui, "build_system_prompt", return_value="system"):
-            chat = loa_storage.new_chat_session()
-            loa_storage.save_chat_session(chat)
-            app = loa_ui.LoaApp(loa_web.default_config())
-            async with app.run_test(size=(160, 50)) as pilot:
-                await pilot.click("#home_continue_chat")
-                await pilot.click("#open_chats")
-                await pilot.click("#delete_chat")
-                self.assertIsInstance(app.screen, loa_ui.ConfirmationScreen)
-                await pilot.click("#confirm_no")
-                self.assertEqual(loa_storage.list_chat_sessions()[0]["id"], chat["id"])
-                await pilot.click("#archive_chat")
-                self.assertIsInstance(app.screen, loa_ui.ChatManagerScreen)
-                self.assertEqual(loa_storage.list_chat_sessions(archived=True)[0]["id"], chat["id"])
-                await pilot.click("#close_chat_manager")
-                await pilot.click("#home_archived_chats")
-                await pilot.click("#delete_chat")
-                await pilot.click("#confirm_yes")
-                self.assertEqual(loa_storage.list_chat_sessions(archived=True), [])
-
-    async def test_terminal_home_menu_fits_and_remains_accessible_when_narrow(self):
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.object(loa_storage, "config_file_path", return_value=Path(directory) / "config.json"):
-            app = loa_ui.LoaApp(loa_web.default_config())
-            async with app.run_test(size=(80, 30)) as pilot:
-                button = app.screen.query_one("#home_archived_chats", loa_ui.Button)
-                self.assertEqual(str(button.label), "[A]")
-                self.assertLessEqual(button.region.right, 80)
-                await pilot.click("#home_archived_chats")
-                self.assertIsInstance(app.screen, loa_ui.ChatManagerScreen)
-
-    async def test_terminal_hide_unlock_and_open(self):
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.object(loa_storage, "config_file_path", return_value=Path(directory) / "config.json"), \
-             patch.object(loa_ui, "build_system_prompt", return_value="system"):
-            chat = loa_storage.new_chat_session()
-            loa_storage.save_chat_session(chat)
-            other_chat = loa_storage.new_chat_session()
-            loa_storage.save_chat_session(other_chat)
-            app = loa_ui.LoaApp(loa_web.default_config())
-            async with app.run_test(size=(160, 50)) as pilot:
-                await pilot.click("#home_continue_chat")
-                await pilot.click("#open_chats")
-                hidden_id = app.screen.visible_sessions[0]["id"]
-                await pilot.click("#toggle_hidden_chat")
-                app.screen.query_one("#hidden_pin").value = "1234"
-                app.screen.query_one("#hidden_pin_confirm").value = "1234"
-                await pilot.click("#hidden_pin_submit")
-                await pilot.pause()
-                remaining = loa_storage.list_chat_sessions()
-                self.assertEqual(len(remaining), 1)
-                self.assertNotEqual(remaining[0]["id"], hidden_id)
-                await pilot.click("#close_chat_manager")
-                home = app.screen
-                home.refresh_sessions()
-                home.refresh_sessions()
-                self.assertEqual(
-                    sum(button.display for button in home.query(".home-chat-choice")), 1
-                )
-                await pilot.click("#home_chat_0")
-                self.assertEqual(app.screen.session["id"], remaining[0]["id"])
-                await pilot.click("#home")
-                await pilot.click("#home_hidden_chats")
-                app.screen.query_one("#hidden_pin").value = "1234"
-                await pilot.click("#hidden_pin_submit")
-                await pilot.pause()
-                self.assertIsInstance(app.screen, loa_ui.ChatManagerScreen)
-                self.assertEqual(app.screen.sessions[0]["id"], hidden_id)
-                await pilot.click("#open_chat")
-                self.assertIsInstance(app.screen, loa_ui.ChatScreen)
-                self.assertEqual(app.screen.session["id"], hidden_id)
-                chat_screen = app.screen
-                with patch.object(loa_ui.ChatScreen, "_start_assistant_request"):
-                    chat_screen.query_one("#chat_input", loa_ui.Input).value = "Continue privately"
-                    await pilot.click("#send_message")
-                self.assertEqual(chat_screen.messages[-1]["content"], "Continue privately")
-                self.assertTrue(chat_screen.session["hidden"])
-
-    async def test_terminal_archive_view_and_restore(self):
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.object(loa_storage, "config_file_path", return_value=Path(directory) / "config.json"), \
-             patch.object(loa_ui, "build_system_prompt", return_value="system"):
-            chat = loa_storage.new_chat_session()
-            chat["messages"] = [{"role": "user", "content": "Archived terminal message"}]
-            loa_storage.save_chat_session(chat)
-            app = loa_ui.LoaApp(loa_web.default_config())
-            async with app.run_test(size=(160, 50)) as pilot:
-                await pilot.click("#home_continue_chat")
-                await pilot.click("#open_chats")
-                await pilot.click("#archive_chat")
-                self.assertEqual(loa_storage.list_chat_sessions(), [])
-                await pilot.click("#close_chat_manager")
-                await pilot.click("#home_archived_chats")
-                await pilot.click("#open_chat")
-                self.assertIsInstance(app.screen, loa_ui.ReadOnlyChatScreen)
-                self.assertEqual(app.screen.session["id"], chat["id"])
-                await pilot.click("#close_read_only")
-                await pilot.click("#archive_chat")
-                self.assertEqual(loa_storage.list_chat_sessions()[0]["id"], chat["id"])
 
 
 if __name__ == "__main__":

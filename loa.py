@@ -6,7 +6,7 @@ from loa_storage import load_config
 
 
 def main() -> int:
-    """Load saved settings and start either the terminal or mobile interface."""
+    """Load saved settings and start LOA's mobile web interface."""
     parser = argparse.ArgumentParser(description="Local Operating Assistant")
     web_mode = parser.add_mutually_exclusive_group()
     web_mode.add_argument(
@@ -15,19 +15,30 @@ def main() -> int:
         help="start an authenticated mobile web chat on the local network",
     )
     web_mode.add_argument(
+        "--install-service",
         "--install-web-service",
+        dest="install_web_service",
         action="store_true",
         help="install and start LOA web chat in the background at login",
     )
     web_mode.add_argument(
+        "--uninstall-service",
         "--uninstall-web-service",
+        dest="uninstall_web_service",
         action="store_true",
         help="stop and remove the LOA web background service",
     )
     web_mode.add_argument(
+        "--status",
         "--web-service-status",
+        dest="web_service_status",
         action="store_true",
         help="show whether the LOA web background service is running",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version="LOA version information unavailable",
     )
     parser.add_argument(
         "--host",
@@ -131,9 +142,7 @@ def main() -> int:
             print(f"Could not start the web server: {error}")
             return 1
     else:
-        from loa_ui import LoaApp
-
-        LoaApp(config).run()
+        parser.print_help()
     return 0
 
 

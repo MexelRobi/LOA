@@ -16,25 +16,47 @@
       <h1 id="app-title">LOA</h1>
     </header>
 
+    <aside id="workspace-sidebar" class="workspace-sidebar" hidden>
+      <div class="sidebar-brand">
+        <button id="sidebar-collapse" class="quiet-button sidebar-collapse" type="button"
+          aria-label="Collapse sidebar" title="Collapse sidebar">Menu</button>
+        <span class="brand-mark" aria-hidden="true">L</span>
+        <span class="brand-name">LOA</span>
+      </div>
+      <button id="home-new-chat" class="primary-button new-chat-button" type="button">
+        <span aria-hidden="true">+</span> New Chat
+      </button>
+      <label class="sidebar-search">
+        <span class="visually-hidden">Search conversations</span>
+        <input id="home-chat-search" type="search" autocomplete="off"
+          placeholder="Search conversations">
+      </label>
+      <nav class="sidebar-history" aria-label="Conversation history">
+        <div id="home-recent-chats" class="home-recent-chats"></div>
+      </nav>
+      <nav class="sidebar-utilities" aria-label="Workspace">
+        <button id="sidebar-skills" class="quiet-button" type="button">Skills</button>
+        <button id="sidebar-cronjobs" class="quiet-button" type="button">Cronjobs</button>
+        <button id="home-projects" class="quiet-button" type="button">Projects</button>
+        <button id="sidebar-brain" class="quiet-button" type="button">Brain / Memory</button>
+        <button id="home-settings" class="quiet-button" type="button">Settings</button>
+      </nav>
+      <div class="sidebar-footer">
+        <button id="home-continue-chat" class="quiet-button" type="button" disabled>
+          Continue Last Chat
+        </button>
+        <button id="home-hidden-chats" class="quiet-button" type="button">Hidden Chats</button>
+        <button id="home-archived-chats" class="quiet-button" type="button">Archived Chats</button>
+        <button id="home-logout" class="quiet-button" type="button">Exit</button>
+        <p id="home-status" class="status" aria-live="polite"></p>
+      </div>
+    </aside>
+
     <section id="home-panel" class="home-panel" hidden>
       <div class="home-card">
-        <p class="eyebrow">WELCOME</p>
-        <h2>Welcome to LOA</h2>
-        <p class="home-copy">Start a new conversation or continue where you left off.</p>
-        <div class="home-actions">
-          <button id="home-new-chat" class="primary-button" type="button">New Chat</button>
-          <button id="home-continue-chat" class="quiet-button" type="button" disabled>
-            Continue Last Chat
-          </button>
-          <button id="home-projects" class="quiet-button" type="button">Projects</button>
-          <button id="home-settings" class="quiet-button" type="button">Settings</button>
-          <button id="home-hidden-chats" class="quiet-button" type="button">Hidden Chats</button>
-          <button id="home-archived-chats" class="quiet-button" type="button">Archived Chats</button>
-          <button id="home-logout" class="quiet-button" type="button">Exit</button>
-        </div>
-        <h3>Recent chats</h3>
-        <div id="home-recent-chats" class="home-recent-chats"></div>
-        <p id="home-status" class="status" aria-live="polite"></p>
+        <p class="eyebrow">LOCAL ASSISTANT</p>
+        <h2>What would you like to work on?</h2>
+        <p class="home-copy">Choose a conversation or start a new one from the sidebar.</p>
       </div>
     </section>
 
@@ -406,9 +428,11 @@
     <section id="chat-panel" class="chat-panel" aria-label="Chat" hidden>
       <header class="chat-topbar">
         <div class="chat-topbar-info">
-          <strong id="active-chat-title">Chat</strong>
+          <strong id="active-chat-title" contenteditable="true" role="textbox"
+            aria-label="Conversation title" spellcheck="false">Chat</strong>
+          <span id="model-pill" class="model-pill" aria-label="Active model"></span>
           <details class="usage-popover">
-            <summary id="chat-usage" class="chat-usage">Chat tokens: N/A</summary>
+            <summary id="chat-usage" class="chat-usage">Latest prompt: N/A</summary>
             <div id="usage-breakdown" class="usage-breakdown"></div>
           </details>
           <span id="status-line" class="status-line">LOA</span>
@@ -416,6 +440,9 @@
           <span id="allow-all-indicator" class="allow-all-indicator" hidden>Allow All: On</span>
         </div>
         <div class="chat-topbar-actions">
+          <button id="export-chat" class="quiet-button" type="button">Export</button>
+          <button id="clear-chat" class="quiet-button" type="button">Clear</button>
+          <button id="delete-active-chat" class="quiet-button" type="button">Delete</button>
           <button id="home-toggle" class="quiet-button" type="button">Home</button>
           <button id="chats-toggle" class="quiet-button" type="button" hidden>Chats</button>
           <button id="settings-toggle" class="quiet-button" type="button" hidden>Settings</button>
@@ -434,6 +461,12 @@
         <button id="resume-chat" class="quiet-button" type="button">Resume Task</button>
       </div>
       <div id="queue-bar" class="queue-bar" aria-label="Queued messages" hidden></div>
+      <div id="command-controls" class="command-controls approval-card" hidden>
+        <div id="approval-preview" class="approval-preview"></div>
+        <p class="approval-shortcut">Alt+Enter to approve | Escape to deny</p>
+        <button id="approve-command" class="primary-button" type="button">Approve</button>
+        <button id="cancel-command" class="quiet-button" type="button">Deny</button>
+      </div>
       <form id="chat-form" class="chat-form">
         <label class="visually-hidden" for="message-input">Message</label>
         <textarea id="message-input" rows="1" placeholder="Message LOA" required></textarea>
@@ -460,10 +493,6 @@
         <input id="chat-files" class="visually-hidden" type="file" multiple aria-label="Files to attach">
         <span id="chat-file-names" class="chat-file-names" aria-live="polite"></span>
         <button id="clear-chat-files" class="file-clear" type="button" aria-label="Remove selected files" hidden>Remove</button>
-      </div>
-      <div id="command-controls" class="command-controls" hidden>
-        <button id="approve-command" class="primary-button" type="button">Run</button>
-        <button id="cancel-command" class="quiet-button" type="button">Cancel</button>
       </div>
     </section>
   </main>

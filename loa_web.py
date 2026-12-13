@@ -89,12 +89,10 @@ from loa_storage import (
     delete_chat_session,
     list_chat_sessions,
     load_chat_session,
-    load_web_allow_all,
     new_chat_session,
     rename_chat_session,
     save_chat_session,
     save_config,
-    save_web_allow_all,
     chat_attachments_directory_path,
     generated_images_directory_path,
     has_hidden_chat_pin,
@@ -295,7 +293,8 @@ class WebChatState:
 
     def __init__(self, config: AssistantConfig | None, *, allow_all: bool | None = None) -> None:
         self.config = {**(config or default_config()), "name": DEFAULT_NAME, "prompt": DEFAULT_PROMPT}
-        self.allow_all = load_web_allow_all() if allow_all is None else allow_all
+        self.allow_all = allow_all is True
+        self.allow_all_by_tab: dict[str, bool] = {}
         self.configured = config is not None
         self.mcp_status: list[dict[str, Any]] = []
         self._runtime_ready = threading.Event()
@@ -329,6 +328,9 @@ class WebChatState:
         self.on_step_boundary: (
             Callable[[list[dict[str, Any]], str], tuple[list[dict[str, Any]], bool]] | None
         ) = None
+
+    def allow_all_for_tab(self, tab_key: str) -> bool:
+        return self.allow_all_by_tab.get(tab_key, self.allow_all)
 
     def start_runtime(self) -> None:
         with self._runtime_lifecycle_lock:
@@ -556,7 +558,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     session = None
                 self._send_json(self._session_snapshot(session))
             elif path == "/api/allow-all":
-                self._send_json({"allow_all": self.server.state.allow_all})
+                self._send_json({"allow_all": self._allow_all_for_current_tab()})
             elif path.startswith("/api/sessions/"):
                 match = re.fullmatch(r"/api/sessions/([a-fA-F0-9-]{32,36})", path)
                 if match is None:
@@ -640,7 +642,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "default_ollama_host": DEFAULT_OLLAMA_HOST,
                         "default_prompt": DEFAULT_PROMPT,
                         "configured": self.server.state.configured,
-                        "allow_all": state.allow_all,
+                        "allow_all": self._allow_all_for_current_tab(),
                         "profile": load_about_me(),
                         "current_chat_project_id": (
                             state.session.get("project_id")
@@ -867,6 +869,15 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 return value
         return ""
 
+    def _current_tab_key(self) -> str:
+        tab_id = self.headers.get("X-LOA-Tab", "default")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", tab_id):
+            raise ValueError("Web tab identifier is invalid.")
+        return f"{self._session_cookie()}:{tab_id}"
+
+    def _allow_all_for_current_tab(self) -> bool:
+        return self.server.state.allow_all_for_tab(self._current_tab_key())
+
     def _hidden_unlocked(self) -> bool:
         return self._session_cookie() in self.server.state.hidden_sessions
 
@@ -897,15 +908,15 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Archived chats are read-only.")
         if enabled and state.session and state.session["hidden"] and not self._hidden_unlocked():
             raise ValueError("Unlock hidden chats first.")
+        tab_key = self._current_tab_key()
         if enabled and state.pending_action and state.session:
             if not state.chat_operations.get(state.session["id"], {}).get("running"):
                 state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
-        save_web_allow_all(enabled)
-        state.allow_all = enabled
+        state.allow_all_by_tab[tab_key] = enabled
         if enabled and state.pending_action and state.session:
             operation = state.chat_operations.get(state.session["id"], {})
             if not operation.get("running"):
-                self._start_pending_approval()
+                self._start_pending_approval(tab_key)
         if self._hidden_active_locked():
             self._send_json({"allow_all": enabled})
         else:
@@ -1507,6 +1518,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "new",
             "open",
             "home",
+            "clear",
             "rename",
             "delete",
             "archive",
@@ -1583,9 +1595,25 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(self._session_snapshot(target))
                     return
                 self._activate_chat(target)
-                if state.allow_all and state.pending_action:
+                if self._allow_all_for_current_tab() and state.pending_action:
                     state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
-                    self._start_pending_approval()
+                    self._start_pending_approval(self._current_tab_key())
+            elif operation == "clear":
+                if state.session is None or state.session["id"] != chat_id:
+                    raise WebChatConflictError("Reopen this conversation before clearing it.")
+                if state.pending_action is not None:
+                    raise ValueError("Resolve the pending approval before clearing this conversation.")
+                system_prompt = build_system_prompt(
+                    chat_id,
+                    state.config.get("skill_states", {}),
+                    mcp_servers=state.config.get("mcp_servers", []),
+                )
+                state.messages = [{"role": "system", "content": system_prompt}]
+                state.transcript = []
+                state.session["messages"] = deepcopy(state.messages)
+                state.pending_command = None
+                state.pending_command_reason = None
+                _save_active_chat(state)
             elif operation in {"hide", "unhide"}:
                 if target["archived"]:
                     raise ValueError("Restore the chat before hiding it.")
@@ -1778,7 +1806,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             chat_usage["credits"] = None
         pending = public_action(action) if action else None
         return {
-            "allow_all": state.allow_all,
+            "allow_all": self._allow_all_for_current_tab(),
             "read_only": read_only,
             "active_chat_id": chat_id,
             "chat_id": chat_id,
@@ -1948,17 +1976,23 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             side_cancellation.cancel()
         self._send_json(response)
 
-    def _start_pending_approval(self) -> None:
+    def _start_pending_approval(self, allow_all_key: str | None = None) -> None:
         state = self.server.state
         action = deepcopy(state.pending_action)
-        self._start_chat_operation("approval", action)
+        self._start_chat_operation("approval", action, allow_all_key)
         state.pending_action = None
         state.pending_command = None
         state.pending_command_reason = None
 
-    def _start_chat_operation(self, kind: str, action: dict[str, Any] | None = None) -> None:
+    def _start_chat_operation(
+        self,
+        kind: str,
+        action: dict[str, Any] | None = None,
+        allow_all_key: str | None = None,
+    ) -> None:
         state = self.server.state
         chat_id = state.session["id"]
+        allow_all_key = allow_all_key or self._current_tab_key()
         if state.chat_operations.get(chat_id, {}).get("running"):
             raise ValueError("This chat is already running.")
         queued_messages = (
@@ -1966,7 +2000,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if kind == "approval" else []
         )
 
-        worker_state = WebChatState(deepcopy(state.config), allow_all=state.allow_all)
+        worker_state = WebChatState(
+            deepcopy(state.config),
+            allow_all=state.allow_all_for_tab(allow_all_key),
+        )
         worker_state.lock = state.lock
         worker_state.session = deepcopy(state.session)
         worker_state.messages = deepcopy(state.messages)
@@ -1987,6 +2024,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "steering_turns": [], "active_action": action,
             "active_action_id": uuid.uuid4().hex,
             "queue_revision": state.queue_revision,
+            "allow_all_key": allow_all_key,
         }
         worker_state.pending_steering = operation["steering_turns"]
         state.chat_operations[chat_id] = operation
@@ -2272,7 +2310,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         _save_active_chat(worker_state)
                         if operation["result"] is not None:
                             operation["result"]["transcript"] = worker_state.transcript
-                    if (state.allow_all and not cancellation.event.is_set()
+                    if (state.allow_all_for_tab(operation["allow_all_key"])
+                            and not cancellation.event.is_set()
                             and worker_state.pending_action is not None
                             and operation["error"] is None):
                         next_action = worker_state.pending_action
