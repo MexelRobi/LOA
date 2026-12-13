@@ -802,7 +802,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 elif path == "/api/shell-sessions":
                     name = payload.get("session_name", "")
                     action = payload.get("action")
-                    if action == "terminate":
+                    if action == "close":
+                        self._send_json(shell_sessions.close(name))
+                    elif action == "terminate":
                         self._send_json(shell_sessions.terminate(name))
                     elif action == "delete":
                         self._send_json(shell_sessions.delete(name))

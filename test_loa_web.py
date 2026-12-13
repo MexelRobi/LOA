@@ -425,6 +425,13 @@ class EventAndShellSessionRoutesTests(unittest.TestCase):
                     connection.request("GET", "/api/shell-sessions")
                     response = connection.getresponse()
                     self.assertEqual(json.loads(response.read())["sessions"], [])
+                    manager.run("printf close", "close-test", 2)
+                    connection.request("POST", "/api/shell-sessions", json.dumps({
+                        "action": "close", "session_name": "close-test",
+                    }))
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())["status"], "closed")
         finally:
             connection.close()
             server.shutdown()

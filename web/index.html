@@ -272,8 +272,18 @@
               <span id="settings-shell-sessions-count" class="shell-sessions-count"
                 aria-live="polite" aria-atomic="true">0</span>
             </span>
+            <label class="shell-session-select-all">
+              <input id="settings-shell-sessions-select-all" type="checkbox">
+              <span>Select All</span>
+            </label>
             <button id="settings-shell-sessions-refresh" class="quiet-button" type="button">
               Refresh sessions
+            </button>
+          </div>
+          <div id="settings-shell-sessions-bulk-actions" class="shell-session-bulk-actions" hidden>
+            <span id="settings-shell-sessions-selected-count" aria-live="polite"></span>
+            <button id="settings-shell-sessions-kill-selected" class="quiet-button" type="button">
+              Kill &amp; Delete Selected
             </button>
           </div>
           <div id="settings-shell-sessions-list"

@@ -206,9 +206,58 @@ select:focus-visible {
   font-size: 0.76rem;
 }
 
+.shell-session-select-all,
+.shell-session-entry-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shell-session-bulk-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  grid-column: 1 / -1;
+  padding: 8px 10px;
+  border: 1px solid #3a3f46;
+  border-radius: 8px;
+  color: #c7cbd0;
+  font-size: 0.8rem;
+}
+
+.shell-session-bulk-actions[hidden] {
+  display: none;
+}
+
 .settings-shell-sessions-list {
   max-height: 42vh;
   margin-top: 0;
+}
+
+.shell-session-entry input[type="checkbox"],
+.shell-session-select-all input[type="checkbox"] {
+  flex: 0 0 16px;
+  width: 16px !important;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  appearance: auto;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  accent-color: #6ea7f5;
+}
+
+.shell-session-entry input[type="checkbox"]::after,
+.shell-session-select-all input[type="checkbox"]::after {
+  display: none;
+}
+
+.shell-session-entry input[type="checkbox"]:checked,
+.shell-session-select-all input[type="checkbox"]:checked {
+  border: 0;
+  background: transparent;
 }
 
 .shell-sessions-panel summary {

@@ -186,6 +186,10 @@ const elements = {
   settingsShellSessionsList: document.querySelector("#settings-shell-sessions-list"),
   settingsShellSessionsStatus: document.querySelector("#settings-shell-sessions-status"),
   settingsShellSessionsRefresh: document.querySelector("#settings-shell-sessions-refresh"),
+  settingsShellSessionsSelectAll: document.querySelector("#settings-shell-sessions-select-all"),
+  settingsShellSessionsBulkActions: document.querySelector("#settings-shell-sessions-bulk-actions"),
+  settingsShellSessionsSelectedCount: document.querySelector("#settings-shell-sessions-selected-count"),
+  settingsShellSessionsKillSelected: document.querySelector("#settings-shell-sessions-kill-selected"),
   shellSessionDialog: document.querySelector("#shell-session-dialog"),
   shellSessionHeading: document.querySelector("#shell-session-heading"),
   shellSessionDetails: document.querySelector("#shell-session-details"),
@@ -199,9 +203,13 @@ const elements = {
 
 let configured = false;
 let shellSessionRefreshInFlight = false;
+let shellSessionRefreshPending = false;
+let shellSessionRefreshWaiters = [];
 let shellSessionRevision = 0;
 let inspectedShellSession = null;
 let shellSessionActionInFlight = false;
+let shellSessionBulkActionInFlight = false;
+const selectedShellSessions = new Set();
 let chatBusy = false;
 let chatPaused = false;
 let queuedMessages = [];
@@ -1642,7 +1650,7 @@ function updateScrollableText(element, text) {
   }
 }
 
-function renderShellSessionList(list, sessions) {
+function renderShellSessionList(list, sessions, selectable = false) {
   const top = list.scrollTop;
   const atBottom = list.scrollHeight - top - list.clientHeight <= 2;
   if (!sessions.length) {
@@ -1658,23 +1666,61 @@ function renderShellSessionList(list, sessions) {
       entry = document.createElement("article");
       entry.className = "shell-session-entry";
       entry.dataset.sessionName = session.session_name;
+      const heading = document.createElement("div");
+      heading.className = "shell-session-entry-heading";
+      if (selectable) {
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "shell-session-select";
+        checkbox.setAttribute("aria-label", `Select shell session ${session.session_name}`);
+        heading.append(checkbox);
+      }
+      const title = document.createElement("strong");
+      heading.append(title);
+      const status = document.createElement("small");
+      const output = document.createElement("pre");
       const inspect = document.createElement("button");
       inspect.type = "button";
       inspect.className = "quiet-button";
       inspect.textContent = "Inspect";
       inspect.addEventListener("click", () => openShellSession(entry.dataset.sessionName));
-      entry.append(document.createElement("strong"), document.createElement("small"),
-        document.createElement("pre"), inspect);
+      entry.append(heading, status, output, inspect);
       list.append(entry);
     }
     entries.delete(session.session_name);
-    const [title, status, output] = entry.children;
+    const checkbox = entry.querySelector(".shell-session-select");
+    if (checkbox) {
+      checkbox.checked = selectedShellSessions.has(session.session_name);
+      checkbox.disabled = shellSessionBulkActionInFlight;
+    }
+    const title = entry.querySelector("strong");
+    const status = entry.querySelector("small");
+    const output = entry.querySelector("pre");
     title.textContent = session.session_name;
     status.textContent = `${session.status} · ${session.pwd || "Working directory unavailable"}`;
     updateScrollableText(output, session.output || "No output captured.");
   }
   for (const entry of entries.values()) entry.remove();
   list.scrollTop = atBottom ? list.scrollHeight : top;
+}
+
+function updateShellSessionSelection() {
+  const sessionCount = latestShellSessions.length;
+  const selectedCount = selectedShellSessions.size;
+  const selectAll = elements.settingsShellSessionsSelectAll;
+  selectAll.checked = sessionCount > 0 && selectedCount === sessionCount;
+  selectAll.indeterminate = selectedCount > 0 && selectedCount < sessionCount;
+  selectAll.disabled = sessionCount === 0 || shellSessionBulkActionInFlight;
+  elements.settingsShellSessionsBulkActions.hidden = selectedCount === 0;
+  elements.settingsShellSessionsSelectedCount.textContent = `${selectedCount} selected`;
+  elements.settingsShellSessionsKillSelected.disabled =
+    selectedCount === 0 || shellSessionBulkActionInFlight;
+  for (const checkbox of elements.settingsShellSessionsList.querySelectorAll(".shell-session-select")) {
+    checkbox.disabled = shellSessionBulkActionInFlight;
+    checkbox.checked = selectedShellSessions.has(
+      checkbox.closest(".shell-session-entry").dataset.sessionName,
+    );
+  }
 }
 
 function renderShellSessionDetails(session) {
@@ -1703,6 +1749,10 @@ function renderShellSessions(sessions) {
     throw new Error("Shell session response is invalid.");
   }
   latestShellSessions = sessions;
+  const existingNames = new Set(sessions.map((session) => session.session_name));
+  for (const name of selectedShellSessions) {
+    if (!existingNames.has(name)) selectedShellSessions.delete(name);
+  }
   if (elements.shellSessionDialog.open) {
     const session = sessions.find((item) => item.session_name === inspectedShellSession);
     if (session) renderShellSessionDetails(session);
@@ -1724,8 +1774,9 @@ function renderShellSessions(sessions) {
     renderShellSessionList(elements.shellSessionsList, sessions);
   }
   if (settingsVisible) {
-    renderShellSessionList(elements.settingsShellSessionsList, sessions);
+    renderShellSessionList(elements.settingsShellSessionsList, sessions, true);
   }
+  updateShellSessionSelection();
 }
 
 elements.cronTriggerType.addEventListener("change", updateCronTriggerFields);
@@ -1735,28 +1786,45 @@ async function refreshShellSessions() {
   const chatVisible = !elements.chatPanel.hidden;
   const settingsVisible = !elements.settingsPanel.hidden
     && !elements.settingsShellSessionsPanel.hidden;
-  if (!configured || (!chatVisible && !settingsVisible) || shellSessionRefreshInFlight) {
+  if (!configured || (!chatVisible && !settingsVisible)) {
     return;
   }
+  if (shellSessionRefreshInFlight) {
+    shellSessionRefreshPending = true;
+    return new Promise((resolve) => shellSessionRefreshWaiters.push(resolve));
+  }
   shellSessionRefreshInFlight = true;
-  const revision = shellSessionRevision;
   try {
-    const result = await api("/api/shell-sessions");
-    if (revision !== shellSessionRevision) return;
-    renderShellSessions(result.sessions);
-    setStatus(elements.shellSessionsStatus, "");
-    if (settingsVisible) {
-      setStatus(elements.settingsShellSessionsStatus, "");
-    }
-  } catch (error) {
-    if (chatVisible && elements.shellSessionsPanel.open) {
-      setStatus(elements.shellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
-    }
-    if (settingsVisible) {
-      setStatus(elements.settingsShellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
-    }
+    do {
+      shellSessionRefreshPending = false;
+      const revision = shellSessionRevision;
+      try {
+        const result = await api("/api/shell-sessions");
+        if (revision !== shellSessionRevision) {
+          shellSessionRefreshPending = true;
+          continue;
+        }
+        renderShellSessions(result.sessions);
+        setStatus(elements.shellSessionsStatus, "");
+        if (settingsVisible) {
+          setStatus(elements.settingsShellSessionsStatus, "");
+        }
+      } catch (error) {
+        if (revision !== shellSessionRevision) {
+          shellSessionRefreshPending = true;
+          continue;
+        }
+        if (chatVisible && elements.shellSessionsPanel.open) {
+          setStatus(elements.shellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
+        }
+        if (settingsVisible) {
+          setStatus(elements.settingsShellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
+        }
+      }
+    } while (shellSessionRefreshPending);
   } finally {
     shellSessionRefreshInFlight = false;
+    for (const resolve of shellSessionRefreshWaiters.splice(0)) resolve();
   }
 }
 
@@ -1767,6 +1835,51 @@ elements.shellSessionsPanel.addEventListener("toggle", () => {
 });
 elements.settingsShellSessionsRefresh.addEventListener("click", () => {
   void refreshShellSessions();
+});
+elements.settingsShellSessionsSelectAll.addEventListener("change", () => {
+  if (elements.settingsShellSessionsSelectAll.checked) {
+    for (const session of latestShellSessions) {
+      selectedShellSessions.add(session.session_name);
+    }
+  } else {
+    selectedShellSessions.clear();
+  }
+  updateShellSessionSelection();
+});
+elements.settingsShellSessionsList.addEventListener("change", (event) => {
+  const checkbox = event.target.closest?.(".shell-session-select");
+  if (!checkbox) return;
+  const name = checkbox.closest(".shell-session-entry")?.dataset.sessionName;
+  if (!name) return;
+  if (checkbox.checked) selectedShellSessions.add(name);
+  else selectedShellSessions.delete(name);
+  updateShellSessionSelection();
+});
+async function killAndDeleteSelectedShellSessions() {
+  const names = [...selectedShellSessions];
+  if (shellSessionBulkActionInFlight || !names.length) return;
+  if (!window.confirm(`Kill and delete ${names.length} selected shell sessions?`)) return;
+  shellSessionRevision += 1;
+  shellSessionBulkActionInFlight = true;
+  updateShellSessionSelection();
+  setStatus(elements.settingsShellSessionsStatus, "");
+  const results = await Promise.allSettled(names.map((session_name) =>
+    api("/api/shell-sessions", { action: "close", session_name })));
+  selectedShellSessions.clear();
+  updateShellSessionSelection();
+  await refreshShellSessions();
+  const failures = results.filter((result) => result.status === "rejected");
+  if (failures.length) {
+    setStatus(
+      elements.settingsShellSessionsStatus,
+      `Could not kill and delete ${failures.length} of ${names.length} selected shell sessions.`,
+    );
+  }
+  shellSessionBulkActionInFlight = false;
+  updateShellSessionSelection();
+}
+elements.settingsShellSessionsKillSelected.addEventListener("click", () => {
+  void killAndDeleteSelectedShellSessions();
 });
 elements.shellSessionClose.addEventListener("click", () => elements.shellSessionDialog.close());
 elements.shellSessionDialog.addEventListener("close", () => { inspectedShellSession = null; });
