@@ -58,7 +58,7 @@ The WebUI's **Add File** control is available regardless of the selected chat mo
 
 Local Apple Stable Diffusion checks available memory before loading and limits its runner to 1.9 GiB of process RSS. LOA allows one local image generation at a time per process.
 
-About Me profile details are saved locally and added to LOA's context. Brain entries are stored in a private local SQLite database with weighted-token search and a relationship graph. New memories are linked to up to five related entries by weighted term overlap; links record the shared terms and score, and search can include linked memories. Each entry can record its source type, source chat, and project. Both interfaces let users inspect those details and the linked memory content. Search, extraction, and linking use no cloud embeddings or LLM calls. Existing `brain.sqlite3` databases are upgraded additively when opened: the old entries and FTS index remain intact, and new metadata and relationship tables are added without requiring a reset. LOA searches the active project's memories together with global memories. It can list or search Brain entries by ID and propose deleting an exact entry with `forget_brain`; deletion requires approval of the displayed memory, including for scheduled jobs. To update a memory, delete the old entry and explicitly ask LOA to save the replacement.
+About Me profile details are saved locally and added to LOA's context. Brain entries are stored in a private local SQLite database with weighted-token search and a relationship graph. New memories are linked to up to five related entries by weighted term overlap; links record the shared terms and score, and search can include linked memories. Each entry can record its source type, source chat, and project. The WebUI lets users inspect those details and the linked memory content. Search, extraction, and linking use no cloud embeddings or LLM calls. Existing `brain.sqlite3` databases are upgraded additively when opened: the old entries and FTS index remain intact, and new metadata and relationship tables are added without requiring a reset. LOA searches the active project's memories together with global memories. It can list or search Brain entries by ID and propose deleting an exact entry with `forget_brain`; deletion requires approval of the displayed memory, including for scheduled jobs. To update a memory, delete the old entry and explicitly ask LOA to save the replacement.
 
 ## Project spaces
 
@@ -113,6 +113,14 @@ The first run asks you to create the web password if one has not been set yet. T
 ```sh
 ./dist/loa --web-service-status
 ./dist/loa --uninstall-web-service
+```
+
+Run `./dist/loa` with no arguments to open the WebUI in your browser when the `com.loa.web` background service is running. LOA resolves the local URL and configured port and uses HTTPS when the service has a certificate configured. If the service is not running, LOA prints:
+
+```text
+LOA web background service is not running.
+Install and start it first with: loa --install-web-service
+Check its status anytime with: loa --web-service-status
 ```
 
 Use `--host`, `--port`, `--certfile`, and `--keyfile` when installing to customize the service. Service logs are saved under the LOA Application Support directory.

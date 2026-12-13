@@ -191,3 +191,49 @@ def web_service_status() -> str:
         "LOA web background service is loaded.",
     )
     return f"LOA web background service is installed and {state_line}"
+
+
+def running_web_service_url() -> str | None:
+    """Return the local URL for an actively running LOA LaunchAgent."""
+    if sys.platform != "darwin":
+        raise RuntimeError("The LOA background web service is currently supported only on macOS.")
+
+    result = _launchctl("print", f"{_domain()}/{SERVICE_LABEL}", check=False)
+    if result.returncode != 0:
+        return None
+    state = next(
+        (
+            line.partition("=")[2].strip()
+            for line in result.stdout.splitlines()
+            if line.strip().startswith("state")
+        ),
+        "",
+    )
+    if state != "running":
+        return None
+
+    port = 8765
+    use_tls = False
+    path = launch_agent_path()
+    if path.exists():
+        try:
+            service = plistlib.loads(path.read_bytes())
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            return None
+        arguments = service.get("ProgramArguments", []) if isinstance(service, dict) else []
+        if isinstance(arguments, list):
+            try:
+                port_index = arguments.index("--port")
+                configured_port = int(arguments[port_index + 1])
+                if 1 <= configured_port <= 65535:
+                    port = configured_port
+            except (IndexError, ValueError, TypeError):
+                pass
+            try:
+                certfile_index = arguments.index("--certfile")
+                use_tls = bool(arguments[certfile_index + 1])
+            except (IndexError, ValueError):
+                pass
+
+    scheme = "https" if use_tls else "http"
+    return f"{scheme}://127.0.0.1:{port}/"

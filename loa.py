@@ -1,6 +1,9 @@
 """Application entry point for the LOA interactive assistant."""
 
 import argparse
+import subprocess
+import sys
+import webbrowser
 
 from loa_storage import load_config
 
@@ -76,6 +79,30 @@ def main() -> int:
     if (args.host != "0.0.0.0" or args.port != 8765) and not web_operation:
         parser.error("--host and --port require --web or --install-web-service")
 
+    if not (
+        args.web
+        or args.install_web_service
+        or args.uninstall_web_service
+        or args.web_service_status
+    ):
+        from loa_service import running_web_service_url
+
+        try:
+            url = running_web_service_url()
+        except RuntimeError:
+            url = None
+        if url:
+            if sys.platform == "darwin":
+                subprocess.run(["/usr/bin/open", url], check=False)
+            else:
+                webbrowser.open(url)
+            print(f"Opened LOA WebUI at {url}")
+            return 0
+        print("LOA web background service is not running.")
+        print("Install and start it first with: loa --install-web-service")
+        print("Check its status anytime with: loa --web-service-status")
+        return 1
+
     try:
         config = load_config()
     except RuntimeError as error:
@@ -141,8 +168,6 @@ def main() -> int:
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             print(f"Could not start the web server: {error}")
             return 1
-    else:
-        parser.print_help()
     return 0
 
 

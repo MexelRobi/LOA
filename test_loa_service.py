@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import loa_runtime
@@ -56,6 +57,86 @@ class ExecutablePathTests(unittest.TestCase):
             self.assertEqual(service["WorkingDirectory"], "/usr/local/bin")
             self.assertEqual(service["SoftResourceLimits"]["NumberOfFiles"], 8192)
             self.assertEqual(service["HardResourceLimits"]["NumberOfFiles"], 8192)
+
+
+class RunningWebServiceUrlTests(unittest.TestCase):
+    def test_running_service_uses_default_url_when_plist_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing_path = Path(directory) / loa_service.SERVICE_FILENAME
+            with (
+                patch.object(loa_service.sys, "platform", "darwin"),
+                patch.object(loa_service, "launch_agent_path", return_value=missing_path),
+                patch.object(
+                    loa_service,
+                    "_launchctl",
+                    return_value=SimpleNamespace(
+                        returncode=0,
+                        stdout="gui/501/com.loa.web = {\n\tstate = running\n}",
+                    ),
+                ),
+            ):
+                self.assertEqual(
+                    loa_service.running_web_service_url(),
+                    "http://127.0.0.1:8765/",
+                )
+
+    def test_running_service_uses_configured_port_and_tls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plist_path = Path(directory) / loa_service.SERVICE_FILENAME
+            plist_path.write_bytes(plistlib.dumps({
+                "ProgramArguments": [
+                    "/usr/local/bin/loa",
+                    "--web",
+                    "--port",
+                    "9443",
+                    "--certfile",
+                    "/path/to/certificate.pem",
+                    "--keyfile",
+                    "/path/to/key.pem",
+                ],
+            }))
+            with (
+                patch.object(loa_service.sys, "platform", "darwin"),
+                patch.object(loa_service, "launch_agent_path", return_value=plist_path),
+                patch.object(
+                    loa_service,
+                    "_launchctl",
+                    return_value=SimpleNamespace(returncode=0, stdout="state = running"),
+                ),
+            ):
+                self.assertEqual(
+                    loa_service.running_web_service_url(),
+                    "https://127.0.0.1:9443/",
+                )
+
+    def test_stopped_or_uninstalled_service_has_no_url(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plist_path = Path(directory) / loa_service.SERVICE_FILENAME
+            with (
+                patch.object(loa_service.sys, "platform", "darwin"),
+                patch.object(loa_service, "launch_agent_path", return_value=plist_path),
+                patch.object(
+                    loa_service,
+                    "_launchctl",
+                    return_value=SimpleNamespace(returncode=0, stdout="state = waiting"),
+                ),
+            ):
+                self.assertIsNone(loa_service.running_web_service_url())
+
+            with (
+                patch.object(loa_service.sys, "platform", "darwin"),
+                patch.object(
+                    loa_service,
+                    "_launchctl",
+                    return_value=SimpleNamespace(returncode=113, stdout=""),
+                ),
+            ):
+                self.assertIsNone(loa_service.running_web_service_url())
+
+    def test_non_macos_platform_is_unsupported(self):
+        with patch.object(loa_service.sys, "platform", "linux"):
+            with self.assertRaises(RuntimeError):
+                loa_service.running_web_service_url()
 
 
 if __name__ == "__main__":

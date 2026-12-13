@@ -61,6 +61,57 @@ class CliWebEntryPointTests(unittest.TestCase):
 
         status.assert_called_once_with()
 
+    def test_bare_loa_opens_the_running_service_url_on_macos(self):
+        output = StringIO()
+        url = "https://127.0.0.1:9443/"
+        with (
+            patch.object(sys, "argv", ["loa"]),
+            patch.object(loa, "load_config") as load_config,
+            patch.object(sys, "platform", "darwin"),
+            patch("loa_service.running_web_service_url", return_value=url),
+            patch.object(loa.subprocess, "run") as run,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(loa.main(), 0)
+
+        run.assert_called_once_with(["/usr/bin/open", url], check=False)
+        self.assertEqual(output.getvalue(), f"Opened LOA WebUI at {url}\n")
+        load_config.assert_not_called()
+
+    def test_bare_loa_prints_install_instructions_when_service_is_not_running(self):
+        output = StringIO()
+        with (
+            patch.object(sys, "argv", ["loa"]),
+            patch.object(loa, "load_config") as load_config,
+            patch("loa_service.running_web_service_url", return_value=None),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(loa.main(), 1)
+
+        self.assertEqual(
+            output.getvalue(),
+            "LOA web background service is not running.\n"
+            "Install and start it first with: loa --install-web-service\n"
+            "Check its status anytime with: loa --web-service-status\n",
+        )
+        load_config.assert_not_called()
+
+    def test_bare_loa_handles_unsupported_platform_as_no_running_service(self):
+        output = StringIO()
+        with (
+            patch.object(sys, "argv", ["loa"]),
+            patch.object(loa, "load_config") as load_config,
+            patch.object(sys, "platform", "linux"),
+            patch("loa_service.running_web_service_url", side_effect=RuntimeError("macOS only")),
+            patch.object(loa.webbrowser, "open") as open_browser,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(loa.main(), 1)
+
+        self.assertIn("loa --install-web-service", output.getvalue())
+        open_browser.assert_not_called()
+        load_config.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
