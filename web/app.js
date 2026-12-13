@@ -21,15 +21,20 @@ if (fragmentParams.has("pass")) {
 const elements = {
   appTitle: document.querySelector("#app-title"),
   workspaceSidebar: document.querySelector("#workspace-sidebar"),
+  sidebarSearchToggle: document.querySelector("#sidebar-search-toggle"),
   sidebarCollapse: document.querySelector("#sidebar-collapse"),
   homeChatSearch: document.querySelector("#home-chat-search"),
-  sidebarSkills: document.querySelector("#sidebar-skills"),
-  sidebarCronjobs: document.querySelector("#sidebar-cronjobs"),
-  sidebarBrain: document.querySelector("#sidebar-brain"),
   homePanel: document.querySelector("#home-panel"),
+  homeComposer: document.querySelector("#home-composer"),
   homeNewChat: document.querySelector("#home-new-chat"),
-  homeContinueChat: document.querySelector("#home-continue-chat"),
   homeProjects: document.querySelector("#home-projects"),
+  homeProjectList: document.querySelector("#home-project-list"),
+  homeProjectPill: document.querySelector("#home-project-pill"),
+  homeProfileName: document.querySelector("#home-profile-name"),
+  homeProfileModel: document.querySelector("#home-profile-model"),
+  homeExploreProject: document.querySelector("#home-explore-project"),
+  homeShellSessions: document.querySelector("#home-shell-sessions"),
+  homeScheduledJobs: document.querySelector("#home-scheduled-jobs"),
   homeHiddenChats: document.querySelector("#home-hidden-chats"),
   homeArchivedChats: document.querySelector("#home-archived-chats"),
   homeSettings: document.querySelector("#home-settings"),
@@ -64,6 +69,7 @@ const elements = {
   chatForm: document.querySelector("#chat-form"),
   messageInput: document.querySelector("#message-input"),
   chatFiles: document.querySelector("#chat-files"),
+  attachmentList: document.querySelector("#attachment-list"),
   addFileButton: document.querySelector("#add-file-button"),
   chatFileNames: document.querySelector("#chat-file-names"),
   clearChatFiles: document.querySelector("#clear-chat-files"),
@@ -195,10 +201,6 @@ const elements = {
   loginForm: document.querySelector("#login-form"),
   webPassword: document.querySelector("#web-password"),
   loginStatus: document.querySelector("#login-status"),
-  shellSessionsPanel: document.querySelector("#shell-sessions-panel"),
-  shellSessionsCount: document.querySelector("#shell-sessions-count"),
-  shellSessionsList: document.querySelector("#shell-sessions-list"),
-  shellSessionsStatus: document.querySelector("#shell-sessions-status"),
   settingsShellSessionsPanel: document.querySelector('[data-settings-panel="shell-sessions"]'),
   settingsShellSessionsCount: document.querySelector("#settings-shell-sessions-count"),
   settingsShellSessionsList: document.querySelector("#settings-shell-sessions-list"),
@@ -287,13 +289,14 @@ const copyIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke
 const copiedIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l4 4L19 6"></path></svg>';
 
 const menuIcons = {
-  "home-new-chat": "M12 5v14M5 12h14",
-  "home-continue-chat": "M4 12a8 8 0 1 0 3-6M4 4v5h5M12 8v5l3 2",
+  "home-new-chat": "M4 20h4l10-10-4-4L4 16v4zM13 7l4 4M14 4l2-2 5 5-2 2",
   "home-projects": "M3 7h7l2 2h9v10H3zM3 7V5h7l2 2",
   "home-settings": "M12 3l2 2 3-.5 1 3 2 2-1 3 1 3-2 2-1 3-3-.5-2 2-2-2-3 .5-1-3-2-2 1-3-1-3 2-2 1-3 3 .5zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
   "home-hidden-chats": "M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6zM9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0M4 4l16 16",
   "home-archived-chats": "M3 5h18v4H3zM5 9v10h14V9M10 13h4",
   "home-logout": "M10 4H5v16h5M14 8l4 4-4 4M8 12h10",
+  "sidebar-search-toggle": "M10.8 4.5a6.3 6.3 0 1 0 0 12.6 6.3 6.3 0 0 0 0-12.6M16 16l4 4",
+  "composer-menu-toggle": "M12 5v14M5 12h14",
   "chat-open": "M4 5h16v14H4zM8 12h8M13 9l3 3-3 3",
   "chat-new": "M12 5v14M5 12h14",
   "chat-rename": "M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3",
@@ -727,6 +730,126 @@ async function pollImageGenerationProgress(shouldStop) {
   }
 }
 
+function toolActivity(message) {
+  const toolName = String(message.tool_name || "").replaceAll("_", " ");
+  const summary = String(message.ui?.summary || "").replace(/^TASK:\s*/i, "");
+  const name = `${toolName} ${summary}`.toLocaleLowerCase();
+  let verb = "Inspected";
+  let category = "tool";
+  if (/\bsession\b/.test(name)) {
+    category = "session";
+  } else if (/\b(command|shell|exec)\b/.test(name)) {
+    verb = "Ran";
+    category = "command";
+  } else if (/\b(search|find|web)\b/.test(name)) {
+    verb = "Searched";
+    category = "search";
+  } else if (/\b(read|file|open)\b/.test(name)) {
+    verb = "Read";
+    category = "file";
+  } else if (/\b(edit|write|create|update|delete)\b/.test(name)) {
+    verb = "Edited";
+    category = "file";
+  } else if (/\bactivate|load skill\b/.test(name)) {
+    verb = "Activated";
+  }
+  const summaryMatch = summary.match(/^(Ran|Read|Searched|Inspected|Edited|Activated)\b(?:\s*[:,-]?\s*)?/i);
+  if (summaryMatch) verb = summaryMatch[1][0].toUpperCase() + summaryMatch[1].slice(1).toLowerCase();
+  const detail = summaryMatch
+    ? summary.slice(summaryMatch[0].length).trim() || toolName || category
+    : summary.trim() || toolName || "tool";
+  const noun = category === "command" ? "command"
+    : category === "file" ? "file"
+      : category === "search" ? "search"
+        : category === "session" ? "session" : "tool";
+  const output = message.ui?.details || message.content || "";
+  return {
+    verb,
+    category,
+    noun,
+    detail,
+    output,
+    input: message.ui?.arguments ?? message.ui?.input,
+    failed: message.ui?.status === "failed" || /\b(error|failed|denied)\b/i.test(output),
+    running: message.ui?.running === true || message.ui?.status === "running",
+    duration: message.ui?.duration_ms ?? message.ui?.duration,
+  };
+}
+
+function updateToolRoundSummary(round, entries) {
+  const totals = new Map();
+  const failures = entries.filter((entry) => entry.dataset.failed === "true").length;
+  for (const entry of entries) {
+    const key = `${entry.dataset.verb.toLowerCase()}\u0000${entry.dataset.category}\u0000${entry.dataset.noun}`;
+    totals.set(key, (totals.get(key) || 0) + 1);
+  }
+  const parts = [...totals].map(([key, count]) => {
+    const [verb, , noun] = key.split("\u0000");
+    return `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`;
+  });
+  const label = parts.join(", ");
+  const summary = round.querySelector(".tool-round-summary");
+  summary.replaceChildren();
+  summary.append(document.createTextNode(
+    label ? `${label[0].toUpperCase()}${label.slice(1)}` : "Completed tools",
+  ));
+  if (failures) {
+    const failureCount = document.createElement("span");
+    failureCount.className = "tool-failure-count";
+    failureCount.textContent = ` (${failures} failed)`;
+    summary.append(failureCount);
+  }
+}
+
+function appendToolMessage(item) {
+  const previous = elements.messages.lastElementChild;
+  if (previous?.matches("details.tool-round")) {
+    const list = previous.querySelector(".tool-round-items");
+    list.append(item);
+    updateToolRoundSummary(previous, [...list.querySelectorAll(":scope > .message.tool")]);
+    return;
+  }
+  if (previous?.matches(".message.tool")) {
+    const round = document.createElement("details");
+    round.className = "tool-round";
+    const summary = document.createElement("summary");
+    summary.className = "tool-round-heading";
+    const label = document.createElement("span");
+    label.className = "tool-round-summary";
+    summary.append(label);
+    const list = document.createElement("div");
+    list.className = "tool-round-items";
+    elements.messages.insertBefore(round, previous);
+    round.append(summary, list);
+    list.append(previous, item);
+    updateToolRoundSummary(round, [previous, item]);
+    return;
+  }
+  elements.messages.append(item);
+}
+
+function createToolIcon(category, running, failed) {
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("fill", "none");
+  icon.setAttribute("aria-hidden", "true");
+  icon.classList.add("tool-icon");
+  if (running) icon.classList.add("is-running");
+  if (failed) icon.classList.add("is-error");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", category === "search"
+    ? "M10.8 4.5a6.3 6.3 0 1 0 0 12.6 6.3 6.3 0 0 0 0-12.6M16 16l4 4"
+    : category === "file"
+      ? "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5"
+      : "M14.7 6.3a5 5 0 0 0-6.4 6.4L3 18l3 3 5.3-5.3a5 5 0 0 0 6.4-6.4L14 12l-2-2z");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.7");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  icon.append(path);
+  return icon;
+}
+
 function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
   const item = document.createElement("article");
   item.className = `message ${message.role}${streaming ? " streaming" : ""}`;
@@ -742,36 +865,41 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
   }
   if (message.role === "tool") {
     item.classList.add("tool");
+    const activity = toolActivity(message);
+    item.dataset.verb = activity.verb;
+    item.dataset.category = activity.category;
+    item.dataset.noun = activity.noun;
+    item.dataset.failed = String(activity.failed);
     const block = document.createElement("details");
+    block.className = "tool-step";
     const summary = document.createElement("summary");
+    summary.className = "tool-step-summary";
     const details = document.createElement("pre");
-    const status = document.createElement("span");
-    const title = document.createElement("span");
-    const duration = document.createElement("span");
-    const label = (message.ui?.summary || message.tool_name || "Completed tool")
-      .replace(/^TASK:\s*/i, "");
-    const output = message.ui?.details || message.content || "";
-    const toolInput = message.ui?.arguments ?? message.ui?.input;
-    const failed = /\b(error|failed|denied)\b/i.test(output);
-    const running = message.ui?.running === true || message.ui?.status === "running";
-    status.className = `tool-status${failed ? " is-error" : running ? " is-running" : " is-complete"}`;
-    status.textContent = failed ? "Error" : running ? "Running" : "Completed";
-    title.textContent = label;
-    const elapsed = message.ui?.duration_ms ?? message.ui?.duration;
-    if (Number.isFinite(elapsed)) {
+    details.className = "tool-output";
+    const verb = document.createElement("strong");
+    verb.className = "tool-verb";
+    verb.textContent = activity.verb;
+    const detail = document.createElement("span");
+    detail.className = "tool-detail";
+    detail.textContent = activity.detail;
+    summary.append(createToolIcon(activity.category, activity.running, activity.failed), verb, detail);
+    if (Number.isFinite(activity.duration)) {
+      const duration = document.createElement("span");
       duration.className = "tool-duration";
-      duration.textContent = `${elapsed < 1000 ? `${Math.round(elapsed)} ms` : `${(elapsed / 1000).toFixed(1)} s`}`;
+      duration.textContent = `${activity.duration < 1000
+        ? `${Math.round(activity.duration)} ms`
+        : `${(activity.duration / 1000).toFixed(1)} s`}`;
+      summary.append(duration);
     }
-    summary.append(status, title, duration);
     details.textContent = [
-      toolInput === undefined
+      activity.input === undefined
         ? ""
-        : `Input:\n${typeof toolInput === "string" ? toolInput : JSON.stringify(toolInput, null, 2)}\n\n`,
-      `Output:\n${output}`,
+        : `Input:\n${typeof activity.input === "string" ? activity.input : JSON.stringify(activity.input, null, 2)}\n\n`,
+      `Output:\n${activity.output}`,
     ].join("");
     block.append(summary, details);
     item.append(block);
-    elements.messages.append(item);
+    appendToolMessage(item);
     if (autoScroll) scrollMessages(false);
     return;
   }
@@ -1019,7 +1147,7 @@ function setBusy(busy, paused = false) {
   elements.connectionStatus.classList.toggle("is-running", busy);
   chatPaused = Boolean(busy && paused);
   elements.sendButton.disabled = !configured || commandPending;
-  elements.sendButton.textContent = busy ? "Queue" : "Send";
+  elements.sendButton.textContent = "Send";
   elements.messageInput.disabled = !configured || commandPending;
   elements.chatFiles.disabled = busy || !configured || commandPending;
   elements.addFileButton.disabled = busy || !configured || commandPending;
@@ -1240,6 +1368,8 @@ function showSettings(config, isSetup, openPanel = true) {
   setStatus(elements.imageGenStatus, "");
   const profile = config.profile || {};
   elements.profileName.value = profile.name || "";
+  elements.homeProfileName.textContent = profile.name?.trim() || "Local User";
+  elements.homeProfileModel.textContent = config.model || "No model selected";
   elements.profilePreferences.value = profile.preferences || "";
   elements.profileHardware.value = profile.hardware || "";
   elements.profileRoutines.value = profile.routines || "";
@@ -1292,6 +1422,50 @@ function relativeChatTime(timestamp) {
   return "just now";
 }
 
+function moveComposerTo(container) {
+  container.append(elements.chatForm, elements.skillCommandHints);
+  elements.messageInput.placeholder = container === elements.homeComposer
+    ? "How can I help you today?"
+    : "Ask LOA...";
+}
+
+function updateHomeProjectPill() {
+  const project = projectEntries.find((item) => item.id === activeProjectId);
+  elements.homeProjectPill.hidden = !project;
+  elements.homeProjectPill.textContent = project ? `Project: ${project.name}` : "";
+}
+
+function renderSidebarProjects() {
+  elements.homeProjectList.replaceChildren();
+  if (!projectEntries.length) {
+    const empty = document.createElement("p");
+    empty.className = "sidebar-project-empty";
+    empty.textContent = "No projects yet.";
+    elements.homeProjectList.append(empty);
+    updateHomeProjectPill();
+    return;
+  }
+  for (const project of projectEntries) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "sidebar-project-choice";
+    button.dataset.sidebarProjectId = project.id;
+    button.setAttribute("aria-current", String(project.id === activeProjectId));
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", menuIcons["home-projects"]);
+    icon.append(path);
+    const title = document.createElement("span");
+    title.className = "sidebar-project-title";
+    title.textContent = project.name;
+    button.append(icon, title);
+    elements.homeProjectList.append(button);
+  }
+  updateHomeProjectPill();
+}
+
 async function refreshHomeChats(preserveActiveChat = false) {
   const currentActiveChatId = activeChatId;
   const [result, bootstrap] = await Promise.all([
@@ -1310,7 +1484,6 @@ async function refreshHomeChats(preserveActiveChat = false) {
       savedChatEntries.find((chat) => chat.id === activeChatId)?.project_id || null;
   }
   elements.homeRecentChats.replaceChildren();
-  elements.homeContinueChat.disabled = savedChatEntries.length === 0;
   if (!savedChatEntries.length) {
     const empty = document.createElement("p");
     empty.className = "history-empty";
@@ -1383,6 +1556,7 @@ async function showHome() {
   selectedChatId = null;
   commandPending = false;
   stopRequested = false;
+  moveComposerTo(elements.homeComposer);
   elements.messages.replaceChildren();
   elements.workspaceSidebar.hidden = !configured;
   elements.homePanel.hidden = !configured;
@@ -1390,7 +1564,7 @@ async function showHome() {
   elements.projectsPanel.hidden = true;
   elements.chatsPanel.hidden = true;
   elements.chatPanel.hidden = true;
-  elements.chatForm.hidden = true;
+  elements.chatForm.hidden = !configured;
   elements.commandControls.hidden = true;
   setBusy(false);
   if (configured) {
@@ -1601,6 +1775,7 @@ function renderProjects(projects, activeProject, preferredProjectId = null) {
   elements.projectAssignChat.disabled = !activeChatId || readOnlyChat;
   elements.projectUpdate.disabled = !elements.projectSelection.value;
   elements.projectDelete.disabled = !elements.projectSelection.value;
+  renderSidebarProjects();
 }
 
 function renderCronJobs(jobs) {
@@ -1881,19 +2056,10 @@ function renderShellSessions(sessions) {
       inspectedShellSession = null;
     }
   }
-  const count = sessions.length;
-  if (!elements.chatPanel.hidden) {
-    updateShellSessionCount(elements.shellSessionsCount, count);
-  }
   const settingsVisible = !elements.settingsPanel.hidden
     && !elements.settingsShellSessionsPanel.hidden;
   if (settingsVisible) {
-    updateShellSessionCount(elements.settingsShellSessionsCount, count);
-  }
-  if (!elements.chatPanel.hidden && elements.shellSessionsPanel.open) {
-    renderShellSessionList(elements.shellSessionsList, sessions);
-  }
-  if (settingsVisible) {
+    updateShellSessionCount(elements.settingsShellSessionsCount, sessions.length);
     renderShellSessionList(elements.settingsShellSessionsList, sessions, true);
   }
   updateShellSessionSelection();
@@ -1903,10 +2069,9 @@ elements.cronTriggerType.addEventListener("change", updateCronTriggerFields);
 updateCronTriggerFields();
 
 async function refreshShellSessions() {
-  const chatVisible = !elements.chatPanel.hidden;
   const settingsVisible = !elements.settingsPanel.hidden
     && !elements.settingsShellSessionsPanel.hidden;
-  if (!configured || (!chatVisible && !settingsVisible)) {
+  if (!configured || !settingsVisible) {
     return;
   }
   if (shellSessionRefreshInFlight) {
@@ -1925,7 +2090,6 @@ async function refreshShellSessions() {
           continue;
         }
         renderShellSessions(result.sessions);
-        setStatus(elements.shellSessionsStatus, "");
         if (settingsVisible) {
           setStatus(elements.settingsShellSessionsStatus, "");
         }
@@ -1933,9 +2097,6 @@ async function refreshShellSessions() {
         if (revision !== shellSessionRevision) {
           shellSessionRefreshPending = true;
           continue;
-        }
-        if (chatVisible && elements.shellSessionsPanel.open) {
-          setStatus(elements.shellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
         }
         if (settingsVisible) {
           setStatus(elements.settingsShellSessionsStatus, `Could not refresh shell sessions: ${error.message}`);
@@ -1948,11 +2109,6 @@ async function refreshShellSessions() {
   }
 }
 
-elements.shellSessionsPanel.addEventListener("toggle", () => {
-  if (elements.shellSessionsPanel.open) {
-    void refreshShellSessions();
-  }
-});
 elements.settingsShellSessionsRefresh.addEventListener("click", () => {
   void refreshShellSessions();
 });
@@ -2400,6 +2556,7 @@ function showChatTranscript(result) {
     void showHome();
     return;
   }
+  moveComposerTo(elements.chatPanel);
   elements.workspaceSidebar.hidden = !configured;
   elements.activeChatTitle.textContent = result.chat?.title
     || savedChatEntries.find((chat) => chat.id === activeChatId)?.title || "Chat";
@@ -2595,10 +2752,16 @@ elements.sidebarCollapse.addEventListener("click", () => {
   document.body.classList.toggle("sidebar-collapsed");
   updateSidebarToggleLabel();
 });
+elements.sidebarSearchToggle.addEventListener("click", () => {
+  const isOpen = elements.workspaceSidebar.classList.toggle("sidebar-search-open");
+  if (isOpen) {
+    elements.homeChatSearch.focus();
+  } else {
+    elements.homeChatSearch.value = "";
+    applySidebarSearch();
+  }
+});
 elements.homeChatSearch.addEventListener("input", applySidebarSearch);
-elements.sidebarSkills.addEventListener("click", () => openSettingsSection("skills"));
-elements.sidebarCronjobs.addEventListener("click", () => openSettingsSection("cronjobs"));
-elements.sidebarBrain.addEventListener("click", () => openSettingsSection("brain"));
 elements.activeChatTitle.addEventListener("blur", () => { void saveActiveChatTitle(); });
 elements.activeChatTitle.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
@@ -2626,6 +2789,35 @@ elements.homeSettings.addEventListener("click", async () => {
 elements.homeProjects.addEventListener("click", () => {
   closeMobileSidebar();
   void showProjects();
+});
+
+elements.homeProjectList.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-sidebar-project-id]");
+  if (!button) return;
+  const project = projectEntries.find((item) => item.id === button.dataset.sidebarProjectId);
+  if (!project) return;
+  button.disabled = true;
+  try {
+    await api("/api/projects", { action: "activate", project_id: project.id });
+    activeProjectId = project.id;
+    renderSidebarProjects();
+    setStatus(elements.homeStatus, `${project.name} is selected for new chats.`);
+  } catch (error) {
+    setStatus(elements.homeStatus, error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+elements.homeExploreProject.addEventListener("click", () => {
+  closeMobileSidebar();
+  void showProjects();
+});
+elements.homeShellSessions.addEventListener("click", () => {
+  void openSettingsSection("shell-sessions");
+});
+elements.homeScheduledJobs.addEventListener("click", () => {
+  void openSettingsSection("cronjobs");
 });
 
 elements.projectsClose.addEventListener("click", () => {
@@ -2760,22 +2952,6 @@ elements.homeNewChat.addEventListener("click", async () => {
     selectedChatId = activeChatId;
   } catch (error) {
     setStatus(elements.homeStatus, error.message);
-  }
-});
-
-elements.homeContinueChat.addEventListener("click", async () => {
-  closeMobileSidebar();
-  if (!savedChatEntries.length) {
-    return;
-  }
-  try {
-    showChatTranscript(await api("/api/chats", {
-      action: "open",
-      chat_id: savedChatEntries[0].id,
-    }));
-  } catch (error) {
-    setStatus(elements.homeStatus, error.message);
-    await refreshHomeChats();
   }
 });
 
@@ -2959,6 +3135,7 @@ elements.saveProfile.addEventListener("click", async () => {
         notes: elements.profileNotes.value,
       },
     });
+    elements.homeProfileName.textContent = elements.profileName.value.trim() || "Local User";
     setStatus(elements.profileStatus, "About Me profile saved locally and added to LOA's context.");
   } catch (error) {
     setStatus(elements.profileStatus, error.message);
@@ -3525,6 +3702,15 @@ elements.chatForm.addEventListener("submit", async (event) => {
   const message = elements.messageInput.value.trim();
   if (!message || !configured || commandPending) {
     return;
+  }
+  if (!elements.homePanel.hidden || !activeChatId) {
+    try {
+      showChatTranscript(await api("/api/chats", { action: "new" }));
+      selectedChatId = activeChatId;
+    } catch (error) {
+      setStatus(elements.homeStatus, error.message);
+      return;
+    }
   }
   const activeRun = chatBusy;
   const mode = activeRun ? event.submitter?.dataset.mode || "queue" : "normal";

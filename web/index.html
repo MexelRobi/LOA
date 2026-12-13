@@ -18,45 +18,104 @@
 
     <aside id="workspace-sidebar" class="workspace-sidebar" hidden>
       <div class="sidebar-brand">
-        <button id="sidebar-collapse" class="quiet-button sidebar-collapse" type="button"
-          aria-label="Collapse sidebar" title="Collapse sidebar">Menu</button>
-        <span class="brand-mark" aria-hidden="true">L</span>
-        <span class="brand-name">LOA</span>
+        <div class="sidebar-brand-title">
+          <span class="brand-mark" aria-hidden="true">L</span>
+          <span class="brand-name">LOA</span>
+        </div>
+        <div class="sidebar-header-actions">
+          <label class="sidebar-search">
+            <span class="visually-hidden">Search conversations</span>
+            <input id="home-chat-search" type="search" autocomplete="off"
+              placeholder="Search conversations">
+          </label>
+          <button id="sidebar-search-toggle"
+            class="quiet-button sidebar-icon-button always-icon-button" type="button"
+            aria-label="Search conversations" title="Search conversations">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round">
+              <circle cx="10.8" cy="10.8" r="6.3"></circle>
+              <path d="m16 16 4 4"></path>
+            </svg>
+          </button>
+          <button id="sidebar-collapse" class="quiet-button sidebar-collapse sidebar-icon-button"
+            type="button" aria-label="Collapse sidebar" title="Collapse sidebar">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 6h16M4 12h16M4 18h16"></path>
+            </svg>
+          </button>
+        </div>
       </div>
-      <button id="home-new-chat" class="primary-button new-chat-button" type="button">
-        <span aria-hidden="true">+</span> New Chat
-      </button>
-      <label class="sidebar-search">
-        <span class="visually-hidden">Search conversations</span>
-        <input id="home-chat-search" type="search" autocomplete="off"
-          placeholder="Search conversations">
-      </label>
-      <nav class="sidebar-history" aria-label="Conversation history">
-        <div id="home-recent-chats" class="home-recent-chats"></div>
-      </nav>
-      <nav class="sidebar-utilities" aria-label="Workspace">
-        <button id="sidebar-skills" class="quiet-button" type="button">Skills</button>
-        <button id="sidebar-cronjobs" class="quiet-button" type="button">Cronjobs</button>
-        <button id="home-projects" class="quiet-button" type="button">Projects</button>
-        <button id="sidebar-brain" class="quiet-button" type="button">Brain / Memory</button>
-        <button id="home-settings" class="quiet-button" type="button">Settings</button>
-      </nav>
-      <div class="sidebar-footer">
-        <button id="home-continue-chat" class="quiet-button" type="button" disabled>
-          Continue Last Chat
+      <nav class="sidebar-primary-nav" aria-label="Primary">
+        <button id="home-new-chat" class="quiet-button sidebar-nav-button" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"></path>
+          </svg>
+          New Chat
         </button>
-        <button id="home-hidden-chats" class="quiet-button" type="button">Hidden Chats</button>
-        <button id="home-archived-chats" class="quiet-button" type="button">Archived Chats</button>
-        <button id="home-logout" class="quiet-button" type="button">Exit</button>
+        <button id="home-projects" class="quiet-button sidebar-nav-button" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7h7l2 2h9v10H3zM3 7V5h7l2 2"></path>
+          </svg>
+          Projects
+        </button>
+      </nav>
+      <div class="sidebar-scroll">
+        <section class="sidebar-section" aria-labelledby="sidebar-projects-heading">
+          <h2 id="sidebar-projects-heading" class="history-heading">Projects</h2>
+          <div id="home-project-list" class="sidebar-project-list"></div>
+        </section>
+        <nav class="sidebar-history" aria-label="Conversation history">
+          <div id="home-recent-chats" class="home-recent-chats"></div>
+        </nav>
+      </div>
+      <div class="sidebar-footer">
+        <div class="profile-summary">
+          <span class="profile-avatar" aria-hidden="true">L</span>
+          <span class="profile-summary-text">
+            <strong id="home-profile-name">Local User</strong>
+            <span id="home-profile-model">LOA</span>
+          </span>
+        </div>
+        <div class="sidebar-footer-actions">
+          <button id="home-settings" class="quiet-button" type="button">Settings</button>
+          <button id="home-logout" class="quiet-button" type="button">Sign out</button>
+        </div>
         <p id="home-status" class="status" aria-live="polite"></p>
       </div>
     </aside>
 
     <section id="home-panel" class="home-panel" hidden>
       <div class="home-card">
-        <p class="eyebrow">LOCAL ASSISTANT</p>
         <h2>What would you like to work on?</h2>
-        <p class="home-copy">Choose a conversation or start a new one from the sidebar.</p>
+        <p id="home-project-pill" class="home-project-pill" hidden></p>
+        <div id="home-composer" class="home-composer"></div>
+        <div class="home-quick-actions" aria-label="Quick actions">
+          <button id="home-explore-project" class="home-quick-action" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7h7l2 2h9v10H3zM3 7V5h7l2 2"></path>
+            </svg>
+            <span>Explore project files</span>
+          </button>
+          <button id="home-shell-sessions" class="home-quick-action" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 5h16v14H4zM7 9l3 3-3 3M13 15h4"></path>
+            </svg>
+            <span>Check shell sessions</span>
+          </button>
+          <button id="home-scheduled-jobs" class="home-quick-action" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 7v5l3 2"></path>
+            </svg>
+            <span>Manage scheduled jobs</span>
+          </button>
+        </div>
       </div>
     </section>
 
@@ -407,7 +466,11 @@
           <p class="eyebrow">CONVERSATIONS</p>
           <h2 id="chats-heading">Chats</h2>
         </div>
-        <button id="chats-close" class="quiet-button" type="button">Close</button>
+        <div class="chats-heading-actions">
+          <button id="home-hidden-chats" class="quiet-button" type="button">Hidden Chats</button>
+          <button id="home-archived-chats" class="quiet-button" type="button">Archived Chats</button>
+          <button id="chats-close" class="quiet-button" type="button">Close</button>
+        </div>
       </div>
       <label for="chat-search">Search chats</label>
       <input id="chat-search" autocomplete="off" placeholder="Filter by title or summary">
@@ -430,14 +493,12 @@
         <div class="chat-topbar-info">
           <strong id="active-chat-title" contenteditable="true" role="textbox"
             aria-label="Conversation title" spellcheck="false">Chat</strong>
-          <span id="model-pill" class="model-pill" aria-label="Active model"></span>
           <details class="usage-popover">
             <summary id="chat-usage" class="chat-usage">Latest prompt: N/A</summary>
             <div id="usage-breakdown" class="usage-breakdown"></div>
           </details>
           <span id="status-line" class="status-line">LOA</span>
           <span id="connection-status" class="status" aria-live="polite"></span>
-          <span id="allow-all-indicator" class="allow-all-indicator" hidden>Allow All: On</span>
         </div>
         <div class="chat-topbar-actions">
           <button id="export-chat" class="quiet-button" type="button">Export</button>
@@ -449,12 +510,6 @@
           <button id="logout-button" class="quiet-button" type="button" hidden>Exit</button>
         </div>
       </header>
-      <details id="shell-sessions-panel" class="shell-sessions-panel">
-        <summary>Shell sessions (<span id="shell-sessions-count" class="shell-sessions-count"
-          aria-live="polite" aria-atomic="true">0</span>)</summary>
-        <div id="shell-sessions-list" class="shell-sessions-list"></div>
-        <p id="shell-sessions-status" class="status" aria-live="polite"></p>
-      </details>
       <div id="messages" class="messages" aria-live="polite"></div>
       <div id="paused-controls" class="paused-controls" hidden>
         <span>The task is paused.</span>
@@ -469,15 +524,13 @@
       </div>
       <form id="chat-form" class="chat-form">
         <label class="visually-hidden" for="message-input">Message</label>
-        <textarea id="message-input" rows="1" placeholder="Message LOA" required></textarea>
-        <div id="chat-controls" class="chat-controls">
-          <button id="send-button" class="primary-button" type="submit">Send</button>
-          <button id="steer-button" class="quiet-button" type="submit" data-mode="steer" hidden>Steer</button>
-          <button id="break-loop-button" class="quiet-button" type="button"
-            aria-hidden="true" disabled>Stop</button>
+        <textarea id="message-input" rows="1" placeholder="Ask LOA..." required></textarea>
+        <div class="composer-toolbar">
+          <div class="composer-left">
           <div class="composer-menu">
-            <button id="composer-menu-toggle" class="quiet-button" type="button"
-              aria-label="More message options" aria-expanded="false" aria-controls="composer-menu">...</button>
+            <button id="composer-menu-toggle" class="quiet-button always-icon-button" type="button"
+              aria-label="Attachments and permissions" aria-expanded="false"
+              aria-controls="composer-menu">+</button>
             <div id="composer-menu" class="composer-popover" hidden>
               <button id="add-file-button" class="file-button" type="button">Add File</button>
               <label class="allow-all-option" title="Automatically approve actions in all web chats until switched off, including while the browser is closed">
@@ -486,14 +539,23 @@
               </label>
             </div>
           </div>
+          <span id="allow-all-indicator" class="allow-all-indicator" hidden>Allow All: On</span>
+          <div id="attachment-list" class="attachment-list">
+            <input id="chat-files" class="visually-hidden" type="file" multiple aria-label="Files to attach">
+            <span id="chat-file-names" class="chat-file-names" aria-live="polite"></span>
+            <button id="clear-chat-files" class="file-clear" type="button" aria-label="Remove selected files" hidden>Remove</button>
+          </div>
+          </div>
+          <div id="chat-controls" class="chat-controls">
+          <span id="model-pill" class="model-pill" aria-label="Active model"></span>
+          <button id="steer-button" class="quiet-button" type="submit" data-mode="steer" hidden>Steer</button>
+          <button id="break-loop-button" class="quiet-button" type="button"
+            aria-hidden="true" disabled>Stop</button>
+          <button id="send-button" class="primary-button" type="submit">Send</button>
+          </div>
         </div>
       </form>
       <div id="skill-command-hints" class="skill-command-hints" aria-label="Skill command suggestions"></div>
-      <div class="attachment-list">
-        <input id="chat-files" class="visually-hidden" type="file" multiple aria-label="Files to attach">
-        <span id="chat-file-names" class="chat-file-names" aria-live="polite"></span>
-        <button id="clear-chat-files" class="file-clear" type="button" aria-label="Remove selected files" hidden>Remove</button>
-      </div>
     </section>
   </main>
   <dialog id="hidden-pin-dialog" aria-labelledby="hidden-pin-heading">

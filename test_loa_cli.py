@@ -78,6 +78,23 @@ class CliWebEntryPointTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), f"Opened LOA WebUI at {url}\n")
         load_config.assert_not_called()
 
+    def test_bare_loa_uses_the_default_browser_off_macos(self):
+        output = StringIO()
+        url = "http://127.0.0.1:8765/"
+        with (
+            patch.object(sys, "argv", ["loa"]),
+            patch.object(loa, "load_config") as load_config,
+            patch.object(sys, "platform", "linux"),
+            patch("loa_service.running_web_service_url", return_value=url),
+            patch.object(loa.webbrowser, "open") as open_browser,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(loa.main(), 0)
+
+        open_browser.assert_called_once_with(url)
+        self.assertEqual(output.getvalue(), f"Opened LOA WebUI at {url}\n")
+        load_config.assert_not_called()
+
     def test_bare_loa_prints_install_instructions_when_service_is_not_running(self):
         output = StringIO()
         with (
