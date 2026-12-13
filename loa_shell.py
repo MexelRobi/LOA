@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import math
 import os
 import re
 import shlex
@@ -18,6 +19,18 @@ from typing import Callable
 _SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _MAX_BUFFER_CHARS = 100_000
 _SENTINEL_PREFIX = "__LOA_DONE_"
+
+
+def normalize_wait_seconds(value: object) -> int:
+    if isinstance(value, bool):
+        raise ValueError("Shell wait_seconds must be numeric.")
+    try:
+        seconds = float(value)
+        if not math.isfinite(seconds):
+            raise ValueError
+        return max(0, min(30, int(round(seconds))))
+    except (OverflowError, TypeError, ValueError) as error:
+        raise ValueError("Shell wait_seconds must be numeric.") from error
 
 
 def _descendant_pids(
@@ -260,19 +273,14 @@ class ShellSessionManager:
         self,
         command: str,
         session_name: str = "default",
-        wait_seconds: float = 8,
+        wait_seconds: float | int | str = 8,
         env: dict[str, str] | None = None,
         cancellation_event: threading.Event | None = None,
         on_started: Callable[[str, str], None] | None = None,
     ) -> dict[str, object]:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("A non-empty shell command is required.")
-        if (
-            not isinstance(wait_seconds, (int, float))
-            or isinstance(wait_seconds, bool)
-            or not 0 <= wait_seconds <= 30
-        ):
-            raise ValueError("Shell wait_seconds must be between 0 and 30.")
+        wait_seconds = normalize_wait_seconds(wait_seconds)
         session = self._get_or_create(session_name)
         command_id = uuid.uuid4().hex
         with session.changed:
@@ -573,7 +581,7 @@ atexit.register(shell_sessions.close_all)
 def run_shell_command(
     command: str,
     session_name: str = "default",
-    wait_seconds: float = 8,
+    wait_seconds: float | int | str = 8,
     env: dict[str, str] | None = None,
     cancellation_event: threading.Event | None = None,
     on_started: Callable[[str, str], None] | None = None,

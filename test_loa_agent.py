@@ -176,6 +176,37 @@ class ScheduledActionExecutionTests(unittest.TestCase):
         self.assertIn("Shell session: build", details)
         self.assertIn("Wait: 12 seconds", details)
 
+    def test_shell_tool_wait_seconds_are_coerced_and_clamped(self):
+        for value, expected in ((60, 30), (5.5, 6), ("10.0", 10)):
+            with self.subTest(value=value):
+                tool_call = {
+                    "function": {
+                        "name": "propose_shell_command",
+                        "arguments": {
+                            "command": "printf ready",
+                            "reason": "Run the command.",
+                            "wait_seconds": value,
+                        },
+                    },
+                }
+                with (
+                    patch("loa_agent.configure_runtime_tools"),
+                    patch("loa_agent.ollama.Client", return_value=Mock()),
+                    patch(
+                        "loa_agent._request_assistant_message",
+                        return_value=(
+                            {"content": "", "tool_calls": [tool_call]},
+                            True,
+                        ),
+                    ),
+                ):
+                    reply = loa_agent.get_assistant_reply(
+                        loa_config.default_config(),
+                        [{"role": "user", "content": "Run the command."}],
+                    )
+
+                self.assertEqual(reply["action"]["wait_seconds"], expected)
+
 
 class RuntimeContextTests(unittest.TestCase):
     def test_system_prompt_includes_all_tools_skills_and_memories(self):
@@ -420,6 +451,48 @@ class RuntimeContextTests(unittest.TestCase):
             project_id=None,
         )
         self.assertEqual(reply["text"], "The launch code was amber lantern.")
+
+    def test_tool_value_error_is_returned_and_the_model_loop_continues(self):
+        failing_call = {
+            "function": {
+                "name": "remember_brain",
+                "arguments": {
+                    "content": "Remember this fact.",
+                    "category": "fact",
+                },
+            },
+        }
+        request = Mock(side_effect=[
+            (
+                {"content": "", "tool_calls": [failing_call]},
+                True,
+            ),
+            ({"content": "I continued after the tool error."}, True),
+        ])
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch(
+                "loa_agent.add_brain_entry",
+                side_effect=ValueError("Invalid memory content"),
+            ),
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(),
+                [{"role": "user", "content": "Remember this fact."}],
+            )
+
+        self.assertEqual(reply["text"], "I continued after the tool error.")
+        tool_messages = [
+            message for message in reply["history"] if message.get("role") == "tool"
+        ]
+        self.assertEqual(len(tool_messages), 1)
+        self.assertEqual(
+            tool_messages[0]["content"],
+            "Tool error: Invalid memory content. Adjust the arguments and continue.",
+        )
+        self.assertEqual(request.call_count, 2)
 
 
 class StreamingChatTests(unittest.TestCase):

@@ -2806,659 +2806,686 @@ def get_assistant_reply(
                 on_history(history)
             return True
 
-        interrupted = False
-        for index, call in enumerate(normalized_calls):
-            if interrupt_remaining_calls(normalized_calls[index:]):
-                interrupted = True
-                break
-            _check_cancellation(cancellation)
-            name, arguments = _tool_function(call)
-            server_info = mcp_manager.tool_info(name)
-            if server_info is not None:
-                active_mcp_servers.add(server_info[0])
-            call_key = _tool_call_key(name, arguments)
-            if not scheduled and recent_calls[-8:].count(call_key) >= 2:
-                blocked_calls += 1
-                _append_tool_result(
-                    history,
-                    name,
-                    "Repeated tool call blocked. Use a different approach or give a final answer.",
-                )
-                continue
-            if not scheduled:
-                recent_calls.append(call_key)
-            tainted_context = _turn_has_tainted_tool_output(history)
-            sensitive_read = (
-                name == "read_file"
-                or (
-                    name == "edit_or_write_file"
-                    and arguments.get("mode") == "read"
-                )
-            ) and isinstance(arguments.get("path"), str) and is_sensitive_path(
-                arguments["path"]
-            )
-            read_only_builtin = name in READ_ONLY_BUILTIN_TOOLS or (
-                name == "edit_or_write_file" and arguments.get("mode") == "read"
-            ) or (
-                name == "cron_job" and arguments.get("operation") == "list"
-            )
-            if read_only_builtin and (tainted_context or sensitive_read):
-                proposed_actions.append(
-                    {
-                        "type": "tool_call",
-                        "tool_name": name,
-                        "arguments": arguments,
-                        "reason": (
-                            "This read requires explicit approval because the current "
-                            "turn contains suspicious external data or targets a "
-                            "sensitive path."
-                        ),
-                        **({"active_chat_id": active_chat_id} if name == "recall_past_chat" else {}),
-                    }
-                )
-                continue
-            if name == "activate_mcp_tools":
-                servers = arguments.get("servers")
-                if (
-                    not isinstance(servers, list)
-                    or not servers
-                    or any(not isinstance(server, str) or not server for server in servers)
-                ):
-                    result = "Error: Provide one or more enabled MCP server names."
-                else:
-                    requested_servers = set(servers)
-                    unavailable = requested_servers - enabled_mcp_servers
-                    if unavailable:
-                        result = (
-                            "Error: MCP server is not enabled: "
-                            + ", ".join(sorted(unavailable))
-                        )
-                    else:
-                        active_mcp_servers.update(requested_servers)
-                        result = (
-                            "Activated MCP tools for: "
-                            + ", ".join(sorted(requested_servers))
-                        )
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    "Activated MCP tools",
-                    result,
-                )
-            elif name == "load_skill":
-                skill_name = arguments.get("name")
-                try:
-                    if tainted_context:
-                        raise ValueError(
-                            "Cannot load a skill after suspicious external data; "
-                            "ask the user to request it again in a new turn."
-                        )
-                    if not isinstance(skill_name, str) or not config.get("skill_states", {}).get(skill_name, False):
-                        raise ValueError("Skill is not enabled.")
-                    skill = load_markdown_skill(skill_name)
-                    activate_loaded_skill(history, skill)
-                    result = f"Loaded Markdown skill {skill['name']}."
-                except (OSError, RuntimeError, ValueError) as error:
-                    result = f"Error: {error}"
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    f"Load skill: {skill_name}",
-                    result,
-                )
-            elif name == "inspect_shell_session":
-                from loa_shell import inspect_shell_session
-
-                operation = arguments.get("action", "status")
-                session_name = arguments.get("shell_session", "default")
-                if not isinstance(operation, str) or operation not in {"status", "read", "list"}:
-                    result = "Error: Shell inspection action must be status, read, or list."
-                elif not isinstance(session_name, str):
-                    result = "Error: Shell session name must be text."
-                else:
-                    try:
-                        result = json.dumps(
-                            inspect_shell_session(operation, session_name),
-                            ensure_ascii=False,
-                            indent=2,
-                        )
-                    except (OSError, RuntimeError, ValueError) as error:
-                        result = f"Error: {error}"
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    "Inspected shell sessions",
-                    result,
-                )
-            elif name == "web_search":
-                query = arguments.get("query")
-                try:
-                    if not isinstance(query, str) or not query.strip():
-                        raise ValueError(
-                            "The assistant returned an empty web search query."
-                        )
-                    results = search_web(query)
-                    sources.extend(results)
-                    search_output = format_search_results(results)
-                except (DDGSException, OSError, RuntimeError, ValueError) as error:
-                    results = []
-                    search_output = f"Error: web search failed: {error}"
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    f"Web search: {query} ({len(results)} results)",
-                    search_output,
-                )
-            elif name == "fetch_url":
-                url = arguments.get("url")
-                try:
-                    if not isinstance(url, str) or not url.strip():
-                        raise ValueError(
-                            "The assistant returned an empty URL fetch address."
-                        )
-                    page_text = fetch_url(url)
-                    fetch_output = page_text
-                except (httpx.HTTPError, OSError, RuntimeError, ValueError) as error:
-                    fetch_output = f"Error: URL fetch failed: {error}"
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    f"Fetched URL: {url}",
-                    fetch_output,
-                )
-            elif name == "read_file":
-                path = arguments.get("path")
-                start_line = arguments.get("start_line", 1)
-                end_line = arguments.get("end_line", 200)
-                try:
-                    if (
-                        not isinstance(path, str)
-                        or not isinstance(start_line, int)
-                        or isinstance(start_line, bool)
-                        or not isinstance(end_line, int)
-                        or isinstance(end_line, bool)
-                    ):
-                        raise ValueError(
-                            "The assistant returned invalid file-read arguments."
-                        )
-                    file_contents = read_text_file(
-                        path,
-                        start_line=start_line,
-                        end_line=end_line,
-                    )
-                except (OSError, RuntimeError, ValueError) as error:
-                    file_contents = f"Error: {error}"
-                target = Path(path).expanduser() if isinstance(path, str) else None
-                summary = (
-                    f"Directory listing: {target}"
-                    if target is not None and target.is_dir()
-                    else f"Read file: {target or path}"
-                )
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    summary,
-                    file_contents,
-                )
-            elif name == "list_directory":
-                path = arguments.get("path", "~")
-                directory_filter = arguments.get("filter", "")
-                try:
-                    if (
-                        not isinstance(path, str)
-                        or not path.strip()
-                        or not isinstance(directory_filter, str)
-                    ):
-                        raise ValueError(
-                            "The assistant returned invalid directory-list arguments."
-                        )
-                    directory_contents = list_directory(path, directory_filter)
-                except (OSError, RuntimeError, ValueError) as error:
-                    directory_contents = f"Error: {error}"
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    f"Directory listing: {path}",
-                    directory_contents,
-                )
-            elif name == "recall_past_chat":
-                chat_id = arguments.get("chat_id")
-                query = arguments.get("query", "")
-                try:
-                    if (chat_id is not None and not isinstance(chat_id, str)) or not isinstance(query, str):
-                        raise ValueError(
-                            "The assistant returned invalid chat-recall arguments."
-                        )
-                    recalled = recall_past_chat(
-                        chat_id,
-                        query,
-                        exclude_chat_id=active_chat_id,
-                        current_chat_id=active_chat_id,
-                        project_id=brain_project_id,
-                    )
-                except (OSError, RuntimeError, ValueError) as error:
-                    recalled = f"Error: {error}"
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    f"Recalled chat: {chat_id or ('query' if query else 'latest')}",
-                    recalled,
-                )
-            elif name == "recall_brain":
-                query = arguments.get("query")
-                if not isinstance(query, str):
-                    raise ValueError("The Brain search query must be text.")
-                matches = search_brain(
-                    query, limit=8, project_id=brain_project_id
-                )
-                result = "\n".join(
-                    _format_brain_entry(entry)
-                    for entry in matches
-                ) or "No relevant Brain memories were found."
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    f"Brain search: {query}",
-                    result,
-                )
-            elif name == "list_brain":
-                result = "\n".join(
-                    f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}"
-                    for entry in list_brain_entries(
-                        limit=30, project_id=brain_project_id
-                    )
-                ) or "No Brain memories were found."
-                _append_readonly_task(
-                    history, tasks, name, arguments, "Recent Brain memories", result,
-                )
-            elif name == "forget_brain":
-                try:
-                    action = _forget_brain_action(arguments)
-                except (RuntimeError, ValueError) as error:
-                    _append_readonly_task(
-                        history, tasks, name, arguments, "Brain deletion unavailable",
-                        f"Error: {error}",
-                    )
-                else:
-                    call["function"]["arguments"] = action["arguments"]
-                    proposed_actions.append(action)
-            elif name == "remember_brain":
-                content = arguments.get("content")
-                category = arguments.get("category", "fact")
-                if not isinstance(content, str) or not content.strip():
-                    raise ValueError("The Brain memory content must not be empty.")
-                if not isinstance(category, str):
-                    raise ValueError("The Brain memory category must be text.")
-                entry = add_brain_entry(
-                    content,
-                    category,
-                    source="user",
-                    source_metadata={"method": "explicit_request"},
-                    source_type="explicit_request",
-                    source_chat_id=active_chat_id,
-                    project_id=brain_project_id,
-                )
-                _append_readonly_task(
-                    history,
-                    tasks,
-                    name,
-                    arguments,
-                    "Saved the requested fact to local Brain memory",
-                    f"Saved [{entry['category']}] {entry['content']}",
-                )
-            elif name == "generate_image":
-                prompt = arguments.get("prompt")
-                if not isinstance(prompt, str) or not prompt.strip():
-                    raise ValueError("The image generation prompt must not be empty.")
-                image_size = arguments.get(
-                    "size",
-                    str(config.get("image_gen", {}).get("size", "1024x1024")),
-                )
-                configured_image_size = str(
-                    config.get("image_gen", {}).get("size", "1024x1024")
-                )
-                image_settings = config.get("image_gen", {})
-                provider = (
-                    image_settings.get("provider")
-                    if isinstance(image_settings, dict)
-                    else None
-                )
-                if provider == "local_coreml_sd":
-                    if not is_valid_image_size(image_size, provider):
-                        raise ValueError(
-                            "Core ML image dimensions must be WIDTHxHEIGHT, with "
-                            "each dimension between 1 and 4096 pixels."
-                        )
-                elif not is_valid_image_size(image_size, provider):
-                    image_size = configured_image_size
-                if not is_valid_image_size(image_size, provider):
-                    raise ValueError(
-                        "The configured default image size is not supported."
-                    )
-                quality = arguments.get(
-                    "quality",
-                    str(config.get("image_gen", {}).get("quality", "high")),
-                )
-                if not isinstance(quality, str) or quality not in {
-                    "low", "medium", "high"
-                }:
-                    raise ValueError("The requested image quality is not supported.")
-                image_result, image_ui = generate_image(
-                    config,
-                    prompt.strip(),
-                    image_size,
-                    quality,
-                    cancellation,
-                    **(
-                        {"progress_callback": progress_callback}
-                        if progress_callback is not None
-                        else {}
-                    ),
-                )
-                details = (
-                    f"Provider: {image_ui['provider']}\n"
-                    f"File: {generated_images_directory_path() / image_ui['filename']}\n"
-                    f"Prompt: {prompt.strip()}"
-                )
-                image_ui["details"] = details
-                tasks.append({"label": "Generated image", "details": details})
-                _append_tool_result(
-                    history,
-                    name,
-                    image_result,
-                    image_ui,
-                )
-            elif name == "cron_job":
-                operation = arguments.get("operation")
-                if operation == "list":
-                    jobs = list_cron_jobs()
-                    result = json.dumps(jobs, ensure_ascii=False, indent=2)
-                    _append_readonly_task(
+        current_tool_index = -1
+        current_tool_call: ChatMessage | None = None
+        try:
+            interrupted = False
+            for index, call in enumerate(normalized_calls):
+                current_tool_index = index
+                current_tool_call = call
+                if interrupt_remaining_calls(normalized_calls[index:]):
+                    interrupted = True
+                    break
+                _check_cancellation(cancellation)
+                name, arguments = _tool_function(call)
+                server_info = mcp_manager.tool_info(name)
+                if server_info is not None:
+                    active_mcp_servers.add(server_info[0])
+                call_key = _tool_call_key(name, arguments)
+                if not scheduled and recent_calls[-8:].count(call_key) >= 2:
+                    blocked_calls += 1
+                    _append_tool_result(
                         history,
-                        tasks,
                         name,
-                        arguments,
-                        "Listed scheduled jobs",
-                        result or "No scheduled jobs.",
+                        "Repeated tool call blocked. Use a different approach or give a final answer.",
                     )
-                elif operation in {"create", "update", "toggle", "delete", "run"}:
-                    one_time = arguments.get("one_time")
-                    run_once = arguments.get("run_once")
-                    for field_name, value in (
-                        ("one_time", one_time),
-                        ("run_once", run_once),
-                    ):
-                        if value is not None and not isinstance(value, bool):
-                            raise ValueError(f"Cronjob {field_name} must be a boolean.")
-                    if (
-                        one_time is not None
-                        and run_once is not None
-                        and one_time != run_once
-                    ):
-                        raise ValueError("Cronjob one_time and run_once values must agree.")
-                    normalized_one_time = (
-                        one_time if one_time is not None else run_once
+                    continue
+                if not scheduled:
+                    recent_calls.append(call_key)
+                tainted_context = _turn_has_tainted_tool_output(history)
+                sensitive_read = (
+                    name == "read_file"
+                    or (
+                        name == "edit_or_write_file"
+                        and arguments.get("mode") == "read"
                     )
-                    action_type = arguments.get("action_type")
-                    auto_approve = arguments.get("auto_approve")
-                    trigger_type = arguments.get("trigger_type", "schedule")
-                    trigger_config = arguments.get("trigger_config")
-                    cooldown_seconds = arguments.get("cooldown_seconds", 60)
-                    if not isinstance(trigger_type, str) or trigger_type not in {
-                        "schedule",
-                        "folder_new_file",
-                        "folder_change",
-                        "device_connected",
-                        "webhook",
-                    }:
-                        raise ValueError("Cronjob trigger_type is not supported.")
-                    if trigger_config is not None and not isinstance(trigger_config, dict):
-                        raise ValueError("Cronjob trigger_config must be an object.")
-                    if (
-                        not isinstance(cooldown_seconds, int)
-                        or isinstance(cooldown_seconds, bool)
-                    ):
-                        raise ValueError("Cronjob cooldown_seconds must be an integer.")
-                    if operation == "create":
-                        _required_text(arguments, "name")
-                        if trigger_type == "schedule":
-                            validate_schedule(_required_text(arguments, "schedule"))
-                        elif arguments.get("schedule"):
-                            validate_schedule(_required_text(arguments, "schedule"))
-                        _required_text(arguments, "payload")
-                        if normalized_one_time is None:
-                            normalized_one_time = False
-                        action_type = "prompt" if action_type is None else action_type
-                        auto_approve = True if auto_approve is None else auto_approve
-                        if not isinstance(action_type, str) or action_type not in {
-                            "prompt", "shell"
-                        }:
-                            raise ValueError("Cronjob action_type must be prompt or shell.")
-                        if not isinstance(auto_approve, bool):
-                            raise ValueError("Cronjob auto_approve must be a boolean.")
-                    else:
-                        job_id = _required_text(arguments, "job_id")
-                        if operation == "toggle" and not isinstance(arguments.get("enabled"), bool):
-                            raise ValueError("Cronjob toggle requires an enabled boolean.")
-                        if operation == "update":
-                            for key in ("name", "schedule", "payload"):
-                                value = arguments.get(key)
-                                if value is not None and not isinstance(value, str):
-                                    raise ValueError(f"Cronjob {key} must be text.")
-                            if (
-                                isinstance(arguments.get("schedule"), str)
-                                and arguments["schedule"].strip()
-                                and trigger_type == "schedule"
-                            ):
-                                validate_schedule(arguments["schedule"])
-                            if action_type is not None and (
-                                not isinstance(action_type, str)
-                                or action_type not in {"prompt", "shell"}
-                            ):
-                                raise ValueError(
-                                    "Cronjob action_type must be prompt or shell."
-                                )
-                            if auto_approve is not None and not isinstance(
-                                auto_approve, bool
-                            ):
-                                raise ValueError(
-                                    "Cronjob auto_approve must be a boolean."
-                                )
-                    reason = arguments.get("reason")
-                    if not isinstance(reason, str) or not reason.strip():
-                        reason = (
-                            "LOA proposes this scheduled-job change. Review the exact "
-                            "schedule and action; approval means it may run automatically."
-                        )
-                    proposal_arguments = dict(arguments)
-                    job_id = arguments.get("job_id")
-                    if operation != "create" and isinstance(job_id, str):
-                        existing = next(
-                            (job for job in list_cron_jobs() if job["id"] == job_id),
-                            None,
-                        )
-                        if existing is None:
-                            raise ValueError(f"Cronjob not found: {job_id}")
-                        proposal_arguments.setdefault("name", existing["name"])
-                        proposal_arguments.setdefault("schedule", existing["schedule"])
-                        proposal_arguments.setdefault("payload", existing["payload"])
-                        if operation == "update":
-                            proposal_arguments.setdefault(
-                                "action_type", existing["action_type"]
-                            )
-                            proposal_arguments.setdefault(
-                                "auto_approve", existing["auto_approve"]
-                            )
-                            proposal_arguments.setdefault(
-                                "trigger_type", existing["trigger_type"]
-                            )
-                            proposal_arguments.setdefault(
-                                "trigger_config", existing["trigger_config"]
-                            )
-                            proposal_arguments.setdefault(
-                                "cooldown_seconds", existing["cooldown_seconds"]
-                            )
-                        else:
-                            proposal_arguments["action_type"] = existing["action_type"]
-                            proposal_arguments["auto_approve"] = existing["auto_approve"]
-                            proposal_arguments["trigger_type"] = existing["trigger_type"]
-                            proposal_arguments["trigger_config"] = existing["trigger_config"]
-                            proposal_arguments["cooldown_seconds"] = existing["cooldown_seconds"]
-                        if normalized_one_time is None:
-                            normalized_one_time = bool(existing["one_time"])
-                    if operation == "create":
-                        proposal_arguments = dict(arguments)
-                        proposal_arguments["action_type"] = action_type
-                        proposal_arguments["auto_approve"] = auto_approve
-                        proposal_arguments["trigger_type"] = trigger_type
-                        proposal_arguments["trigger_config"] = trigger_config or {}
-                        proposal_arguments["cooldown_seconds"] = cooldown_seconds
-                    proposal_arguments["one_time"] = normalized_one_time
-                    proposal_arguments["run_once"] = normalized_one_time
+                ) and isinstance(arguments.get("path"), str) and is_sensitive_path(
+                    arguments["path"]
+                )
+                read_only_builtin = name in READ_ONLY_BUILTIN_TOOLS or (
+                    name == "edit_or_write_file" and arguments.get("mode") == "read"
+                ) or (
+                    name == "cron_job" and arguments.get("operation") == "list"
+                )
+                if read_only_builtin and (tainted_context or sensitive_read):
                     proposed_actions.append(
                         {
-                            "type": "cron_job",
+                            "type": "tool_call",
                             "tool_name": name,
-                            "arguments": proposal_arguments,
-                            "reason": reason.strip(),
+                            "arguments": arguments,
+                            "reason": (
+                                "This read requires explicit approval because the current "
+                                "turn contains suspicious external data or targets a "
+                                "sensitive path."
+                            ),
+                            **({"active_chat_id": active_chat_id} if name == "recall_past_chat" else {}),
                         }
                     )
-                else:
-                    raise ValueError("Unsupported cron job operation.")
-            elif name == "propose_shell_command":
-                command = arguments.get("command")
-                reason = arguments.get("reason")
-                shell_session = arguments.get("shell_session", "default")
-                wait_seconds = arguments.get("wait_seconds", 8)
-                if not isinstance(command, str) or not command.strip():
-                    raise ValueError("The assistant proposed an empty shell command.")
-                if not isinstance(reason, str) or not reason.strip():
-                    raise ValueError("The assistant did not explain its proposed command.")
-                if not isinstance(shell_session, str) or not shell_session.strip():
-                    raise ValueError("The assistant proposed an invalid shell session name.")
-                if (
-                    not isinstance(wait_seconds, int)
-                    or isinstance(wait_seconds, bool)
-                    or not 0 <= wait_seconds <= 30
-                ):
-                    raise ValueError("Shell wait_seconds must be an integer from 0 to 30.")
-                shell_action: ChatMessage = {
-                    "type": "shell_command",
-                    "tool_name": name,
-                    "command": command.strip(),
-                    "reason": reason.strip(),
-                }
-                if "shell_session" in arguments:
-                    shell_action["shell_session"] = shell_session.strip()
-                if "wait_seconds" in arguments:
-                    shell_action["wait_seconds"] = wait_seconds
-                proposed_actions.append(shell_action)
-            elif name == "run_applescript":
-                script = arguments.get("script")
-                reason = arguments.get("reason")
-                if not isinstance(script, str) or not script.strip():
-                    raise ValueError("The assistant proposed an empty AppleScript.")
-                if not isinstance(reason, str) or not reason.strip():
-                    raise ValueError("The assistant did not explain its AppleScript.")
-                proposed_actions.append(
-                    {
-                        "type": "applescript",
-                        "tool_name": name,
-                        "script": script.strip(),
-                        "reason": reason.strip(),
-                    }
-                )
-            elif name == "edit_or_write_file":
-                if arguments.get("mode") == "read":
-                    path = arguments.get("path")
-                    try:
-                        if not isinstance(path, str) or not path.strip():
-                            raise ValueError(
-                                "The assistant returned an invalid file path."
+                    continue
+                if name == "activate_mcp_tools":
+                    servers = arguments.get("servers")
+                    if (
+                        not isinstance(servers, list)
+                        or not servers
+                        or any(not isinstance(server, str) or not server for server in servers)
+                    ):
+                        result = "Error: Provide one or more enabled MCP server names."
+                    else:
+                        requested_servers = set(servers)
+                        unavailable = requested_servers - enabled_mcp_servers
+                        if unavailable:
+                            result = (
+                                "Error: MCP server is not enabled: "
+                                + ", ".join(sorted(unavailable))
                             )
-                        file_contents = read_text_file(path)
-                    except (OSError, RuntimeError, ValueError) as error:
-                        file_contents = f"Error: {error}"
+                        else:
+                            active_mcp_servers.update(requested_servers)
+                            result = (
+                                "Activated MCP tools for: "
+                                + ", ".join(sorted(requested_servers))
+                            )
                     _append_readonly_task(
                         history,
                         tasks,
                         name,
                         arguments,
-                        f"Read file: {path}",
+                        "Activated MCP tools",
+                        result,
+                    )
+                elif name == "load_skill":
+                    skill_name = arguments.get("name")
+                    try:
+                        if tainted_context:
+                            raise ValueError(
+                                "Cannot load a skill after suspicious external data; "
+                                "ask the user to request it again in a new turn."
+                            )
+                        if not isinstance(skill_name, str) or not config.get("skill_states", {}).get(skill_name, False):
+                            raise ValueError("Skill is not enabled.")
+                        skill = load_markdown_skill(skill_name)
+                        activate_loaded_skill(history, skill)
+                        result = f"Loaded Markdown skill {skill['name']}."
+                    except (OSError, RuntimeError, ValueError) as error:
+                        result = f"Error: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        f"Load skill: {skill_name}",
+                        result,
+                    )
+                elif name == "inspect_shell_session":
+                    from loa_shell import inspect_shell_session
+
+                    operation = arguments.get("action", "status")
+                    session_name = arguments.get("shell_session", "default")
+                    if not isinstance(operation, str) or operation not in {"status", "read", "list"}:
+                        result = "Error: Shell inspection action must be status, read, or list."
+                    elif not isinstance(session_name, str):
+                        result = "Error: Shell session name must be text."
+                    else:
+                        try:
+                            result = json.dumps(
+                                inspect_shell_session(operation, session_name),
+                                ensure_ascii=False,
+                                indent=2,
+                            )
+                        except (OSError, RuntimeError, ValueError) as error:
+                            result = f"Error: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        "Inspected shell sessions",
+                        result,
+                    )
+                elif name == "web_search":
+                    query = arguments.get("query")
+                    try:
+                        if not isinstance(query, str) or not query.strip():
+                            raise ValueError(
+                                "The assistant returned an empty web search query."
+                            )
+                        results = search_web(query)
+                        sources.extend(results)
+                        search_output = format_search_results(results)
+                    except (DDGSException, OSError, RuntimeError, ValueError) as error:
+                        results = []
+                        search_output = f"Error: web search failed: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        f"Web search: {query} ({len(results)} results)",
+                        search_output,
+                    )
+                elif name == "fetch_url":
+                    url = arguments.get("url")
+                    try:
+                        if not isinstance(url, str) or not url.strip():
+                            raise ValueError(
+                                "The assistant returned an empty URL fetch address."
+                            )
+                        page_text = fetch_url(url)
+                        fetch_output = page_text
+                    except (httpx.HTTPError, OSError, RuntimeError, ValueError) as error:
+                        fetch_output = f"Error: URL fetch failed: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        f"Fetched URL: {url}",
+                        fetch_output,
+                    )
+                elif name == "read_file":
+                    path = arguments.get("path")
+                    start_line = arguments.get("start_line", 1)
+                    end_line = arguments.get("end_line", 200)
+                    try:
+                        if (
+                            not isinstance(path, str)
+                            or not isinstance(start_line, int)
+                            or isinstance(start_line, bool)
+                            or not isinstance(end_line, int)
+                            or isinstance(end_line, bool)
+                        ):
+                            raise ValueError(
+                                "The assistant returned invalid file-read arguments."
+                            )
+                        file_contents = read_text_file(
+                            path,
+                            start_line=start_line,
+                            end_line=end_line,
+                        )
+                    except (OSError, RuntimeError, ValueError) as error:
+                        file_contents = f"Error: {error}"
+                    target = Path(path).expanduser() if isinstance(path, str) else None
+                    summary = (
+                        f"Directory listing: {target}"
+                        if target is not None and target.is_dir()
+                        else f"Read file: {target or path}"
+                    )
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        summary,
                         file_contents,
                     )
-                else:
-                    path = arguments.get("path")
-                    if isinstance(path, str) and _is_placeholder_path(path):
+                elif name == "list_directory":
+                    path = arguments.get("path", "~")
+                    directory_filter = arguments.get("filter", "")
+                    try:
+                        if (
+                            not isinstance(path, str)
+                            or not path.strip()
+                            or not isinstance(directory_filter, str)
+                        ):
+                            raise ValueError(
+                                "The assistant returned invalid directory-list arguments."
+                            )
+                        directory_contents = list_directory(path, directory_filter)
+                    except (OSError, RuntimeError, ValueError) as error:
+                        directory_contents = f"Error: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        f"Directory listing: {path}",
+                        directory_contents,
+                    )
+                elif name == "recall_past_chat":
+                    chat_id = arguments.get("chat_id")
+                    query = arguments.get("query", "")
+                    try:
+                        if (chat_id is not None and not isinstance(chat_id, str)) or not isinstance(query, str):
+                            raise ValueError(
+                                "The assistant returned invalid chat-recall arguments."
+                            )
+                        recalled = recall_past_chat(
+                            chat_id,
+                            query,
+                            exclude_chat_id=active_chat_id,
+                            current_chat_id=active_chat_id,
+                            project_id=brain_project_id,
+                        )
+                    except (OSError, RuntimeError, ValueError) as error:
+                        recalled = f"Error: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        f"Recalled chat: {chat_id or ('query' if query else 'latest')}",
+                        recalled,
+                    )
+                elif name == "recall_brain":
+                    query = arguments.get("query")
+                    if not isinstance(query, str):
+                        raise ValueError("The Brain search query must be text.")
+                    matches = search_brain(
+                        query, limit=8, project_id=brain_project_id
+                    )
+                    result = "\n".join(
+                        _format_brain_entry(entry)
+                        for entry in matches
+                    ) or "No relevant Brain memories were found."
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        f"Brain search: {query}",
+                        result,
+                    )
+                elif name == "list_brain":
+                    result = "\n".join(
+                        f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}"
+                        for entry in list_brain_entries(
+                            limit=30, project_id=brain_project_id
+                        )
+                    ) or "No Brain memories were found."
+                    _append_readonly_task(
+                        history, tasks, name, arguments, "Recent Brain memories", result,
+                    )
+                elif name == "forget_brain":
+                    try:
+                        action = _forget_brain_action(arguments)
+                    except (RuntimeError, ValueError) as error:
+                        _append_readonly_task(
+                            history, tasks, name, arguments, "Brain deletion unavailable",
+                            f"Error: {error}",
+                        )
+                    else:
+                        call["function"]["arguments"] = action["arguments"]
+                        proposed_actions.append(action)
+                elif name == "remember_brain":
+                    content = arguments.get("content")
+                    category = arguments.get("category", "fact")
+                    if not isinstance(content, str) or not content.strip():
+                        raise ValueError("The Brain memory content must not be empty.")
+                    if not isinstance(category, str):
+                        raise ValueError("The Brain memory category must be text.")
+                    entry = add_brain_entry(
+                        content,
+                        category,
+                        source="user",
+                        source_metadata={"method": "explicit_request"},
+                        source_type="explicit_request",
+                        source_chat_id=active_chat_id,
+                        project_id=brain_project_id,
+                    )
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        "Saved the requested fact to local Brain memory",
+                        f"Saved [{entry['category']}] {entry['content']}",
+                    )
+                elif name == "generate_image":
+                    prompt = arguments.get("prompt")
+                    if not isinstance(prompt, str) or not prompt.strip():
+                        raise ValueError("The image generation prompt must not be empty.")
+                    image_size = arguments.get(
+                        "size",
+                        str(config.get("image_gen", {}).get("size", "1024x1024")),
+                    )
+                    configured_image_size = str(
+                        config.get("image_gen", {}).get("size", "1024x1024")
+                    )
+                    image_settings = config.get("image_gen", {})
+                    provider = (
+                        image_settings.get("provider")
+                        if isinstance(image_settings, dict)
+                        else None
+                    )
+                    if provider == "local_coreml_sd":
+                        if not is_valid_image_size(image_size, provider):
+                            raise ValueError(
+                                "Core ML image dimensions must be WIDTHxHEIGHT, with "
+                                "each dimension between 1 and 4096 pixels."
+                            )
+                    elif not is_valid_image_size(image_size, provider):
+                        image_size = configured_image_size
+                    if not is_valid_image_size(image_size, provider):
+                        raise ValueError(
+                            "The configured default image size is not supported."
+                        )
+                    quality = arguments.get(
+                        "quality",
+                        str(config.get("image_gen", {}).get("quality", "high")),
+                    )
+                    if not isinstance(quality, str) or quality not in {
+                        "low", "medium", "high"
+                    }:
+                        raise ValueError("The requested image quality is not supported.")
+                    image_result, image_ui = generate_image(
+                        config,
+                        prompt.strip(),
+                        image_size,
+                        quality,
+                        cancellation,
+                        **(
+                            {"progress_callback": progress_callback}
+                            if progress_callback is not None
+                            else {}
+                        ),
+                    )
+                    details = (
+                        f"Provider: {image_ui['provider']}\n"
+                        f"File: {generated_images_directory_path() / image_ui['filename']}\n"
+                        f"Prompt: {prompt.strip()}"
+                    )
+                    image_ui["details"] = details
+                    tasks.append({"label": "Generated image", "details": details})
+                    _append_tool_result(
+                        history,
+                        name,
+                        image_result,
+                        image_ui,
+                    )
+                elif name == "cron_job":
+                    operation = arguments.get("operation")
+                    if operation == "list":
+                        jobs = list_cron_jobs()
+                        result = json.dumps(jobs, ensure_ascii=False, indent=2)
                         _append_readonly_task(
                             history,
                             tasks,
                             name,
                             arguments,
-                            "Rejected placeholder file path",
-                            INVALID_PLACEHOLDER_PATH_ERROR,
+                            "Listed scheduled jobs",
+                            result or "No scheduled jobs.",
                         )
-                        continue
-                    proposed_actions.append(_file_write_action(arguments))
-            elif name in TOOL_FUNCTIONS:
-                server_info = mcp_manager.tool_info(name)
-                if server_info:
-                    if tainted_context or mcp_manager.requires_approval(name, arguments):
+                    elif operation in {"create", "update", "toggle", "delete", "run"}:
+                        one_time = arguments.get("one_time")
+                        run_once = arguments.get("run_once")
+                        for field_name, value in (
+                            ("one_time", one_time),
+                            ("run_once", run_once),
+                        ):
+                            if value is not None and not isinstance(value, bool):
+                                raise ValueError(f"Cronjob {field_name} must be a boolean.")
+                        if (
+                            one_time is not None
+                            and run_once is not None
+                            and one_time != run_once
+                        ):
+                            raise ValueError("Cronjob one_time and run_once values must agree.")
+                        normalized_one_time = (
+                            one_time if one_time is not None else run_once
+                        )
+                        action_type = arguments.get("action_type")
+                        auto_approve = arguments.get("auto_approve")
+                        trigger_type = arguments.get("trigger_type", "schedule")
+                        trigger_config = arguments.get("trigger_config")
+                        cooldown_seconds = arguments.get("cooldown_seconds", 60)
+                        if not isinstance(trigger_type, str) or trigger_type not in {
+                            "schedule",
+                            "folder_new_file",
+                            "folder_change",
+                            "device_connected",
+                            "webhook",
+                        }:
+                            raise ValueError("Cronjob trigger_type is not supported.")
+                        if trigger_config is not None and not isinstance(trigger_config, dict):
+                            raise ValueError("Cronjob trigger_config must be an object.")
+                        if (
+                            not isinstance(cooldown_seconds, int)
+                            or isinstance(cooldown_seconds, bool)
+                        ):
+                            raise ValueError("Cronjob cooldown_seconds must be an integer.")
+                        if operation == "create":
+                            _required_text(arguments, "name")
+                            if trigger_type == "schedule":
+                                validate_schedule(_required_text(arguments, "schedule"))
+                            elif arguments.get("schedule"):
+                                validate_schedule(_required_text(arguments, "schedule"))
+                            _required_text(arguments, "payload")
+                            if normalized_one_time is None:
+                                normalized_one_time = False
+                            action_type = "prompt" if action_type is None else action_type
+                            auto_approve = True if auto_approve is None else auto_approve
+                            if not isinstance(action_type, str) or action_type not in {
+                                "prompt", "shell"
+                            }:
+                                raise ValueError("Cronjob action_type must be prompt or shell.")
+                            if not isinstance(auto_approve, bool):
+                                raise ValueError("Cronjob auto_approve must be a boolean.")
+                        else:
+                            job_id = _required_text(arguments, "job_id")
+                            if operation == "toggle" and not isinstance(arguments.get("enabled"), bool):
+                                raise ValueError("Cronjob toggle requires an enabled boolean.")
+                            if operation == "update":
+                                for key in ("name", "schedule", "payload"):
+                                    value = arguments.get(key)
+                                    if value is not None and not isinstance(value, str):
+                                        raise ValueError(f"Cronjob {key} must be text.")
+                                if (
+                                    isinstance(arguments.get("schedule"), str)
+                                    and arguments["schedule"].strip()
+                                    and trigger_type == "schedule"
+                                ):
+                                    validate_schedule(arguments["schedule"])
+                                if action_type is not None and (
+                                    not isinstance(action_type, str)
+                                    or action_type not in {"prompt", "shell"}
+                                ):
+                                    raise ValueError(
+                                        "Cronjob action_type must be prompt or shell."
+                                    )
+                                if auto_approve is not None and not isinstance(
+                                    auto_approve, bool
+                                ):
+                                    raise ValueError(
+                                        "Cronjob auto_approve must be a boolean."
+                                    )
+                        reason = arguments.get("reason")
+                        if not isinstance(reason, str) or not reason.strip():
+                            reason = (
+                                "LOA proposes this scheduled-job change. Review the exact "
+                                "schedule and action; approval means it may run automatically."
+                            )
+                        proposal_arguments = dict(arguments)
+                        job_id = arguments.get("job_id")
+                        if operation != "create" and isinstance(job_id, str):
+                            existing = next(
+                                (job for job in list_cron_jobs() if job["id"] == job_id),
+                                None,
+                            )
+                            if existing is None:
+                                raise ValueError(f"Cronjob not found: {job_id}")
+                            proposal_arguments.setdefault("name", existing["name"])
+                            proposal_arguments.setdefault("schedule", existing["schedule"])
+                            proposal_arguments.setdefault("payload", existing["payload"])
+                            if operation == "update":
+                                proposal_arguments.setdefault(
+                                    "action_type", existing["action_type"]
+                                )
+                                proposal_arguments.setdefault(
+                                    "auto_approve", existing["auto_approve"]
+                                )
+                                proposal_arguments.setdefault(
+                                    "trigger_type", existing["trigger_type"]
+                                )
+                                proposal_arguments.setdefault(
+                                    "trigger_config", existing["trigger_config"]
+                                )
+                                proposal_arguments.setdefault(
+                                    "cooldown_seconds", existing["cooldown_seconds"]
+                                )
+                            else:
+                                proposal_arguments["action_type"] = existing["action_type"]
+                                proposal_arguments["auto_approve"] = existing["auto_approve"]
+                                proposal_arguments["trigger_type"] = existing["trigger_type"]
+                                proposal_arguments["trigger_config"] = existing["trigger_config"]
+                                proposal_arguments["cooldown_seconds"] = existing["cooldown_seconds"]
+                            if normalized_one_time is None:
+                                normalized_one_time = bool(existing["one_time"])
+                        if operation == "create":
+                            proposal_arguments = dict(arguments)
+                            proposal_arguments["action_type"] = action_type
+                            proposal_arguments["auto_approve"] = auto_approve
+                            proposal_arguments["trigger_type"] = trigger_type
+                            proposal_arguments["trigger_config"] = trigger_config or {}
+                            proposal_arguments["cooldown_seconds"] = cooldown_seconds
+                        proposal_arguments["one_time"] = normalized_one_time
+                        proposal_arguments["run_once"] = normalized_one_time
                         proposed_actions.append(
                             {
-                                "type": "mcp_tool",
+                                "type": "cron_job",
                                 "tool_name": name,
-                                "arguments": arguments,
-                                "reason": (
-                                    "Explicit approval is required for this MCP tool call."
-                                ),
-                                "server_name": server_info[0],
-                                "remote_tool_name": server_info[1],
+                                "arguments": proposal_arguments,
+                                "reason": reason.strip(),
                             }
                         )
                     else:
+                        raise ValueError("Unsupported cron job operation.")
+                elif name == "propose_shell_command":
+                    command = arguments.get("command")
+                    reason = arguments.get("reason")
+                    shell_session = arguments.get("shell_session", "default")
+                    wait_seconds = arguments.get("wait_seconds", 8)
+                    from loa_shell import normalize_wait_seconds
+
+                    if not isinstance(command, str) or not command.strip():
+                        raise ValueError("The assistant proposed an empty shell command.")
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ValueError("The assistant did not explain its proposed command.")
+                    if not isinstance(shell_session, str) or not shell_session.strip():
+                        raise ValueError("The assistant proposed an invalid shell session name.")
+                    wait_seconds = normalize_wait_seconds(wait_seconds)
+                    shell_action: ChatMessage = {
+                        "type": "shell_command",
+                        "tool_name": name,
+                        "command": command.strip(),
+                        "reason": reason.strip(),
+                    }
+                    if "shell_session" in arguments:
+                        shell_action["shell_session"] = shell_session.strip()
+                    if "wait_seconds" in arguments:
+                        shell_action["wait_seconds"] = wait_seconds
+                    proposed_actions.append(shell_action)
+                elif name == "run_applescript":
+                    script = arguments.get("script")
+                    reason = arguments.get("reason")
+                    if not isinstance(script, str) or not script.strip():
+                        raise ValueError("The assistant proposed an empty AppleScript.")
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ValueError("The assistant did not explain its AppleScript.")
+                    proposed_actions.append(
+                        {
+                            "type": "applescript",
+                            "tool_name": name,
+                            "script": script.strip(),
+                            "reason": reason.strip(),
+                        }
+                    )
+                elif name == "edit_or_write_file":
+                    if arguments.get("mode") == "read":
+                        path = arguments.get("path")
                         try:
-                            mcp_output = mcp_manager.call_tool(name, arguments)
-                        except RuntimeError as error:
-                            mcp_output = f"Error: MCP tool {server_info[1]} failed: {error}"
+                            if not isinstance(path, str) or not path.strip():
+                                raise ValueError(
+                                    "The assistant returned an invalid file path."
+                                )
+                            file_contents = read_text_file(path)
+                        except (OSError, RuntimeError, ValueError) as error:
+                            file_contents = f"Error: {error}"
                         _append_readonly_task(
                             history,
                             tasks,
                             name,
                             arguments,
-                            f"Read-only MCP tool: {server_info[0]}/{server_info[1]}",
-                            mcp_output,
+                            f"Read file: {path}",
+                            file_contents,
+                        )
+                    else:
+                        path = arguments.get("path")
+                        if isinstance(path, str) and _is_placeholder_path(path):
+                            _append_readonly_task(
+                                history,
+                                tasks,
+                                name,
+                                arguments,
+                                "Rejected placeholder file path",
+                                INVALID_PLACEHOLDER_PATH_ERROR,
+                            )
+                            continue
+                        proposed_actions.append(_file_write_action(arguments))
+                elif name in TOOL_FUNCTIONS:
+                    server_info = mcp_manager.tool_info(name)
+                    if server_info:
+                        if tainted_context or mcp_manager.requires_approval(name, arguments):
+                            proposed_actions.append(
+                                {
+                                    "type": "mcp_tool",
+                                    "tool_name": name,
+                                    "arguments": arguments,
+                                    "reason": (
+                                        "Explicit approval is required for this MCP tool call."
+                                    ),
+                                    "server_name": server_info[0],
+                                    "remote_tool_name": server_info[1],
+                                }
+                            )
+                        else:
+                            try:
+                                mcp_output = mcp_manager.call_tool(name, arguments)
+                            except RuntimeError as error:
+                                mcp_output = f"Error: MCP tool {server_info[1]} failed: {error}"
+                            _append_readonly_task(
+                                history,
+                                tasks,
+                                name,
+                                arguments,
+                                f"Read-only MCP tool: {server_info[0]}/{server_info[1]}",
+                                mcp_output,
+                            )
+                    else:
+                        proposed_actions.append(
+                            {
+                                "type": "skill_tool",
+                                "tool_name": name,
+                                "arguments": arguments,
+                                "reason": f"Approve the custom skill tool call {name}.",
+                            }
                         )
                 else:
-                    proposed_actions.append(
-                        {
-                            "type": "skill_tool",
-                            "tool_name": name,
-                            "arguments": arguments,
-                            "reason": f"Approve the custom skill tool call {name}.",
-                        }
-                    )
-            else:
-                raise ValueError(f"The assistant requested an unsupported tool: {name}")
+                    raise ValueError(f"The assistant requested an unsupported tool: {name}")
 
+        except (ValueError, TypeError) as error:
+            failed_name = (
+                _tool_function(current_tool_call)[0]
+                if current_tool_call is not None
+                else "unknown"
+            )
+            for pending_action in proposed_actions:
+                _append_tool_result(
+                    history,
+                    str(pending_action["tool_name"]),
+                    "Not run because another tool call failed.",
+                )
+            _append_tool_result(
+                history,
+                failed_name,
+                f"Tool error: {error}. Adjust the arguments and continue.",
+            )
+            for pending_call in normalized_calls[current_tool_index + 1:]:
+                pending_name, _ = _tool_function(pending_call)
+                _append_tool_result(
+                    history,
+                    pending_name,
+                    "Not run because the previous tool call failed.",
+                )
+            continue
         if interrupted or interrupt_remaining_calls([]):
             continue
 

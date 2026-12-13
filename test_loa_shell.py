@@ -9,7 +9,12 @@ import time
 import unittest
 from unittest.mock import patch
 
-from loa_shell import ShellSessionManager, _descendant_pids, _process_group_alive
+from loa_shell import (
+    ShellSessionManager,
+    _descendant_pids,
+    _process_group_alive,
+    normalize_wait_seconds,
+)
 
 
 class ShellSessionTests(unittest.TestCase):
@@ -148,9 +153,18 @@ class ShellSessionTests(unittest.TestCase):
         for pid in child_pids:
             self.assert_process_stopped(pid)
 
-    def test_wait_duration_is_bounded(self):
-        with self.assertRaisesRegex(ValueError, "wait_seconds"):
-            self.manager.run("echo no", "default", 31)
+    def test_wait_duration_above_limit_is_clamped(self):
+        result = self.manager.run("printf ok", "default", 31)
+        self.assertEqual(result["status"], "completed")
+
+    def test_wait_duration_is_coerced_and_clamped(self):
+        self.assertEqual(normalize_wait_seconds(60), 30)
+        self.assertEqual(normalize_wait_seconds(5.5), 6)
+        self.assertEqual(normalize_wait_seconds("10.0"), 10)
+
+        result = self.manager.run("printf ok", wait_seconds="60")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["output"], "ok")
 
     def test_group_permission_error_only_ignores_zombies(self):
         with (
