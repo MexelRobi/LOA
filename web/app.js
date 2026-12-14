@@ -221,6 +221,26 @@ const elements = {
   shellSessionClose: document.querySelector("#shell-session-close"),
 };
 
+const viewTransitionPanels = document.querySelectorAll(
+  "#home-panel, #chat-panel, #projects-panel, #chats-panel, #settings-panel, [data-settings-panel]",
+);
+const viewTransitionObserver = new MutationObserver((mutations) => {
+  for (const mutation of mutations) {
+    const panel = mutation.target;
+    if (panel.hidden) continue;
+    panel.classList.remove("view-enter");
+    requestAnimationFrame(() => {
+      if (!panel.hidden) panel.classList.add("view-enter");
+    });
+  }
+});
+for (const panel of viewTransitionPanels) {
+  viewTransitionObserver.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+  panel.addEventListener("animationend", (event) => {
+    if (event.animationName === "view-enter") panel.classList.remove("view-enter");
+  });
+}
+
 if (window.matchMedia("(max-width: 680px)").matches) {
   document.body.classList.add("sidebar-collapsed");
 }
@@ -1734,7 +1754,7 @@ function renderBrainEntries(entries) {
     details.dataset.brainDetails = entry.id;
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "quiet-button always-icon-button";
+    remove.className = "quiet-button danger-button always-icon-button";
     remove.textContent = "Delete";
     remove.dataset.deleteBrain = entry.id;
     addButtonIcon(remove, menuIcons["chat-delete"], "Delete memory");
@@ -2352,7 +2372,7 @@ function renderSkillControls(skills) {
     row.append(edit);
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "quiet-button always-icon-button";
+    remove.className = "quiet-button danger-button always-icon-button";
     remove.dataset.deleteSkill = skill.name;
     remove.textContent = "Delete";
     addButtonIcon(remove, menuIcons["chat-delete"], `Delete ${skill.name}`);
