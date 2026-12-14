@@ -325,6 +325,7 @@ let settingsDefaultModel = "";
 let activeChatModel = "";
 let currentChatProjectId = null;
 let settingsModelUsage = {};
+let modelSelectionRevision = 0;
 let selectedChatId = null;
 let hiddenChatsMode = false;
 let archivedChatsMode = false;
@@ -1574,6 +1575,49 @@ function closeModelMenu() {
   elements.modelPill.setAttribute("aria-expanded", "false");
 }
 
+async function chooseChatModel(model) {
+  if (!configuredModels.includes(model) || chatBusy) return;
+  const chatId = activeChatId;
+  if (model === activeChatModel) {
+    closeModelMenu();
+    return;
+  }
+  try {
+    const result = chatId
+      ? await api("/api/chats", {
+        action: "set_model",
+        chat_id: chatId,
+        model,
+      })
+      : await api("/api/settings", {
+        model,
+        models: configuredModels,
+      });
+    if (activeChatId !== chatId) return;
+    modelSelectionRevision += 1;
+    if (chatId) {
+      updateChatUsage(result.usage, result.telemetry);
+    } else {
+      settingsDefaultModel = result.model || model;
+      elements.statusLine.textContent = `${result.name || "LOA"} | ${settingsDefaultModel}`;
+    }
+    setActiveChatModel(result.model || model);
+    closeModelMenu();
+    setStatus(chatId ? elements.connectionStatus : elements.homeStatus, "");
+  } catch (error) {
+    setStatus(chatId ? elements.connectionStatus : elements.homeStatus, error.message);
+  }
+}
+
+function syncPolledModel(model, observedRevision) {
+  if (
+    observedRevision !== modelSelectionRevision
+    || !model
+    || model === activeChatModel
+  ) return;
+  setActiveChatModel(model);
+}
+
 function showSettings(config, isSetup, openPanel = true) {
   setStatus(elements.homeStatus, "");
   elements.workspaceSidebar.hidden = !configured;
@@ -1800,6 +1844,8 @@ async function showHome() {
   readOnlyChat = false;
   sessionPollGeneration += 1;
   activeChatId = null;
+  closeModelMenu();
+  setActiveChatModel(settingsDefaultModel);
   currentChatProjectId = null;
   selectedChatId = null;
   elements.messageInput.value = "";
@@ -3028,13 +3074,12 @@ async function pollSession(chatId) {
   void pollImageGenerationProgress(() => generation !== sessionPollGeneration || !chatBusy);
   while (activeChatId === chatId && generation === sessionPollGeneration) {
     let pollInterval = 750;
+    const modelRevision = modelSelectionRevision;
     try {
       const result = await api(`/api/sessions/${encodeURIComponent(chatId)}`);
       if (activeChatId !== chatId || generation !== sessionPollGeneration) return;
       updateChatUsage(result.usage, result.telemetry);
-      if (result.model && result.model !== activeChatModel) {
-        setActiveChatModel(result.model);
-      }
+      syncPolledModel(result.model, modelRevision);
       renderQueue(result.queue, result.queue_revision);
       if (result.running) pollInterval = 120;
       if (!elements.allowAllToggle.disabled) updateAllowAll(result.allow_all);
@@ -3204,20 +3249,7 @@ elements.modelPill.addEventListener("click", () => {
 });
 elements.modelMenu.addEventListener("click", async (event) => {
   const item = event.target.closest("button[data-model-id]");
-  if (!item || !activeChatId || chatBusy) return;
-  try {
-    const result = await api("/api/chats", {
-      action: "set_model",
-      chat_id: activeChatId,
-      model: item.dataset.modelId,
-    });
-    updateChatUsage(result.usage, result.telemetry);
-    setActiveChatModel(result.model);
-    closeModelMenu();
-    setStatus(elements.connectionStatus, "");
-  } catch (error) {
-    setStatus(elements.connectionStatus, error.message);
-  }
+  if (item) await chooseChatModel(item.dataset.modelId);
 });
 document.addEventListener("click", (event) => {
   if (!elements.chatActionsMenu.contains(event.target)

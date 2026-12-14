@@ -476,6 +476,7 @@ class Element {
   replaceChildren(...children) { this.children = []; this.append(...children); }
   addEventListener(name, fn) { this.listeners[name] = fn; }
   setAttribute(name, value) { this.attributes[name] = value; }
+  closest(selector) { return selector === "button[data-model-id]" && this.dataset.modelId ? this : null; }
 }
 const elements = {
   savedModelsList:new Element(), modelMenu:new Element(), modelPill:new Element(),
@@ -523,6 +524,112 @@ assert.match(css, /\.saved-model-row input\[type="radio"\]\s*\{[^}]*width:\s*17p
 assert.match(css, /\.saved-model-row > \.model-name\s*\{[^}]*min-width:\s*0;[^}]*flex:\s*1 1 auto;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
 assert.match(css, /\.saved-model-temperature input\s*\{[^}]*width:\s*64px;[^}]*box-sizing:\s*border-box;/s);
 assert.match(css, /\.saved-model-add\s*\{[^}]*width:\s*100%;[^}]*box-sizing:\s*border-box;/s);
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_quick_model_switcher_selects_home_default_and_active_chat_model(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const css = fs.readFileSync("web/style.css", "utf8");
+const modelFunctions = source.slice(
+  source.indexOf("function renderChatModelMenu("),
+  source.indexOf("function showSettings(")
+);
+const modelEvents = source.slice(
+  source.indexOf('elements.modelPill.addEventListener("click"'),
+  source.indexOf('document.addEventListener("keydown"', source.indexOf('elements.modelPill.addEventListener("click"'))
+);
+class Element {
+  constructor() {
+    this.children = []; this.attributes = {}; this.dataset = {}; this.listeners = {};
+    this.hidden = false; this.disabled = false; this.textContent = "";
+  }
+  append(...children) {
+    for (const child of children) { child.parent = this; this.children.push(child); }
+  }
+  replaceChildren(...children) { this.children = []; this.append(...children); }
+  addEventListener(name, fn) { this.listeners[name] = fn; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  closest(selector) { return selector === "button[data-model-id]" && this.dataset.modelId ? this : null; }
+  contains(target) {
+    for (let node = target; node; node = node.parent) if (node === this) return true;
+    return false;
+  }
+}
+const elements = {
+  modelPill: new Element(), modelMenu: new Element(), statusLine: {},
+  connectionStatus: {}, homeStatus: {}, chatActionsMenu: new Element(),
+  chatActionsToggle: new Element()
+};
+elements.modelMenu.hidden = true;
+const documentListeners = {};
+const document = {
+  createElement: () => new Element(),
+  addEventListener: (name, fn) => { documentListeners[name] = fn; }
+};
+const requests = [];
+const run = new Function("elements", "document", "api", "updateChatUsage", `
+  let configuredModels = ["local-model", "cloud-model"];
+  let settingsDefaultModel = "local-model", activeChatModel = "local-model";
+  let activeChatId = null, chatBusy = false, readOnlyChat = false;
+  let modelSelectionRevision = 0;
+  function setStatus(element, text) { element.text = text; }
+  function updateChatUsage() {}
+  ${modelFunctions}
+  renderChatModelMenu(activeChatModel);
+  ${modelEvents}
+  return {
+    choose: model => chooseChatModel(model),
+    setActiveChat: id => { activeChatId = id; },
+    syncPolledModel,
+    get state() { return {activeChatModel, settingsDefaultModel, modelSelectionRevision}; }
+  };
+`)(elements, document, async (path, payload) => {
+  requests.push({path, payload});
+  return {name: "LOA", model: payload.model, usage: {}, telemetry: {}};
+}, () => {});
+function click(target) { documentListeners.click({target}); }
+async function select(model) {
+  elements.modelPill.listeners.click();
+  click(elements.modelPill);
+  assert.equal(elements.modelMenu.hidden, false);
+  const item = elements.modelMenu.children.find(child => child.dataset.modelId === model);
+  const pending = elements.modelMenu.listeners.click({target: item});
+  click(item);
+  assert.equal(elements.modelMenu.hidden, false, "outside-click handler must not close menu items early");
+  await pending;
+  assert.equal(elements.modelMenu.hidden, true);
+  assert.equal(elements.modelPill.textContent, model);
+  assert.equal(elements.modelMenu.children.find(child => child.dataset.modelId === model)
+    .attributes["aria-checked"], "true");
+}
+(async () => {
+  await select("cloud-model");
+  assert.deepEqual(requests[0], {
+    path: "/api/settings", payload: {model: "cloud-model", models: ["local-model", "cloud-model"]}
+  });
+  assert.equal(run.state.settingsDefaultModel, "cloud-model");
+  run.setActiveChat("chat-1");
+  await select("local-model");
+  assert.deepEqual(requests[1], {
+    path: "/api/chats",
+    payload: {action: "set_model", chat_id: "chat-1", model: "local-model"}
+  });
+  assert.equal(run.state.activeChatModel, "local-model");
+  assert.equal(run.state.settingsDefaultModel, "cloud-model");
+  const selectionRevision = run.state.modelSelectionRevision;
+  run.syncPolledModel("cloud-model", selectionRevision - 1);
+  assert.equal(run.state.activeChatModel, "local-model", "stale polling cannot undo a selection");
+  run.syncPolledModel("cloud-model", selectionRevision);
+  assert.equal(run.state.activeChatModel, "cloud-model", "fresh polling still reflects server state");
+  assert.match(css, /\.chat-form\s*\{[^}]*overflow:\s*visible;/s);
+  assert.match(css, /\.model-menu\s*\{[^}]*position:\s*absolute;[^}]*z-index:\s*50;[^}]*pointer-events:\s*auto;/s);
+})().catch(error => { console.error(error); process.exitCode = 1; });
 """
         result = subprocess.run(
             ["node", "-e", script], cwd=Path(__file__).parent,
