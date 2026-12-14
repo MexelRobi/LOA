@@ -1688,7 +1688,6 @@ def get_steering_reply(
             on_token=on_token,
             track_usage=True,
             tools_override=tools if tools else None,
-            compact_history=False,
         )
     finally:
         client.close()
@@ -2604,7 +2603,6 @@ def get_assistant_reply(
                 tools_override=_tools_for_mcp_servers(active_mcp_servers),
                 **({"scheduled": True} if scheduled else {}),
             )
-            compact_history = False
         except Exception:
             _check_cancellation(cancellation)
             raise
@@ -2632,7 +2630,6 @@ def get_assistant_reply(
                     cancellation=cancellation,
                     on_token=on_token,
                     track_usage=True,
-                    compact_history=False,
                     **({"scheduled": True} if scheduled else {}),
                 )
             except Exception:
