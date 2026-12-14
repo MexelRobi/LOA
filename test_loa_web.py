@@ -222,6 +222,153 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for the active-chat DOM checks.")
+class ActiveChatUxDomTests(unittest.TestCase):
+    def test_hidden_chat_unlock_refreshes_pin_configuration_before_rejecting(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const refreshPin = source.slice(
+  source.indexOf("async function refreshPinConfigured()"),
+  source.indexOf("async function showChats()")
+);
+const unlock = source.slice(
+  source.indexOf("async function unlockHiddenChats()"),
+  source.indexOf("async function lockHiddenChats()")
+);
+async function check(pinConfiguredResult, expectedPinPrompts, expectedStatus) {
+  const calls = [], prompts = [];
+  const elements = {
+    homeStatus: {}, sidebarHiddenBanner: {}, chatsPanel: {hidden:true},
+    chatPanel: {hidden:true}, homePanel: {hidden:true}
+  };
+  const document = {body:{classList:{add(){}}}};
+  const run = new Function(
+    "elements", "document", "api", "setStatus", "closeMobileSidebar",
+    "requestHiddenPin", "refreshHomeChats",
+    `let pinConfigured=false, hiddenChatsMode=false, selectedChatId=null, activeChatId=null;
+     ${refreshPin}${unlock}
+     return {unlockHiddenChats, getPinConfigured:()=>pinConfigured};`
+  )(
+    elements, document,
+    async path => { calls.push(path); return {pin_configured:pinConfiguredResult}; },
+    (element, text) => { element.text = text; },
+    () => {},
+    async setup => { prompts.push(setup); return true; },
+    async () => {}
+  );
+  await run.unlockHiddenChats();
+  assert.deepEqual(calls, ["/api/chats"]);
+  assert.deepEqual(prompts, expectedPinPrompts);
+  assert.equal(elements.homeStatus.text || "", expectedStatus);
+  return run.getPinConfigured();
+}
+(async () => {
+  assert.equal(await check(true, [false], ""), true);
+  assert.equal(await check(false, [], "Hide a chat first to set up a PIN."), false);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_active_chat_menu_hide_archive_and_restore_actions(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const handlers = source.slice(
+  source.indexOf("function closeChatActionsMenu()"),
+  source.indexOf('elements.homeSettings.addEventListener("click"')
+);
+const button = () => ({addEventListener(_type, listener) { this.listener = listener; }});
+const elements = {
+  chatActionsMenu:{hidden:false},
+  chatActionsToggle:{setAttribute(){}},
+  exportChat:button(), deleteActiveChat:button(),
+  hideActiveChat:button(), archiveActiveChat:button()
+};
+const calls = [], homes = [], prompts = [];
+async function api(_path, payload) { calls.push(payload); return {active_chat_id:null}; }
+async function showHome() { homes.push(true); }
+function setStatus() {}
+const run = new Function("elements", "api", "showHome", "setStatus", "prompts", `
+  let activeChatId="normal", readOnlyChat=false, hiddenChatsMode=false, pinConfigured=true;
+  async function refreshPinConfigured() { return pinConfigured; }
+  async function requestHiddenPin(setup) { prompts.push(setup); return true; }
+  ${handlers}
+  return {hide:elements.hideActiveChat.listener, archive:elements.archiveActiveChat.listener,
+    setState:(id,hidden,archived,pin=true)=>{activeChatId=id;hiddenChatsMode=hidden;readOnlyChat=archived;pinConfigured=pin;}};
+`)(elements, api, showHome, setStatus, prompts);
+(async () => {
+  await run.hide();
+  run.setState("normal", false, false);
+  await run.archive();
+  run.setState("hidden", true, false);
+  await run.hide();
+  run.setState("archived", false, true);
+  await run.archive();
+  run.setState("needs-setup", false, false, false);
+  await run.hide();
+  assert.deepEqual(calls.map(call=>call.action), ["hide","archive","unhide","unarchive","hide"]);
+  assert.deepEqual(prompts, [true]);
+  assert.equal(homes.length, 5);
+  assert(source.includes("elements.hideActiveChat.hidden = readOnlyChat;"));
+  assert(source.includes("elements.archiveActiveChat.hidden = hiddenChatsMode;"));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_settings_theme_syncs_body_for_each_view_transition(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const helper = source.slice(
+  source.indexOf("function syncSettingsTheme()"),
+  source.indexOf("function showSettings(")
+);
+const classes = new Set();
+const document = {body:{classList:{toggle(name, enabled) {
+  if (enabled) classes.add(name); else classes.delete(name);
+}}}};
+const elements = {settingsPanel:{hidden:true}};
+const sync = new Function("document", "elements", `${helper}; return syncSettingsTheme;`)(document, elements);
+sync();
+assert.equal(classes.has("theme-settings"), false);
+elements.settingsPanel.hidden = false;
+sync();
+assert.equal(classes.has("theme-settings"), true);
+elements.settingsPanel.hidden = true;
+sync();
+assert.equal(classes.has("theme-settings"), false);
+for (const [start, end] of [
+  ["function showSettings(", "function relativeChatTime("],
+  ["async function showHome()", "async function refreshProjectData("],
+  ["async function showProjectWorkspace(", "function renderProjectThreads("],
+  ["async function showChats()", "function showChatTranscript("],
+  ["function showChatTranscript(", "async function pollSession("],
+  ['elements.settingsClose.addEventListener("click"', 'elements.settingsForm.addEventListener("submit"']
+]) {
+  assert(source.slice(source.indexOf(start), source.indexOf(end)).includes("syncSettingsTheme()"));
+}
+const refresh = source.slice(
+  source.indexOf("async function refreshHomeChats("),
+  source.indexOf("async function showHome()")
+);
+assert(refresh.includes('setStatus(elements.homeStatus, "")'));
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class WebIconTests(unittest.TestCase):
     def test_http_server_bounds_connections_and_handles_descriptor_exhaustion(self):
         self.assertTrue(loa_web.LoaHTTPServer.daemon_threads)
@@ -264,6 +411,8 @@ class WebIconTests(unittest.TestCase):
         self.assertNotIn('id="image-gen-save"', html)
         self.assertIn('class="settings-panel theme-settings"', html)
         self.assertIn('class="archived-chats-dialog theme-archived"', html)
+        self.assertIn('id="hide-active-chat"', html)
+        self.assertIn('id="archive-active-chat"', html)
 
     def test_asset_directory_is_relative_to_module_not_pyinstaller_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -814,12 +963,12 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.assertEqual(removed, [empty["id"]])
         self.assertEqual(response["active_chat_id"], saved["id"])
 
-    def test_chat_listing_removes_empty_sessions(self):
+    def test_chat_listing_keeps_empty_sessions(self):
         empty = loa_storage.new_chat_session()
         saved = loa_storage.new_chat_session()
         saved["messages"] = [{"role": "assistant", "content": "A response"}]
         all_chats = {empty["id"]: empty, saved["id"]: saved}
-        removed = set()
+        removed = []
 
         def listed(hidden=False, archived=False):
             return [
@@ -827,19 +976,31 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
                 for chat in all_chats.values()
                 if chat["hidden"] == hidden
                 and chat["archived"] == archived
-                and chat["id"] not in removed
             ]
 
         with (
             patch.object(loa_web, "list_chat_sessions", side_effect=listed),
             patch.object(
-                loa_web, "delete_chat_session", side_effect=lambda chat_id: removed.add(chat_id)
+                loa_web, "delete_chat_session", side_effect=removed.append
             ),
         ):
             status, result = self.request("/api/chats")
         self.assertEqual(status, 200)
-        self.assertEqual(removed, {empty["id"]})
-        self.assertEqual([chat["id"] for chat in result["chats"]], [saved["id"]])
+        self.assertEqual(removed, [])
+        self.assertCountEqual(
+            [chat["id"] for chat in result["chats"]], [empty["id"], saved["id"]]
+        )
+
+    def test_chat_listing_succeeds_while_state_lock_is_held(self):
+        self.state.lock.acquire()
+        try:
+            with patch.object(loa_web, "list_chat_sessions", return_value=[]):
+                status, result = self.request("/api/chats")
+        finally:
+            self.state.lock.release()
+
+        self.assertEqual(status, 200)
+        self.assertEqual(result["chats"], [])
 
     def test_clear_chat_refuses_to_discard_a_pending_approval(self):
         chat = loa_storage.new_chat_session()

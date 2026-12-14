@@ -571,6 +571,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(content)
             return
 
+        if path == "/api/chats":
+            self._handle_chat_listing()
+            return
+
         with self.server.state.request_lock():
             if path == "/api/bootstrap":
                 session = self.server.state.session
@@ -595,48 +599,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "Not found"}, status=404)
                     return
                 self._send_json(self._session_snapshot(session))
-            elif path == "/api/chats":
-                query = parse_qs(urlsplit(self.path).query)
-                hidden = query.get("hidden") == ["1"]
-                archived = query.get("archived") == ["1"]
-                if hidden and archived:
-                    raise ValueError("Choose either hidden or archived chats.")
-                if hidden and not self._hidden_unlocked():
-                    self._send_json({"error": "Unlock hidden chats first."}, status=403)
-                    return
-                self._discard_empty_active_chat()
-                _cleanup_empty_chat_sessions(self.server.state)
-                self._send_json(
-                    {
-                        "pin_configured": has_hidden_chat_pin(),
-                        "active_chat_id": (
-                            self.server.state.session["id"]
-                            if self.server.state.session
-                            and (not self.server.state.session["hidden"] or self._hidden_unlocked())
-                            else None
-                        ),
-                        "chats": [
-                            {
-                                "id": chat["id"],
-                                "project_id": chat.get("project_id"),
-                                "archived": chat["archived"],
-                                "title": chat["title"],
-                                "updated_at": chat["updated_at"],
-                                "summary": chat["summary"],
-                                "running": self.server.state.chat_operations.get(
-                                    chat["id"], {}
-                                ).get("running", False),
-                                "message_count": sum(
-                                    1
-                                    for message in chat["messages"]
-                                    if message.get("role") in {"user", "assistant"}
-                                    and str(message.get("content") or "").strip()
-                                ),
-                            }
-                            for chat in list_chat_sessions(hidden=hidden, archived=archived)
-                        ],
-                    }
-                )
             elif path == "/api/config":
                 state = self.server.state
                 brain_project_id = (
@@ -756,6 +718,61 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 )
             else:
                 self._send_json({"error": "Not found"}, status=404)
+
+    def _handle_chat_listing(self) -> None:
+        query = parse_qs(urlsplit(self.path).query)
+        hidden = query.get("hidden") == ["1"]
+        archived = query.get("archived") == ["1"]
+        if hidden and archived:
+            raise ValueError("Choose either hidden or archived chats.")
+        if hidden and not self._hidden_unlocked():
+            self._send_json({"error": "Unlock hidden chats first."}, status=403)
+            return
+
+        state = self.server.state
+        acquired = state.lock.acquire(blocking=False)
+        try:
+            session = state.session
+            active_chat_id = (
+                session["id"]
+                if session and (not session["hidden"] or self._hidden_unlocked())
+                else None
+            )
+            operations = state.chat_operations.copy()
+        finally:
+            if acquired:
+                state.lock.release()
+
+        chats = list_chat_sessions(hidden=hidden, archived=archived)
+        running_chat_ids = {
+            chat_id
+            for chat_id, operation in operations.items()
+            if operation.get("running")
+        }
+        self._send_json(
+            {
+                "pin_configured": has_hidden_chat_pin(),
+                "active_chat_id": active_chat_id,
+                "chats": [
+                    {
+                        "id": chat["id"],
+                        "project_id": chat.get("project_id"),
+                        "archived": chat["archived"],
+                        "title": chat["title"],
+                        "updated_at": chat["updated_at"],
+                        "summary": chat["summary"],
+                        "running": chat["id"] in running_chat_ids,
+                        "message_count": sum(
+                            1
+                            for message in chat["messages"]
+                            if message.get("role") in {"user", "assistant"}
+                            and str(message.get("content") or "").strip()
+                        ),
+                    }
+                    for chat in chats
+                ],
+            }
+        )
 
     def do_POST(self) -> None:
         try:

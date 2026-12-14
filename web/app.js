@@ -73,6 +73,8 @@ const elements = {
   modelPill: document.querySelector("#model-pill"),
   chatActionsToggle: document.querySelector("#chat-actions-toggle"),
   chatActionsMenu: document.querySelector("#chat-actions-menu"),
+  hideActiveChat: document.querySelector("#hide-active-chat"),
+  archiveActiveChat: document.querySelector("#archive-active-chat"),
   exportChat: document.querySelector("#export-chat"),
   deleteActiveChat: document.querySelector("#delete-active-chat"),
   chatUsage: document.querySelector("#chat-usage"),
@@ -348,6 +350,8 @@ const menuIcons = {
   "image-lightbox-close": "M5 5l14 14M19 5L5 19",
   "send-button": "M3 4l18 8-18 8 3-8zM6 12h15",
   "break-loop-button": "M6 6h12v12H6z",
+  "hide-active-chat": "M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6zM9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0",
+  "archive-active-chat": "M3 5h18v4H3zM5 9v10h14V9M10 13h4",
   "add-file-button": "M12 5v14M5 12h14",
   "approve-command": "M5 12l4 4L19 6",
   "cancel-command": "M5 5l14 14M19 5L5 19",
@@ -643,9 +647,21 @@ async function api(path, payload) {
   });
   const result = await response.json();
   if (!response.ok) {
-    throw new Error(result.error || `Request failed with status ${response.status}.`);
+    const error = new Error(result.error || `Request failed with status ${response.status}.`);
+    error.status = response.status;
+    throw error;
   }
   return result;
+}
+
+async function apiWithBusyRetry(path) {
+  try {
+    return await api(path);
+  } catch (error) {
+    if (error.status !== 503) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return api(path);
+  }
 }
 
 function appendGeneratedImage(message, autoScroll = true) {
@@ -1365,7 +1381,12 @@ function selectSettingsTab(name) {
   }
 }
 
+function syncSettingsTheme() {
+  document.body.classList.toggle("theme-settings", !elements.settingsPanel.hidden);
+}
+
 function showSettings(config, isSetup, openPanel = true) {
+  setStatus(elements.homeStatus, "");
   elements.workspaceSidebar.hidden = !configured;
   elements.modelPill.textContent = config.model || "";
   if (typeof config.default_ollama_host === "string") {
@@ -1431,6 +1452,7 @@ function showSettings(config, isSetup, openPanel = true) {
     elements.chatForm.hidden = true;
     elements.logoutButton.hidden = true;
   }
+  syncSettingsTheme();
 }
 
 function relativeChatTime(timestamp) {
@@ -1494,17 +1516,21 @@ function renderSidebarProjects() {
 
 async function refreshHomeChats(preserveActiveChat = false) {
   const currentActiveChatId = activeChatId;
+  const chatsPath = hiddenChatsMode ? "/api/chats?hidden=1" : "/api/chats";
+  elements.sidebarHiddenBanner.hidden = !hiddenChatsMode;
   const [result, bootstrap] = await Promise.all([
-    api(hiddenChatsMode ? "/api/chats?hidden=1" : "/api/chats"),
-    api("/api/bootstrap"),
+    apiWithBusyRetry(chatsPath),
+    currentActiveChatId ? Promise.resolve(null) : api("/api/bootstrap"),
   ]);
-  pinConfigured = result.pin_configured;
+  pinConfigured = Boolean(result.pin_configured);
+  setStatus(elements.homeStatus, "");
   savedChatEntries = result.chats || [];
   activeChatId = preserveActiveChat ? currentActiveChatId : result.active_chat_id;
-  elements.sidebarHiddenBanner.hidden = !hiddenChatsMode;
+  const activeChat = savedChatEntries.find((chat) => chat.id === activeChatId);
   const activeIsRunning = Boolean(
-    activeChatId === bootstrap.active_chat_id
-    && (bootstrap.running || bootstrap.pending_approval),
+    activeChat?.running
+    || (activeChatId === bootstrap?.active_chat_id
+      && (bootstrap.running || bootstrap.pending_approval)),
   );
   if (!preserveActiveChat) {
     currentChatProjectId =
@@ -1567,6 +1593,7 @@ async function refreshHomeChats(preserveActiveChat = false) {
 }
 
 async function showHome() {
+  setStatus(elements.homeStatus, "");
   if (hiddenChatsMode || activeChatId) {
     try {
       await api("/api/chats", { action: "home" });
@@ -1593,6 +1620,7 @@ async function showHome() {
   elements.workspaceSidebar.hidden = !configured;
   elements.homePanel.hidden = !configured;
   elements.settingsPanel.hidden = true;
+  syncSettingsTheme();
   elements.projectsPanel.hidden = true;
   elements.chatsPanel.hidden = true;
   elements.chatPanel.hidden = true;
@@ -1619,6 +1647,7 @@ async function refreshProjectData(preferredProjectId = null) {
 }
 
 async function showProjectWorkspace(projectId) {
+  setStatus(elements.homeStatus, "");
   try {
     await refreshProjectData(projectId);
     const project = projectEntries.find((item) => item.id === projectId);
@@ -1647,6 +1676,7 @@ async function showProjectWorkspace(projectId) {
     elements.workspaceSidebar.hidden = !configured;
     elements.homePanel.hidden = true;
     elements.settingsPanel.hidden = true;
+    syncSettingsTheme();
     elements.chatsPanel.hidden = true;
     elements.chatPanel.hidden = true;
     elements.projectsPanel.hidden = false;
@@ -1716,6 +1746,7 @@ async function showProjects() {
 }
 
 async function openArchivedChats() {
+  setStatus(elements.homeStatus, "");
   elements.archivedChatsSearch.value = "";
   elements.archivedChatsList.replaceChildren();
   setStatus(elements.archivedChatsStatus, "");
@@ -2604,13 +2635,21 @@ function requestHiddenPin(setup) {
   });
 }
 
+async function refreshPinConfigured() {
+  const result = await api("/api/chats");
+  pinConfigured = Boolean(result.pin_configured);
+  return pinConfigured;
+}
+
 async function showChats() {
+  setStatus(elements.homeStatus, "");
   try {
     await refreshChatList();
     elements.workspaceSidebar.hidden = !configured;
     elements.chatPanel.hidden = true;
     elements.homePanel.hidden = true;
     elements.settingsPanel.hidden = true;
+    syncSettingsTheme();
     elements.projectsPanel.hidden = true;
     elements.chatsPanel.hidden = false;
     setStatus(elements.chatsStatus, "");
@@ -2620,12 +2659,17 @@ async function showChats() {
 }
 
 function showChatTranscript(result) {
+  setStatus(elements.homeStatus, "");
   sessionPollGeneration += 1;
   if (typeof result.allow_all === "boolean") updateAllowAll(result.allow_all);
   updateChatUsage(result.usage, result.telemetry);
   activeChatId = result.active_chat_id;
   currentChatProjectId = result.chat?.project_id || null;
   readOnlyChat = Boolean(result.read_only);
+  setMenuLabel(elements.hideActiveChat, hiddenChatsMode ? "Unhide" : "Hide");
+  setMenuLabel(elements.archiveActiveChat, readOnlyChat ? "Restore" : "Archive");
+  elements.hideActiveChat.hidden = readOnlyChat;
+  elements.archiveActiveChat.hidden = hiddenChatsMode;
   document.body.classList.toggle("theme-archived", readOnlyChat);
   document.body.classList.toggle("theme-hidden", !readOnlyChat && hiddenChatsMode);
   if (!activeChatId) {
@@ -2651,6 +2695,7 @@ function showChatTranscript(result) {
   }
   elements.chatsPanel.hidden = true;
   elements.settingsPanel.hidden = true;
+  syncSettingsTheme();
   elements.projectsPanel.hidden = true;
   elements.homePanel.hidden = true;
   elements.chatPanel.hidden = false;
@@ -2773,6 +2818,7 @@ async function loadApplication() {
     elements.chatPanel.hidden = true;
     elements.chatForm.hidden = true;
     elements.settingsPanel.hidden = true;
+    syncSettingsTheme();
     elements.chatsPanel.hidden = true;
     setBusy(true);
     if (!auth.password_configured) {
@@ -2869,15 +2915,49 @@ elements.activeChatTitle.addEventListener("keydown", (event) => {
     elements.activeChatTitle.blur();
   }
 });
-elements.exportChat.addEventListener("click", () => {
+function closeChatActionsMenu() {
   elements.chatActionsMenu.hidden = true;
   elements.chatActionsToggle.setAttribute("aria-expanded", "false");
+}
+
+elements.exportChat.addEventListener("click", () => {
+  closeChatActionsMenu();
   void exportActiveChat();
 });
 elements.deleteActiveChat.addEventListener("click", () => {
-  elements.chatActionsMenu.hidden = true;
-  elements.chatActionsToggle.setAttribute("aria-expanded", "false");
+  closeChatActionsMenu();
   void deleteActiveChat();
+});
+elements.hideActiveChat.addEventListener("click", async () => {
+  closeChatActionsMenu();
+  if (!activeChatId || readOnlyChat) return;
+  try {
+    if (!hiddenChatsMode && !pinConfigured) {
+      if (!await refreshPinConfigured() && !await requestHiddenPin(true)) return;
+    }
+    const result = await api("/api/chats", {
+      action: hiddenChatsMode ? "unhide" : "hide",
+      chat_id: activeChatId,
+    });
+    activeChatId = result.active_chat_id;
+    await showHome();
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  }
+});
+elements.archiveActiveChat.addEventListener("click", async () => {
+  closeChatActionsMenu();
+  if (!activeChatId) return;
+  try {
+    const result = await api("/api/chats", {
+      action: readOnlyChat ? "unarchive" : "archive",
+      chat_id: activeChatId,
+    });
+    activeChatId = result.active_chat_id;
+    await showHome();
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  }
 });
 
 elements.homeSettings.addEventListener("click", async () => {
@@ -2980,9 +3060,18 @@ elements.homeLogout.addEventListener("click", () => elements.logoutButton.click(
 
 async function unlockHiddenChats() {
   closeMobileSidebar();
+  setStatus(elements.homeStatus, "");
   if (!pinConfigured) {
-    setStatus(elements.homeStatus, "Hide a chat first to set up a PIN.");
-    return;
+    try {
+      await refreshPinConfigured();
+    } catch (error) {
+      setStatus(elements.homeStatus, error.message);
+      return;
+    }
+    if (!pinConfigured) {
+      setStatus(elements.homeStatus, "Hide a chat first to set up a PIN.");
+      return;
+    }
   }
   if (await requestHiddenPin(false)) {
     hiddenChatsMode = true;
@@ -3153,8 +3242,10 @@ elements.chatRename.addEventListener("click", async () => {
 
 elements.chatHide.addEventListener("click", async () => {
   if (!selectedChatId) return;
-  if (!hiddenChatsMode && !pinConfigured && !await requestHiddenPin(true)) return;
   try {
+    if (!hiddenChatsMode && !pinConfigured) {
+      if (!await refreshPinConfigured() && !await requestHiddenPin(true)) return;
+    }
     const result = await api("/api/chats", {
       action: hiddenChatsMode ? "unhide" : "hide",
       chat_id: selectedChatId,
@@ -3594,7 +3685,9 @@ elements.imageGenCheck.addEventListener("click", async () => {
 });
 
 elements.settingsClose.addEventListener("click", () => {
+  setStatus(elements.homeStatus, "");
   elements.settingsPanel.hidden = true;
+  syncSettingsTheme();
   if (activeChatId) {
     elements.chatPanel.hidden = false;
   } else {
@@ -3650,6 +3743,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     elements.settingsToggle.hidden = false;
     elements.chatsToggle.hidden = false;
     elements.settingsPanel.hidden = true;
+    syncSettingsTheme();
     elements.chatsPanel.hidden = true;
     elements.chatForm.hidden = readOnlyChat;
     if (activeChatId) {
@@ -4118,6 +4212,7 @@ elements.logoutButton.addEventListener("click", async () => {
     elements.projectsPanel.hidden = true;
     elements.chatPanel.hidden = true;
     elements.settingsPanel.hidden = true;
+    syncSettingsTheme();
     elements.chatsPanel.hidden = true;
     elements.chatForm.hidden = true;
     elements.settingsToggle.hidden = true;

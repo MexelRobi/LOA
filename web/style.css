@@ -281,7 +281,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .sidebar-nav-button:hover:not(:disabled),
 .sidebar-footer-actions button:hover:not(:disabled) {
   border-color: transparent;
-  background: #253247;
+  background: var(--surface-hover);
 }
 .sidebar-nav-button svg,
 .sidebar-footer-actions .icon-button svg {
@@ -330,7 +330,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 }
 .sidebar-new-project:hover:not(:disabled) {
   border-color: transparent;
-  background: #253247;
+  background: var(--surface-hover);
 }
 .sidebar-new-project svg {
   display: block;
@@ -358,10 +358,13 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   text-align: left;
   font-size: .77rem;
 }
-.sidebar-project-choice:hover:not(:disabled),
+.sidebar-project-choice:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--surface-hover);
+}
 .sidebar-project-choice[aria-current="true"] {
   border-color: transparent;
-  background: #253247;
+  background: var(--surface-raised);
 }
 .sidebar-project-choice svg {
   width: 16px;
@@ -404,7 +407,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .sidebar-history-actions button:hover:not(:disabled),
 .sidebar-hidden-banner button:hover:not(:disabled) {
   border-color: transparent;
-  background: #253247;
+  background: var(--surface-hover);
 }
 .sidebar-hidden-banner {
   display: flex;
@@ -414,14 +417,14 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   gap: 8px;
   margin: 0 3px 8px;
   padding: 2px 6px 2px 9px;
-  border: 1px solid #334661;
+  border: 1px solid var(--border-strong);
   border-radius: 7px;
-  background: #1d2a3d;
-  color: #bcd4f6;
+  background: var(--surface-raised);
+  color: var(--accent);
   font-size: .72rem;
 }
 .sidebar-hidden-banner[hidden] { display: none; }
-.sidebar-hidden-banner button { min-height: 25px; padding: 0 7px; color: #d3e2f8; }
+.sidebar-hidden-banner button { min-height: 25px; padding: 0 7px; color: var(--accent); }
 
 .home-recent-chats { display: grid; gap: 10px; }
 .history-group { display: grid; gap: 3px; }
@@ -451,13 +454,13 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .home-chat-choice:hover:not(:disabled),
 .chat-choice:hover:not(:disabled) {
   border-color: transparent;
-  background: #253247;
+  background: var(--surface-hover);
 }
 
 .home-chat-choice[aria-current="true"],
 .chat-choice[aria-current="true"] {
-  border-color: #40516b;
-  background: #28374d;
+  border-color: var(--border-strong);
+  background: var(--surface-raised);
   color: #f0f4fa;
 }
 
@@ -598,7 +601,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 }
 .home-quick-action:hover:not(:disabled) {
   border-color: var(--border);
-  background: #1b2535;
+  background: var(--surface-hover);
   color: #e2e8f1;
 }
 .home-quick-action svg {
@@ -625,7 +628,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   gap: 12px;
   padding: 8px 20px;
   border-bottom: 1px solid var(--border);
-  background: #192231;
+  background: var(--surface-raised);
 }
 
 .chat-topbar-info,
@@ -675,7 +678,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 }
 .chat-actions-popover button:hover:not(:disabled) {
   border-color: transparent;
-  background: #253247;
+  background: var(--surface-hover);
 }
 
 #active-chat-title {
@@ -1328,11 +1331,11 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 }
 .settings-tabs .settings-tab:hover:not(:disabled) {
   border-color: transparent;
-  background: #253247;
+  background: var(--surface-hover);
 }
 .settings-tabs .settings-tab.is-active {
   border-color: transparent;
-  background: #28374d;
+  background: var(--surface-raised);
   color: #eef2f8;
 }
 .settings-tabs .settings-tab svg {
@@ -1647,7 +1650,7 @@ dialog label { color: #c7d1df; font-size: .8rem; }
 }
 .project-thread-row:hover:not(:disabled) {
   border-color: #2b374a;
-  background: #1b2535;
+  background: var(--surface-hover);
 }
 .project-thread-title {
   min-width: 0;
