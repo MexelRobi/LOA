@@ -84,7 +84,6 @@ from loa_config import (
     default_config,
     default_ollama_host,
     normalize_models,
-    normalize_temperature,
 )
 from loa_storage import (
     ChatSession,
@@ -608,7 +607,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "model": state.config["model"],
                         "models": state.config["models"],
                         "fast_model": state.config.get("fast_model", ""),
-                        "temperature": state.config.get("temperature"),
                         "prompt": state.config["prompt"],
                         "ollama_host": state.config["ollama_host"],
                         "mcp_lazy_loading": state.config.get("mcp_lazy_loading", True),
@@ -1101,9 +1099,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         fast_model = fast_model.strip()
         if fast_model and fast_model not in models:
             raise ValueError("Fast model must be one of the saved models.")
-        temperature = normalize_temperature(payload.get(
-            "temperature", state.config.get("temperature")
-        ))
         host_value = payload.get("ollama_host")
         if host_value is not None and not isinstance(host_value, str):
             raise ValueError("Ollama host URL must be text.")
@@ -1156,7 +1151,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "model": model.strip(),
             "models": models,
             "fast_model": fast_model,
-            "temperature": temperature,
             "prompt": DEFAULT_PROMPT,
             "ollama_host": ollama_host,
             "mcp_lazy_loading": payload.get(
@@ -1211,7 +1205,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "model": assistant_config["model"],
                 "models": assistant_config["models"],
                 "fast_model": assistant_config["fast_model"],
-                "temperature": assistant_config["temperature"],
+                "model_usage": assistant_config["model_usage"],
                 "active_chat_model": (
                     state.session.get("model") or assistant_config["model"]
                     if state.session else assistant_config["model"]

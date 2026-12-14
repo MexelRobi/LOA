@@ -644,6 +644,27 @@ def _atomic_write_json(path: Path, data: object) -> None:
         temporary_path.unlink(missing_ok=True)
 
 
+def _migrate_legacy_temperature(
+    model_usage: object,
+    default_model: str,
+    legacy_temperature: object,
+) -> object:
+    """Move a former global temperature into the default model's settings."""
+    temperature = normalize_temperature(legacy_temperature)
+    if temperature is None or not isinstance(model_usage, dict):
+        return model_usage
+    migrated = deepcopy(model_usage)
+    settings = migrated.get(default_model)
+    if settings is None:
+        settings = {}
+    if not isinstance(settings, dict):
+        return migrated
+    if "temperature" not in settings:
+        settings["temperature"] = temperature
+    migrated[default_model] = settings
+    return migrated
+
+
 def load_config() -> AssistantConfig | None:
     """Load saved settings, returning None when the user has not set up LOA."""
     ensure_skills_directory()
@@ -676,7 +697,6 @@ def load_config() -> AssistantConfig | None:
         "model": data["model"].strip(),
         "models": normalize_models(data.get("models"), data["model"]),
         "fast_model": data.get("fast_model", ""),
-        "temperature": normalize_temperature(data.get("temperature")),
         "prompt": DEFAULT_PROMPT,
         "ollama_host": ollama_host,
         "mcp_lazy_loading": data.get("mcp_lazy_loading", True),
@@ -684,7 +704,11 @@ def load_config() -> AssistantConfig | None:
         "mcp_servers": data.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": data.get("skill_states", {}),
         "menu_icons": data.get("menu_icons", False),
-        "model_usage": data.get("model_usage", {}),
+        "model_usage": _migrate_legacy_temperature(
+            data.get("model_usage", {}),
+            data["model"].strip(),
+            data.get("temperature"),
+        ),
         "context_compaction_threshold_tokens": data.get(
             "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
         ),
@@ -697,7 +721,7 @@ def load_config() -> AssistantConfig | None:
         or "mcp_lazy_loading" not in data
         or data.get("models") != config["models"]
         or "fast_model" not in data
-        or "temperature" not in data
+        or "temperature" in data
         or "skill_states" not in data
         or "context_compaction_threshold_tokens" not in data
         or data.get("name") != DEFAULT_NAME
@@ -713,20 +737,23 @@ def save_config(config: AssistantConfig) -> None:
     path = config_file_path()
     host = config.get("ollama_host", "").strip()
     saved_config: AssistantConfig = {
-        **config,
+        **{key: value for key, value in config.items() if key != "temperature"},
         "name": DEFAULT_NAME,
         "prompt": DEFAULT_PROMPT,
         "model": config["model"].strip(),
         "models": normalize_models(config.get("models"), config["model"]),
         "fast_model": config.get("fast_model", ""),
-        "temperature": normalize_temperature(config.get("temperature")),
         "ollama_host": host or default_ollama_host(),
         "mcp_lazy_loading": config.get("mcp_lazy_loading", True),
         "image_gen": _normalize_image_gen_config(config.get("image_gen")),
         "mcp_servers": config.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": config.get("skill_states", {}),
         "menu_icons": config.get("menu_icons", False),
-        "model_usage": config.get("model_usage", {}),
+        "model_usage": _migrate_legacy_temperature(
+            config.get("model_usage", {}),
+            config["model"],
+            config.get("temperature"),
+        ),
         "context_compaction_threshold_tokens": config.get(
             "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
         ),
@@ -743,7 +770,6 @@ def save_config(config: AssistantConfig) -> None:
 def _validate_extension_config(config: AssistantConfig) -> None:
     from loa_usage import validate_model_usage
 
-    normalize_temperature(config.get("temperature"))
     models = config.get("models")
     if (
         not isinstance(config.get("model"), str)

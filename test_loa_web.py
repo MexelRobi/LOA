@@ -344,13 +344,17 @@ const handler = source.slice(
   source.indexOf('elements.settingsForm.addEventListener("submit"'),
   source.indexOf('elements.mcpServers.addEventListener("input"')
 );
+const helper = source.slice(
+  source.indexOf("function updateModelTemperature("),
+  source.indexOf("function syncModelTemperature(")
+);
 const elements = {
   settingsForm: {addEventListener: (_event, fn) => { elements.submit = fn; }, querySelectorAll: () => []},
   saveSettings: {},
   settingsStatus: {}, mcpServers: {value: "[]"}, modelUsage: {value: "{}"},
-  savedModelsList: {addEventListener() {}}, savedModelId: {value: "", addEventListener() {}},
+  savedModelsList: {addEventListener() {}, querySelectorAll: () => []},
+  savedModelId: {value: "", addEventListener() {}},
   fastModel: {value: ""},
-  temperature: {value: "", valueAsNumber: NaN},
   addSavedModel: {addEventListener() {}},
   contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true},
@@ -368,6 +372,7 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
   let elementsModelPill = {};
   function setActiveChatModel(model) { activeChatModel = model; }
   function renderSavedModels() {}
+  ${helper}
   ${handler}
 `)(elements, async (_path, payload) => { calls.push(payload); return {name: "LOA"}; },
    (element, text) => { element.text = text; }, () => ({}), () => {}, () => {}, async () => {});
@@ -377,17 +382,76 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
   assert.deepEqual(calls[0].models, ["model"]);
   assert.equal(calls[0].context_compaction_threshold_tokens, 7500);
   assert.equal(calls[0].mcp_lazy_loading, true);
-  assert.equal(calls[0].temperature, null);
   elements.contextCompactionThreshold.valueAsNumber = 0;
-  elements.temperature.value = "0.7";
-  elements.temperature.valueAsNumber = 0.7;
   await elements.submit({preventDefault() {}});
   assert.equal(calls[1].context_compaction_threshold_tokens, 0);
-  assert.equal(calls[1].temperature, 0.7);
   elements.contextCompactionThreshold.valueAsNumber = -1;
   await elements.submit({preventDefault() {}});
   assert.equal(calls.length, 2);
   assert.match(elements.settingsStatus.text, /non-negative integer/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_per_model_temperature_submission_preserves_usage_settings(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const handler = source.slice(
+  source.indexOf('elements.settingsForm.addEventListener("submit"'),
+  source.indexOf('elements.mcpServers.addEventListener("input"')
+);
+const helper = source.slice(
+  source.indexOf("function updateModelTemperature("),
+  source.indexOf("function syncModelTemperature(")
+);
+const temperatureInput = {
+  value: "0.8", valueAsNumber: 0.8, dataset: {modelTemperature: "model"}
+};
+const elements = {
+  settingsForm: {addEventListener: (_event, fn) => { elements.submit = fn; }, querySelectorAll: () => []},
+  saveSettings: {}, settingsStatus: {}, mcpServers: {value: "[]"},
+  modelUsage: {value: JSON.stringify({model: {
+    context_limit: 32000,
+    usd_per_million: {prompt: 1, cached_prompt: 0.5, completion: 2}
+  }})},
+  savedModelsList: {
+    addEventListener() {},
+    querySelectorAll: () => [temperatureInput]
+  },
+  savedModelId: {value: "", addEventListener() {}}, fastModel: {value: ""},
+  addSavedModel: {addEventListener() {}}, contextCompactionThreshold: {valueAsNumber: 7500},
+  mcpLazyLoading: {checked: true}, mcpControls: {querySelectorAll: () => []},
+  skillsList: {querySelectorAll: () => []}, ollamaHost: {value: "http://localhost"},
+  menuIcons: {checked: false}, statusLine: {}, settingsToggle: {}, chatsToggle: {},
+  settingsPanel: {}, chatsPanel: {}, chatForm: {}
+};
+const calls = [];
+const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayload",
+  "setAlwaysMenuIcons", "renderSkillControls", "showHome", `
+  let currentSkillStates = {}, configured = false, readOnlyChat = false, activeChatId = null;
+  let settingsModelIds = ["model"], settingsDefaultModel = "model";
+  let configuredModels = ["model"], activeChatModel = "", chatBusy = false;
+  let elementsModelPill = {};
+  function setActiveChatModel(model) { activeChatModel = model; }
+  function renderSavedModels() {}
+  ${helper}
+  ${handler}
+`)(elements, async (_path, payload) => {
+  calls.push(payload);
+  return {name: "LOA", model: "model", models: ["model"], model_usage: payload.model_usage};
+}, (element, text) => { element.text = text; }, () => ({}), () => {}, () => {}, async () => {},
+);
+(async () => {
+  await elements.submit({preventDefault() {}});
+  assert.equal(calls[0].model_usage.model.temperature, 0.8);
+  assert.equal(calls[0].model_usage.model.context_limit, 32000);
+  assert.deepEqual(calls[0].model_usage.model.usd_per_million,
+    {prompt: 1, cached_prompt: 0.5, completion: 2});
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
         result = subprocess.run(
@@ -417,12 +481,16 @@ const elements = {
   savedModelsList:new Element(), modelMenu:new Element(), modelPill:new Element(),
   fastModel:new Element(),
 };
+const settingsModelUsage = {
+  "local:latest": {context_limit: 8192},
+  "glm-5.3-flash:cloud": {usd_per_million: {prompt: 1, cached_prompt: 0.5, completion: 2}},
+};
 const document = {createElement: tag => new Element(tag)};
 const uiSource = source.slice(
   source.indexOf("function renderSavedModels()"),
   source.indexOf("function closeModelMenu()")
 );
-const ui = new Function("document", "elements", `
+const ui = new Function("document", "elements", "settingsModelUsage", `
   let settingsModelIds = ["local:latest", "glm-5.3-flash:cloud"];
   let settingsDefaultModel = "glm-5.3-flash:cloud";
   let configuredModels = [...settingsModelIds], activeChatModel = "";
@@ -432,14 +500,16 @@ const ui = new Function("document", "elements", `
   renderChatModelMenu(settingsDefaultModel);
   return {settingsModelIds, settingsDefaultModel, saved:elements.savedModelsList.children,
     choices:elements.modelMenu.children};
-`)(document, elements);
+`)(document, elements, settingsModelUsage);
 assert(html.includes('id="saved-models-list"'));
 assert(html.includes('id="saved-model-id"'));
 assert(html.includes('id="model-menu"'));
 assert.equal(ui.saved.length, 2);
 assert.equal(ui.saved[1].children[0].checked, true);
-assert.equal(ui.saved[0].children[2].disabled, false);
+assert.equal(ui.saved[0].children[3].disabled, false);
 assert.equal(ui.saved[0].children[1].title, "local:latest");
+assert.equal(ui.saved[0].children[2].children[1].value, "");
+assert.equal(ui.saved[0].children[2].children[1].dataset.modelTemperature, "local:latest");
 assert.equal(ui.choices.length, 2);
 assert.equal(ui.choices[1].attributes["aria-checked"], "true");
 assert.equal(ui.choices[0].attributes["aria-checked"], "false");
@@ -447,9 +517,11 @@ assert.equal(ui.choices[1].children[1].textContent, "Current");
 assert.equal(elements.fastModel.children[0].value, "");
 assert.equal(elements.fastModel.children[0].textContent, "Same as chat model");
 assert.equal(elements.fastModel.children.length, 3);
+assert(!html.includes('id="temperature"'));
 assert.match(css, /\.saved-model-row\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;[^}]*justify-content:\s*space-between;[^}]*box-sizing:\s*border-box;/s);
 assert.match(css, /\.saved-model-row input\[type="radio"\]\s*\{[^}]*width:\s*17px;[^}]*flex:\s*0 0 17px;/s);
-assert.match(css, /\.saved-model-row span\s*\{[^}]*min-width:\s*0;[^}]*flex:\s*1 1 auto;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
+assert.match(css, /\.saved-model-row > \.model-name\s*\{[^}]*min-width:\s*0;[^}]*flex:\s*1 1 auto;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
+assert.match(css, /\.saved-model-temperature input\s*\{[^}]*width:\s*64px;[^}]*box-sizing:\s*border-box;/s);
 assert.match(css, /\.saved-model-add\s*\{[^}]*width:\s*100%;[^}]*box-sizing:\s*border-box;/s);
 """
         result = subprocess.run(
@@ -1247,7 +1319,9 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
     def test_config_endpoint_returns_compaction_threshold(self):
         self.state.config["context_compaction_threshold_tokens"] = 7000
         self.state.config["fast_model"] = self.state.config["model"]
-        self.state.config["temperature"] = 0.6
+        self.state.config["model_usage"] = {
+            self.state.config["model"]: {"temperature": 0.6}
+        }
         with (
             patch.object(loa_web, "list_user_skills", return_value=[]),
             patch.object(loa_web, "load_about_me", return_value={}),
@@ -1259,7 +1333,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.assertEqual(config["context_compaction_threshold_tokens"], 7000)
         self.assertEqual(config["models"], [config["model"]])
         self.assertEqual(config["fast_model"], config["model"])
-        self.assertEqual(config["temperature"], 0.6)
+        self.assertEqual(config["model_usage"][config["model"]]["temperature"], 0.6)
 
     def test_chat_model_switch_persists_and_controls_reply_and_telemetry(self):
         self.state.config["model"] = "default-model"
@@ -1267,7 +1341,9 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             "default-model", "selected-model", "other-model", "fast-model",
         ]
         self.state.config["fast_model"] = "fast-model"
-        self.state.config["model_usage"] = {"selected-model": {"context_limit": 777}}
+        self.state.config["model_usage"] = {
+            "selected-model": {"context_limit": 777, "temperature": 0.8}
+        }
         chat = loa_storage.new_chat_session()
         chat["messages"] = [{"role": "user", "content": "Existing chat"}]
         self.chats[chat["id"]] = deepcopy(chat)
@@ -1297,6 +1373,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
 
         def reply(config, messages, **_kwargs):
             observed_models.append(config["model"])
+            self.assertEqual(config["model_usage"]["selected-model"]["temperature"], 0.8)
             self.assertEqual(config["fast_model"], "fast-model")
             started.set()
             self.assertTrue(self.release.wait(3))
@@ -3074,7 +3151,6 @@ class WebSettingsTests(unittest.TestCase):
         config.update(name="Old assistant", prompt="Old prompt", model="custom-model")
         del config["models"]
         del config["fast_model"]
-        del config["temperature"]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             path.write_text(json.dumps(config))
@@ -3089,7 +3165,6 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loaded["model"], "custom-model")
                 self.assertEqual(loaded["models"], ["custom-model"])
                 self.assertEqual(loaded["fast_model"], "")
-                self.assertIsNone(loaded["temperature"])
                 self.assertEqual(saved, loaded)
                 config["name"] = "Changed again"
                 config["prompt"] = "Changed again"
@@ -3132,13 +3207,13 @@ class WebSettingsTests(unittest.TestCase):
         payload["model"] = "test-model"
         payload["models"] = ["test-model", "another-model"]
         payload["fast_model"] = "another-model"
-        payload["temperature"] = 1.4
         payload["menu_icons"] = True
         payload["mcp_lazy_loading"] = False
         payload["context_compaction_threshold_tokens"] = 7500
         payload["model_usage"] = {
             "test-model": {
                 "context_limit": 32000,
+                "temperature": 1.4,
                 "usd_per_million": {"prompt": 1, "cached_prompt": 0.5, "completion": 2},
             }
         }
@@ -3159,7 +3234,7 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loa_storage.load_config()["model_usage"], payload["model_usage"])
                 self.assertEqual(loa_storage.load_config()["models"], payload["models"])
                 self.assertEqual(loa_storage.load_config()["fast_model"], "another-model")
-                self.assertEqual(loa_storage.load_config()["temperature"], 1.4)
+                self.assertEqual(loa_storage.load_config()["model_usage"]["test-model"]["temperature"], 1.4)
                 self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], 7500)
                 self.assertFalse(loa_storage.load_config()["mcp_lazy_loading"])
             saved = json.loads(path.read_text())
@@ -3171,11 +3246,10 @@ class WebSettingsTests(unittest.TestCase):
         self.assertFalse(saved["mcp_lazy_loading"])
         self.assertEqual(saved["models"], ["test-model", "another-model"])
         self.assertEqual(saved["fast_model"], "another-model")
-        self.assertEqual(saved["temperature"], 1.4)
+        self.assertNotIn("temperature", saved)
 
-    def test_temperature_defaults_round_trips_and_rejects_invalid_values(self):
+    def test_per_model_temperature_defaults_round_trips_and_rejects_invalid_values(self):
         state = loa_web.WebChatState(loa_web.default_config())
-        self.assertIsNone(state.config["temperature"])
         handler = object.__new__(loa_web.LoaRequestHandler)
         handler.server = SimpleNamespace(state=state)
         invalid_values = (True, float("nan"), float("inf"), float("-inf"), -0.1, 2.1, "1.0")
@@ -3183,30 +3257,69 @@ class WebSettingsTests(unittest.TestCase):
             with self.subTest(valid_temperature=value), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "config.json"
                 config = deepcopy(state.config)
-                config["temperature"] = value
+                config["model_usage"] = {config["model"]: {"temperature": value}}
                 with (
                     patch.object(loa_storage, "config_file_path", return_value=path),
                     patch.object(loa_storage, "ensure_skills_directory"),
                 ):
                     loa_storage.save_config(config)
-                    self.assertEqual(loa_storage.load_config()["temperature"], value)
+                    self.assertEqual(
+                        loa_storage.load_config()["model_usage"][config["model"]]["temperature"],
+                        value,
+                    )
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             config = deepcopy(state.config)
-            config["temperature"] = ""
+            config["model_usage"] = {
+                config["model"]: {"temperature": None},
+                "other-model": {"temperature": 0.3},
+            }
             with patch.object(loa_storage, "config_file_path", return_value=path):
                 loa_storage.save_config(config)
-                self.assertIsNone(json.loads(path.read_text())["temperature"])
+                self.assertIsNone(json.loads(path.read_text())["model_usage"][config["model"]]["temperature"])
+                self.assertEqual(json.loads(path.read_text())["model_usage"]["other-model"]["temperature"], 0.3)
                 for value in invalid_values:
                     invalid = deepcopy(config)
-                    invalid["temperature"] = value
+                    invalid["model_usage"][config["model"]]["temperature"] = value
                     with self.subTest(invalid_temperature=value), self.assertRaisesRegex(
                         ValueError, "Temperature"
                     ):
                         loa_storage.save_config(invalid)
                     with self.assertRaisesRegex(ValueError, "Temperature"):
-                        handler._save_settings({"model": state.config["model"], "temperature": value})
+                        handler._save_settings({
+                            "model": state.config["model"],
+                            "model_usage": {state.config["model"]: {"temperature": value}},
+                        })
+
+    def test_legacy_global_temperature_migrates_to_default_model(self):
+        config = loa_web.default_config()
+        config["model_usage"] = {
+            config["model"]: {"context_limit": 32000, "temperature": 0.4}
+        }
+        config["temperature"] = 1.2
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(config))
+            with (
+                patch.object(loa_storage, "config_file_path", return_value=path),
+                patch.object(loa_storage, "ensure_skills_directory"),
+            ):
+                loaded = loa_storage.load_config()
+            self.assertEqual(loaded["model_usage"][config["model"]]["temperature"], 0.4)
+            self.assertEqual(loaded["model_usage"][config["model"]]["context_limit"], 32000)
+            self.assertNotIn("temperature", json.loads(path.read_text()))
+
+        config["model_usage"] = {}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(config))
+            with (
+                patch.object(loa_storage, "config_file_path", return_value=path),
+                patch.object(loa_storage, "ensure_skills_directory"),
+            ):
+                loaded = loa_storage.load_config()
+            self.assertEqual(loaded["model_usage"][config["model"]]["temperature"], 1.2)
 
     def test_compaction_threshold_validation_and_default_migration(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -83,8 +83,20 @@ def validate_model_usage(value: object) -> None:
             or not isinstance(settings, dict)
         ):
             raise ValueError("Model usage settings must map model names to objects.")
-        if set(settings) - {"context_limit", "usd_per_million", "credits_per_million"}:
+        if set(settings) - {
+            "context_limit", "usd_per_million", "credits_per_million", "temperature",
+        }:
             raise ValueError(f"Unknown usage setting for model {model}.")
+        temperature = settings.get("temperature")
+        if temperature is not None and (
+            isinstance(temperature, bool)
+            or not isinstance(temperature, (int, float))
+            or not 0.0 <= temperature <= 2.0
+            or not math.isfinite(temperature)
+        ):
+            raise ValueError(
+                f"Temperature for model {model} must be null or a finite number between 0.0 and 2.0."
+            )
         limit = settings.get("context_limit", DEFAULT_CONTEXT_LIMIT)
         if not isinstance(limit, int) or isinstance(limit, bool) or not 0 < limit <= 2**63 - 1:
             raise ValueError(f"Context limit for model {model} must be a positive integer.")

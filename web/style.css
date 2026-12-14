@@ -1571,7 +1571,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   margin: 0;
   padding: 0;
 }
-.saved-model-row span {
+.saved-model-row > .model-name {
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
@@ -1579,6 +1579,23 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   font: .74rem var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.saved-model-temperature {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: .68rem;
+  white-space: nowrap;
+}
+.saved-model-temperature input {
+  width: 64px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 5px;
+  box-sizing: border-box;
+  font-size: .7rem;
 }
 .saved-model-row small { flex-shrink: 0; color: #94b9ed; font-size: .68rem; }
 .saved-model-row button { flex-shrink: 0; white-space: nowrap; }
@@ -1594,6 +1611,11 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .saved-model-add input { flex: 1; min-width: 0; margin: 0; }
 .saved-model-add button { flex-shrink: 0; white-space: nowrap; }
 .saved-models-section > p { margin-top: 5px; }
+@media (max-width: 420px) {
+  .saved-model-row { gap: .3rem; padding: 5px; }
+  .saved-model-temperature input { width: 52px; }
+  .saved-model-row button { padding-inline: 6px; }
+}
 .settings-tab-panel[data-settings-panel="general"] > label.menu-icons-option { margin: 2px 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .settings-tab-panel[data-settings-panel="about-me"] > label,

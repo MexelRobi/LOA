@@ -1534,7 +1534,11 @@ def _request_assistant_message(
         include_tools=tools_enabled and not plain_chat,
     )
     def request(parameters: dict[str, Any]) -> object:
-        temperature = config.get("temperature")
+        temperature = (
+            model_usage_settings.get("temperature")
+            if isinstance(model_usage_settings, dict)
+            else None
+        )
         if temperature is not None:
             options = dict(parameters.get("options", {}))
             options["temperature"] = float(temperature)

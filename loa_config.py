@@ -16,7 +16,6 @@ class AssistantConfig(TypedDict):
     model: str
     models: list[str]
     fast_model: str
-    temperature: float | None
     prompt: str
     ollama_host: str
     mcp_lazy_loading: bool
@@ -263,7 +262,6 @@ def default_config() -> AssistantConfig:
         "model": DEFAULT_MODEL,
         "models": [DEFAULT_MODEL],
         "fast_model": "",
-        "temperature": None,
         "prompt": DEFAULT_PROMPT,
         "ollama_host": default_ollama_host(),
         "mcp_lazy_loading": True,

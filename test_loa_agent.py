@@ -1189,13 +1189,36 @@ class StreamingChatTests(unittest.TestCase):
         client.chat.return_value = {"message": {"content": "Done."}}
         messages = [{"role": "user", "content": "Respond."}]
         with patch("loa_agent.build_system_prompt", return_value="system"):
-            config["temperature"] = None
+            config["model_usage"] = {"qwen2.5-coder:7b": {"temperature": None}}
             loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
             self.assertNotIn("options", client.chat.call_args.kwargs)
 
-            config["temperature"] = 0.7
+            config["model_usage"] = {"qwen2.5-coder:7b": {"temperature": 0.7}}
             loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
         self.assertEqual(client.chat.call_args.kwargs["options"], {"temperature": 0.7})
+
+    def test_chat_and_fast_steering_use_each_models_temperature(self):
+        config = loa_config.default_config()
+        chat_model = config["model"]
+        config["models"] = [chat_model, "fast-model"]
+        config["fast_model"] = "fast-model"
+        config["model_usage"] = {
+            chat_model: {"temperature": 0.9, "context_limit": 8192},
+            "fast-model": {"temperature": 0.3, "context_limit": 4096},
+        }
+        client = Mock()
+        client.chat.return_value = {"message": {"content": "Done."}}
+        messages = [{"role": "user", "content": "Respond."}]
+        with (
+            patch("loa_agent.ollama.Client", return_value=client),
+            patch("loa_agent.build_system_prompt", return_value="system"),
+        ):
+            loa_agent.get_steering_reply(config, messages)
+            self.assertEqual(client.chat.call_args.kwargs["model"], "fast-model")
+            self.assertEqual(client.chat.call_args.kwargs["options"], {"temperature": 0.3})
+            loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
+        self.assertEqual(client.chat.call_args.kwargs["model"], chat_model)
+        self.assertEqual(client.chat.call_args.kwargs["options"], {"temperature": 0.9})
 
     def test_compaction_counts_system_and_tool_call_arguments(self):
         messages = [

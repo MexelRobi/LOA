@@ -128,7 +128,6 @@ const elements = {
   savedModelId: document.querySelector("#saved-model-id"),
   addSavedModel: document.querySelector("#add-saved-model"),
   fastModel: document.querySelector("#fast-model"),
-  temperature: document.querySelector("#temperature"),
   ollamaHost: document.querySelector("#ollama-host"),
   modelUsage: document.querySelector("#model-usage"),
   contextCompactionThreshold: document.querySelector("#context-compaction-threshold"),
@@ -325,6 +324,7 @@ let settingsModelIds = [];
 let settingsDefaultModel = "";
 let activeChatModel = "";
 let currentChatProjectId = null;
+let settingsModelUsage = {};
 let selectedChatId = null;
 let hiddenChatsMode = false;
 let archivedChatsMode = false;
@@ -1435,6 +1435,41 @@ function syncSettingsTheme() {
   document.body.classList.toggle("theme-settings", !elements.settingsPanel.hidden);
 }
 
+function updateModelTemperature(modelUsage, model, inputValue, inputNumber) {
+  const temperature = inputValue === "" ? null : inputNumber;
+  if (temperature !== null
+      && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
+    throw new Error(`Temperature for ${model} must be between 0.0 and 2.0.`);
+  }
+  const settings = modelUsage[model] ?? {};
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    throw new Error(`Model usage settings for ${model} must be a JSON object.`);
+  }
+  if (temperature === null) {
+    delete settings.temperature;
+    if (Object.keys(settings).length) modelUsage[model] = settings;
+    else delete modelUsage[model];
+  } else {
+    settings.temperature = temperature;
+    modelUsage[model] = settings;
+  }
+}
+
+function syncModelTemperature(model, input) {
+  try {
+    const modelUsage = JSON.parse(elements.modelUsage.value || "{}");
+    if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
+      throw new Error("Model usage settings must be a JSON object.");
+    }
+    updateModelTemperature(modelUsage, model, input.value, input.valueAsNumber);
+    settingsModelUsage = modelUsage;
+    elements.modelUsage.value = JSON.stringify(modelUsage, null, 2);
+    setStatus(elements.settingsStatus, "");
+  } catch (error) {
+    setStatus(elements.settingsStatus, error.message);
+  }
+}
+
 function renderSavedModels() {
   elements.savedModelsList.replaceChildren();
   for (const model of settingsModelIds) {
@@ -1451,9 +1486,29 @@ function renderSavedModels() {
       renderSavedModels();
     });
     const name = document.createElement("span");
+    name.className = "model-name";
     name.textContent = model;
     name.title = model;
     row.append(radio, name);
+    const temperatureLabel = document.createElement("label");
+    temperatureLabel.className = "saved-model-temperature";
+    temperatureLabel.title = `Temperature for ${model}; leave blank to use the model default.`;
+    const temperatureText = document.createElement("span");
+    temperatureText.textContent = "Temp";
+    const temperature = document.createElement("input");
+    temperature.type = "number";
+    temperature.min = "0";
+    temperature.max = "2";
+    temperature.step = "0.1";
+    temperature.placeholder = "Default";
+    temperature.value = settingsModelUsage[model]?.temperature == null
+      ? ""
+      : String(settingsModelUsage[model].temperature);
+    temperature.dataset.modelTemperature = model;
+    temperature.setAttribute("aria-label", `Temperature for ${model}`);
+    temperature.addEventListener("change", () => syncModelTemperature(model, temperature));
+    temperatureLabel.append(temperatureText, temperature);
+    row.append(temperatureLabel);
     if (model === settingsDefaultModel) {
       const badge = document.createElement("small");
       badge.textContent = "Default";
@@ -1542,11 +1597,11 @@ function showSettings(config, isSetup, openPanel = true) {
   }
   elements.settingsHeading.textContent = isSetup ? "Set up your assistant" : "Assistant settings";
   elements.settingsClose.hidden = isSetup;
-  renderSavedModels();
   elements.fastModel.value = config.fast_model || "";
-  elements.temperature.value = config.temperature == null ? "" : String(config.temperature);
   elements.ollamaHost.value = config.ollama_host || defaultOllamaHost;
   elements.modelUsage.value = JSON.stringify(config.model_usage || {}, null, 2);
+  settingsModelUsage = JSON.parse(elements.modelUsage.value);
+  renderSavedModels();
   elements.contextCompactionThreshold.value = config.context_compaction_threshold_tokens;
   elements.mcpLazyLoading.checked = config.mcp_lazy_loading !== false;
   elements.menuIcons.checked = config.menu_icons === true;
@@ -4012,13 +4067,15 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     if (!Array.isArray(mcpServers)) {
       throw new Error("MCP server configuration must be a JSON array.");
     }
-    const temperature = elements.temperature.value === ""
-      ? null
-      : elements.temperature.valueAsNumber;
-    if (temperature !== null
-        && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
-      throw new Error("Temperature must be a number between 0.0 and 2.0.");
+    for (const input of elements.savedModelsList.querySelectorAll("[data-model-temperature]")) {
+      updateModelTemperature(
+        modelUsage,
+        input.dataset.modelTemperature,
+        input.value,
+        input.valueAsNumber,
+      );
     }
+    elements.modelUsage.value = JSON.stringify(modelUsage, null, 2);
     for (const server of mcpServers) {
       const toggle = [...elements.mcpControls.querySelectorAll("[data-server-name]")]
         .find((checkbox) => checkbox.dataset.serverName === server.name);
@@ -4034,7 +4091,6 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       model: settingsDefaultModel,
       models: settingsModelIds,
       fast_model: elements.fastModel.value,
-      temperature,
       ollama_host: elements.ollamaHost.value,
       image_gen: imageGenSettingsPayload(),
       mcp_servers: mcpServers,
@@ -4049,7 +4105,8 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     settingsModelIds = [...configuredModels];
     settingsDefaultModel = config.model || settingsDefaultModel;
     elements.fastModel.value = config.fast_model || "";
-    elements.temperature.value = config.temperature == null ? "" : String(config.temperature);
+    settingsModelUsage = config.model_usage || modelUsage;
+    elements.modelUsage.value = JSON.stringify(settingsModelUsage, null, 2);
     renderSavedModels();
     setAlwaysMenuIcons(elements.menuIcons.checked);
     renderSkillControls(config.skills || []);

@@ -6,7 +6,7 @@ The WebUI chat header shows reported chat tokens and the latest prompt's estimat
 
 In **Settings > General**, maintain a **Saved models** list and choose the default for new chats. The chat header's model selector changes the model for the active chat; that choice is saved with the conversation, while chats without an override follow the current default. Existing settings with only one `model` are migrated automatically into a one-item saved list. Model IDs may refer to local or cloud models available through the configured Ollama host. The optional **Fast model** setting routes short steering responses to a saved model; leave it set to **Same as chat model** to use the active chat's selected model instead. Main chat turns and context usage continue to use the chat model.
 
-The optional **Temperature** setting accepts values from 0.0 to 2.0. Leave it blank to omit the temperature option and let Ollama use the model's own default.
+Set **Temp** beside any saved model to configure its temperature independently (0.0 to 2.0). Leave it blank to omit the temperature option for that model and let Ollama use its own default. The former global temperature setting is migrated to the default model when loading existing settings.
 
 **Model context limits and rates (JSON)** maps exact model IDs to optional settings, so entries continue to work per model when switching chats. For example:
 
@@ -14,6 +14,7 @@ The optional **Temperature** setting accepts values from 0.0 to 2.0. Leave it bl
 {
   "example-model:latest": {
     "context_limit": 32768,
+    "temperature": 0.7,
     "usd_per_million": {"prompt": 2, "cached_prompt": 0.5, "completion": 8},
     "credits_per_million": {"prompt": 1, "cached_prompt": 0.25, "completion": 4}
   }
