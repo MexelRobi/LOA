@@ -185,11 +185,33 @@ const elements = {
   projectCreate: document.querySelector("#project-create"),
   projectStatus: document.querySelector("#project-status"),
   brainSearch: document.querySelector("#brain-search"),
+  brainProjectFilter: document.querySelector("#brain-project-filter"),
   brainEntries: document.querySelector("#brain-entries"),
   brainContent: document.querySelector("#brain-content"),
   brainCategory: document.querySelector("#brain-category"),
+  brainAddProject: document.querySelector("#brain-add-project"),
   brainAdd: document.querySelector("#brain-add"),
   brainStatus: document.querySelector("#brain-status"),
+  brainEntryDialog: document.querySelector("#brain-entry-dialog"),
+  brainEntryContent: document.querySelector("#brain-entry-content"),
+  brainEntryCategory: document.querySelector("#brain-entry-category"),
+  brainEntryProject: document.querySelector("#brain-entry-project"),
+  brainEntryId: document.querySelector("#brain-entry-id"),
+  brainEntryCreated: document.querySelector("#brain-entry-created"),
+  brainEntrySourceLabel: document.querySelector("#brain-entry-source-label"),
+  brainEntrySource: document.querySelector("#brain-entry-source"),
+  brainEntrySourceType: document.querySelector("#brain-entry-source-type"),
+  brainEntryChatLabel: document.querySelector("#brain-entry-chat-label"),
+  brainEntryChatId: document.querySelector("#brain-entry-chat-id"),
+  brainEntryMetadataLabel: document.querySelector("#brain-entry-metadata-label"),
+  brainEntryMetadata: document.querySelector("#brain-entry-metadata"),
+  brainEntryTokens: document.querySelector("#brain-entry-tokens"),
+  brainEntryRelated: document.querySelector("#brain-entry-related"),
+  brainEntryStatus: document.querySelector("#brain-entry-status"),
+  brainEntrySave: document.querySelector("#brain-entry-save"),
+  brainEntryDelete: document.querySelector("#brain-entry-delete"),
+  brainEntryClose: document.querySelector("#brain-entry-close"),
+  brainDialogClose: document.querySelector("#brain-dialog-close"),
   cronjobsList: document.querySelector("#cronjobs-list"),
   cronName: document.querySelector("#cron-name"),
   cronTriggerType: document.querySelector("#cron-trigger-type"),
@@ -310,6 +332,7 @@ let currentSkillStates = {};
 let currentSkillCommands = [];
 let editingSkillName = null;
 let projectEntries = [];
+let activeBrainEntryId = null;
 let activeWorkspaceProjectId = null;
 let savedChatEntries = [];
 let selectedChatFiles = [];
@@ -1842,28 +1865,132 @@ function renderBrainEntries(entries) {
     return;
   }
   for (const entry of entries) {
-    const row = document.createElement("article");
-    row.className = "memory-entry";
-    const text = document.createElement("div");
-    const content = document.createElement("strong");
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "brain-row";
+    row.dataset.brainEntry = entry.id;
+    const content = document.createElement("span");
+    content.className = "brain-row-content";
     content.textContent = entry.content;
-    const meta = document.createElement("small");
-    meta.textContent = `${entry.category} · ${entry.created_at.slice(0, 10)} · ${entry.source_type || "legacy"}${entry.project_id ? " · project-specific" : ""}`;
-    text.append(content, meta);
-    const details = document.createElement("button");
-    details.type = "button";
-    details.className = "quiet-button";
-    details.textContent = "Show source and links";
-    details.dataset.brainDetails = entry.id;
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "quiet-button danger-button always-icon-button";
-    remove.textContent = "Delete";
-    remove.dataset.deleteBrain = entry.id;
-    addButtonIcon(remove, menuIcons["chat-delete"], "Delete memory");
-    row.append(text, details, remove);
+    const meta = document.createElement("span");
+    meta.className = "brain-row-meta";
+    const category = document.createElement("span");
+    category.className = "brain-category-badge";
+    category.textContent = entry.category;
+    const project = document.createElement("span");
+    project.className = "brain-project-pill";
+    project.textContent = entry.project_id
+      ? projectEntries.find((item) => item.id === entry.project_id)?.name || "Project"
+      : "Global";
+    meta.append(category, project);
+    row.append(content, meta);
     elements.brainEntries.append(row);
   }
+}
+
+function renderBrainProjectOptions(select, preferredProjectId = null) {
+  const selectedProjectId = select.value;
+  select.replaceChildren();
+  const global = document.createElement("option");
+  global.value = "";
+  global.textContent = "Global (all chats)";
+  select.append(global);
+  for (const project of projectEntries) {
+    const option = document.createElement("option");
+    option.value = project.id;
+    option.textContent = project.name;
+    select.append(option);
+  }
+  const candidate = preferredProjectId !== null
+    ? preferredProjectId
+    : selectedProjectId;
+  select.value = projectEntries.some((project) => project.id === candidate)
+    ? candidate
+    : "";
+}
+
+function renderBrainProjectFilter() {
+  const selectedProjectId = elements.brainProjectFilter.value || "__all__";
+  elements.brainProjectFilter.replaceChildren();
+  for (const [value, label] of [
+    ["__all__", "All memories"],
+    ["__global__", "Global only"],
+  ]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    elements.brainProjectFilter.append(option);
+  }
+  for (const project of projectEntries) {
+    const option = document.createElement("option");
+    option.value = project.id;
+    option.textContent = project.name;
+    elements.brainProjectFilter.append(option);
+  }
+  elements.brainProjectFilter.value = selectedProjectId;
+  if (!elements.brainProjectFilter.value) elements.brainProjectFilter.value = "__all__";
+}
+
+async function loadBrainEntries() {
+  const parameters = new URLSearchParams({
+    q: elements.brainSearch.value,
+    project_id: elements.brainProjectFilter.value || "__all__",
+  });
+  const result = await api(`/api/brain?${parameters.toString()}`);
+  renderBrainEntries(result.entries || []);
+}
+
+async function openBrainEntry(entryId) {
+  const result = await api(`/api/brain?id=${encodeURIComponent(entryId)}`);
+  const { entry, links } = result;
+  activeBrainEntryId = entry.id;
+  elements.brainEntryContent.value = entry.content;
+  const standardCategories = ["fact", "preference", "routine", "goal", "project", "note"];
+  for (const option of [...elements.brainEntryCategory.options]) {
+    if (!standardCategories.includes(option.value)) option.remove();
+  }
+  if (!standardCategories.includes(entry.category)) {
+    const customCategory = document.createElement("option");
+    customCategory.value = entry.category;
+    customCategory.textContent = entry.category;
+    elements.brainEntryCategory.append(customCategory);
+  }
+  elements.brainEntryCategory.value = entry.category;
+  renderBrainProjectOptions(elements.brainEntryProject, entry.project_id || "");
+  elements.brainEntryId.textContent = entry.id;
+  elements.brainEntryCreated.textContent = entry.created_at;
+  elements.brainEntrySourceLabel.hidden = !entry.source;
+  elements.brainEntrySource.hidden = !entry.source;
+  elements.brainEntrySource.textContent = entry.source || "";
+  elements.brainEntrySourceType.textContent = entry.source_type || "Legacy";
+  elements.brainEntryChatLabel.hidden = !entry.source_chat_id;
+  elements.brainEntryChatId.hidden = !entry.source_chat_id;
+  elements.brainEntryChatId.textContent = entry.source_chat_id || "";
+  const hasMetadata = entry.source_metadata
+    && Object.keys(entry.source_metadata).length > 0;
+  elements.brainEntryMetadataLabel.hidden = !hasMetadata;
+  elements.brainEntryMetadata.parentElement.hidden = !hasMetadata;
+  elements.brainEntryMetadata.textContent = hasMetadata
+    ? JSON.stringify(entry.source_metadata, null, 2)
+    : "";
+  elements.brainEntryTokens.textContent = JSON.stringify(entry.tokens || [], null, 2);
+  elements.brainEntryRelated.replaceChildren();
+  if (!links.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "No related memories.";
+    elements.brainEntryRelated.append(empty);
+  } else {
+    for (const link of links) {
+      const item = document.createElement("li");
+      const terms = link.link_metadata?.shared_terms || [];
+      item.textContent = `${link.relationship}: ${link.entry.content}`
+        + (terms.length ? ` (shared terms: ${terms.join(", ")})` : "");
+      elements.brainEntryRelated.append(item);
+    }
+  }
+  setStatus(elements.brainEntryStatus, "");
+  elements.brainEntryDialog.showModal();
+  elements.brainEntryContent.focus();
 }
 
 function renderProjects(projects, preferredProjectId = null) {
@@ -1892,6 +2019,9 @@ function renderProjects(projects, preferredProjectId = null) {
   elements.projectName.value = project?.name || "";
   elements.projectDirectory.value = project?.directory || "";
   elements.projectDescription.value = project?.description || "";
+  renderBrainProjectOptions(elements.brainAddProject, currentChatProjectId || "");
+  renderBrainProjectOptions(elements.brainEntryProject);
+  renderBrainProjectFilter();
   elements.projectAssignChat.disabled = !activeChatId || readOnlyChat;
   elements.projectUpdate.disabled = !elements.projectSelection.value;
   elements.projectDelete.disabled = !elements.projectSelection.value;
@@ -3419,8 +3549,15 @@ elements.projectDelete.addEventListener("click", async () => {
 
 elements.brainSearch.addEventListener("input", async () => {
   try {
-    const result = await api(`/api/brain?q=${encodeURIComponent(elements.brainSearch.value)}`);
-    renderBrainEntries(result.entries || []);
+    await loadBrainEntries();
+  } catch (error) {
+    setStatus(elements.brainStatus, error.message);
+  }
+});
+
+elements.brainProjectFilter.addEventListener("change", async () => {
+  try {
+    await loadBrainEntries();
   } catch (error) {
     setStatus(elements.brainStatus, error.message);
   }
@@ -3433,9 +3570,10 @@ elements.brainAdd.addEventListener("click", async () => {
       action: "add",
       content: elements.brainContent.value,
       category: elements.brainCategory.value || "fact",
+      project_id: elements.brainAddProject.value || null,
     });
     elements.brainContent.value = "";
-    renderBrainEntries(result.entries || []);
+    await loadBrainEntries();
     setStatus(elements.brainStatus, "Memory saved locally.");
   } catch (error) {
     setStatus(elements.brainStatus, error.message);
@@ -3443,55 +3581,62 @@ elements.brainAdd.addEventListener("click", async () => {
 });
 
 elements.brainEntries.addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-delete-brain]");
-  const detailsButton = event.target.closest("[data-brain-details]");
-  if (detailsButton) {
-    try {
-      const result = await api(`/api/brain?id=${encodeURIComponent(detailsButton.dataset.brainDetails)}`);
-      const { entry, links } = result;
-      const source = entry.source_type || "Unknown";
-      const lines = [
-        `Created: ${entry.created_at}`,
-        `Source: ${source}`,
-      ];
-      if (entry.source_chat_id) lines.push(`Source chat ID: ${entry.source_chat_id}`);
-      if (entry.project_id) lines.push(`Project ID: ${entry.project_id}`);
-      if (entry.source_metadata && Object.keys(entry.source_metadata).length) {
-        lines.push(`Source details: ${JSON.stringify(entry.source_metadata)}`);
-      }
-      if (!links.length) {
-        lines.push("Related memories: none");
-      } else {
-        lines.push("Related memories:");
-        for (const link of links) {
-          const sharedTerms = link.link_metadata?.shared_terms || [];
-          const reason = sharedTerms.length ? ` — shared terms: ${sharedTerms.join(", ")}` : "";
-          lines.push(`- [${link.relationship}] ${link.entry.content}${reason}`);
-        }
-      }
-      const details = document.createElement("small");
-      details.className = "memory-details";
-      details.textContent = lines.join("\n");
-      const row = detailsButton.closest(".memory-entry");
-      const existing = row.querySelector(".memory-details");
-      if (existing) existing.remove();
-      row.append(details);
-    } catch (error) {
-      setStatus(elements.brainStatus, error.message);
-    }
-    return;
-  }
-  if (!button) {
-    return;
-  }
+  const row = event.target.closest("[data-brain-entry]");
+  if (!row) return;
   try {
-    const result = await api("/api/brain", { action: "delete", id: button.dataset.deleteBrain });
-    renderBrainEntries(result.entries || []);
-    setStatus(elements.brainStatus, "Memory deleted.");
+    await openBrainEntry(row.dataset.brainEntry);
   } catch (error) {
     setStatus(elements.brainStatus, error.message);
   }
 });
+
+async function saveBrainEntry() {
+  if (!activeBrainEntryId) return;
+  setStatus(elements.brainEntryStatus, "Saving changes...");
+  try {
+    await api("/api/brain", {
+      action: "update",
+      id: activeBrainEntryId,
+      content: elements.brainEntryContent.value,
+      category: elements.brainEntryCategory.value,
+      project_id: elements.brainEntryProject.value || null,
+    });
+    await loadBrainEntries();
+    elements.brainEntryDialog.close();
+    activeBrainEntryId = null;
+    setStatus(elements.brainStatus, "Memory updated.");
+  } catch (error) {
+    setStatus(elements.brainEntryStatus, error.message);
+  }
+}
+
+elements.brainEntrySave.addEventListener("click", saveBrainEntry);
+elements.brainEntryContent.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    event.preventDefault();
+    void saveBrainEntry();
+  }
+});
+elements.brainEntryDelete.addEventListener("click", async () => {
+  if (!activeBrainEntryId || !window.confirm("Delete this memory? This cannot be undone.")) {
+    return;
+  }
+  try {
+    await api("/api/brain", { action: "delete", id: activeBrainEntryId });
+    await loadBrainEntries();
+    elements.brainEntryDialog.close();
+    activeBrainEntryId = null;
+    setStatus(elements.brainStatus, "Memory deleted.");
+  } catch (error) {
+    setStatus(elements.brainEntryStatus, error.message);
+  }
+});
+for (const button of [elements.brainEntryClose, elements.brainDialogClose]) {
+  button.addEventListener("click", () => {
+    elements.brainEntryDialog.close();
+    activeBrainEntryId = null;
+  });
+}
 
 elements.cronSave.addEventListener("click", async () => {
   const editing = Boolean(editingCronJobId);

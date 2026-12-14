@@ -267,13 +267,31 @@
         <section class="settings-tab-panel" data-settings-panel="brain" hidden>
           <h3>Brain / Memory</h3>
           <p>Local weighted-token search with explainable links. Entries stay on this device.</p>
-          <label for="brain-search">Search memories</label>
-          <input id="brain-search" autocomplete="off" placeholder="Search facts and tokens">
+          <div class="brain-controls">
+            <label class="sr-only" for="brain-search">Search memories</label>
+            <input id="brain-search" autocomplete="off" placeholder="Search facts and tokens">
+            <label class="sr-only" for="brain-project-filter">Filter memories by project</label>
+            <select id="brain-project-filter" aria-label="Filter memories by project">
+              <option value="__all__">All memories</option>
+              <option value="__global__">Global only</option>
+            </select>
+          </div>
           <div id="brain-entries" class="memory-list"></div>
           <label for="brain-content">Add a memory</label>
           <textarea id="brain-content" rows="3" placeholder="A durable fact or preference"></textarea>
           <label for="brain-category">Category</label>
-          <input id="brain-category" value="fact" autocomplete="off">
+          <select id="brain-category">
+            <option value="fact">fact</option>
+            <option value="preference">preference</option>
+            <option value="routine">routine</option>
+            <option value="goal">goal</option>
+            <option value="project">project</option>
+            <option value="note">note</option>
+          </select>
+          <label for="brain-add-project">Project</label>
+          <select id="brain-add-project">
+            <option value="">Global (all chats)</option>
+          </select>
           <button id="brain-add" class="primary-button" type="button">Add memory</button>
           <p id="brain-status" class="status" aria-live="polite"></p>
         </section>
@@ -649,6 +667,49 @@
   <dialog id="image-lightbox" class="image-lightbox" aria-label="Generated image preview">
     <button id="image-lightbox-close" class="quiet-button" type="button">Close</button>
     <img id="image-lightbox-image" alt="Generated image preview">
+  </dialog>
+  <dialog id="brain-entry-dialog" class="brain-entry-dialog" aria-labelledby="brain-entry-heading">
+    <div class="brain-dialog-content">
+      <div class="dialog-heading">
+        <h2 id="brain-entry-heading">Memory details</h2>
+        <button id="brain-dialog-close" class="quiet-button dialog-close" type="button">Close</button>
+      </div>
+      <label for="brain-entry-content">Content</label>
+      <textarea id="brain-entry-content" rows="5"></textarea>
+      <label for="brain-entry-category">Category</label>
+      <select id="brain-entry-category">
+        <option value="fact">fact</option>
+        <option value="preference">preference</option>
+        <option value="routine">routine</option>
+        <option value="goal">goal</option>
+        <option value="project">project</option>
+        <option value="note">note</option>
+      </select>
+      <label for="brain-entry-project">Project</label>
+      <select id="brain-entry-project">
+        <option value="">Global (all chats)</option>
+      </select>
+      <section class="brain-readonly-section" aria-label="Memory metadata">
+        <h3>Metadata</h3>
+        <dl>
+          <dt>Entry ID</dt><dd id="brain-entry-id"></dd>
+          <dt>Created at</dt><dd id="brain-entry-created"></dd>
+          <dt id="brain-entry-source-label">Source</dt><dd id="brain-entry-source"></dd>
+          <dt>Source type</dt><dd id="brain-entry-source-type"></dd>
+          <dt id="brain-entry-chat-label">Source chat ID</dt><dd id="brain-entry-chat-id"></dd>
+          <dt id="brain-entry-metadata-label">Source metadata</dt><dd><pre id="brain-entry-metadata"></pre></dd>
+          <dt>Tokens</dt><dd><pre id="brain-entry-tokens"></pre></dd>
+        </dl>
+        <h3>Related memories</h3>
+        <ul id="brain-entry-related"></ul>
+      </section>
+      <p id="brain-entry-status" class="status" aria-live="polite"></p>
+      <div class="brain-dialog-actions">
+        <button id="brain-entry-save" class="primary-button" type="button">Save changes</button>
+        <button id="brain-entry-delete" class="quiet-button danger-button" type="button">Delete memory</button>
+        <button id="brain-entry-close" class="quiet-button" type="button">Close</button>
+      </div>
+    </div>
   </dialog>
 </body>
 </html>

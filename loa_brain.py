@@ -332,6 +332,88 @@ def get_brain_entry(entry_id: str) -> dict[str, Any]:
     return _entry_from_row(row)
 
 
+def update_brain_entry(
+    entry_id: str,
+    *,
+    content: str | None = None,
+    category: str | None = None,
+    project_id: str | None = ...,
+) -> dict[str, Any]:
+    _validate_entry_id(entry_id)
+    if content is not None:
+        if not isinstance(content, str):
+            raise ValueError("Brain entry content must be text.")
+        content = content.strip()
+        if not content or len(content) > 4000:
+            raise ValueError("Brain entries must contain 1 to 4,000 characters.")
+    if category is not None:
+        if not isinstance(category, str):
+            raise ValueError("Brain entry category must be text.")
+        category = category.strip().lower()
+        if not category or len(category) > 40:
+            raise ValueError("Brain entry category must contain 1 to 40 characters.")
+    if project_id is not ...:
+        project_id = _validate_optional_text(project_id, "project id", 100)
+        if project_id is not None:
+            from loa_projects import get_project
+
+            get_project(project_id)
+    try:
+        with _managed_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM brain_entries WHERE id = ?", (entry_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"Brain entry {entry_id} was not found.")
+            entry = _entry_from_row(row)
+            updated_content = content if content is not None else entry["content"]
+            updated_category = category if category is not None else entry["category"]
+            updated_project_id = (
+                project_id if project_id is not ... else entry["project_id"]
+            )
+            tokens = (
+                weighted_tokens(updated_content)
+                if content is not None
+                else entry["tokens"]
+            )
+            connection.execute(
+                """UPDATE brain_entries
+                   SET content = ?, category = ?, tokens = ?, project_id = ?
+                   WHERE id = ?""",
+                (
+                    updated_content,
+                    updated_category,
+                    json.dumps(tokens, ensure_ascii=False),
+                    updated_project_id,
+                    entry_id,
+                ),
+            )
+            if content is not None or category is not None:
+                connection.execute(
+                    "DELETE FROM brain_search WHERE entry_id = ?", (entry_id,)
+                )
+                connection.execute(
+                    "INSERT INTO brain_search(entry_id, content, tokens, category) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        entry_id,
+                        updated_content,
+                        " ".join(item["token"] for item in tokens),
+                        updated_category,
+                    ),
+                )
+    except sqlite3.Error as error:
+        raise RuntimeError(f"Could not update Brain entry {entry_id}: {error}") from error
+    return {
+        **entry,
+        "content": updated_content,
+        "category": updated_category,
+        "tokens": tokens,
+        "project_id": updated_project_id,
+    }
+
+
 def delete_brain_entry(
     entry_id: str, *, expected_content: str | None = None,
     expected_category: str | None = None,

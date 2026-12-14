@@ -1422,6 +1422,31 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .projects-list,
 .saved-chats { display: grid; gap: 8px; margin: 8px 0; }
 .memory-list { max-height: 40vh; overflow: auto; }
+.brain-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 220px); gap: 8px; }
+.brain-controls input { min-width: 0; }
+.memory-list:has(.brain-row) { gap: 4px; }
+.brain-row {
+  display: flex;
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--control-bg);
+  color: inherit;
+  text-align: left;
+}
+.brain-row:hover:not(:disabled) { border-color: var(--accent); background: var(--surface); }
+.brain-row-content { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brain-row-meta { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.brain-category-badge,
+.brain-project-pill { max-width: 150px; overflow: hidden; padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: .68rem; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
+.brain-category-badge { border-color: var(--accent); color: var(--accent); }
+.brain-project-pill { color: var(--muted); }
 .memory-entry,
 .project-card,
 .extension-toggle,
@@ -1439,7 +1464,6 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .memory-entry > div:first-child { display: grid; flex: 1 1 100%; gap: 4px; }
 .memory-entry small,
 .memory-entry p { color: var(--muted); }
-.memory-details { flex: 1 1 100%; white-space: pre-wrap; }
 .cron-one-time-badge,
 .cron-trigger-badge { width: fit-content; padding: 3px 7px; border: 1px solid var(--border-strong); border-radius: 999px; color: #b8d5ff; font-size: .67rem; font-weight: 600; }
 .cron-one-time-badge { border-color: #6b5b32; color: #ead18a; }
@@ -1480,6 +1504,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .settings-panel details[open] > summary::after { transform: rotate(225deg) translate(-2px, -1px); }
 .settings-tab-panel[data-settings-panel="general"] > p + label { margin-top: 8px; }
 .settings-tab-panel[data-settings-panel="general"] > label.menu-icons-option { margin: 2px 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .settings-tab-panel[data-settings-panel="about-me"] > label,
 .settings-tab-panel[data-settings-panel="projects"] > label,
 .settings-tab-panel[data-settings-panel="brain"] > label,
@@ -1571,6 +1596,23 @@ dialog::backdrop { background: rgb(5 9 16 / 78%); }
 dialog form { display: grid; gap: 9px; }
 dialog h2 { margin-top: 0; font-size: 1rem; }
 dialog label { color: #c7d1df; font-size: .8rem; }
+.brain-entry-dialog {
+  width: min(680px, calc(100% - 32px));
+  max-width: 680px;
+  max-height: 90vh;
+  padding: 18px;
+  overflow: auto;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 35%);
+}
+.brain-dialog-content { display: grid; gap: 9px; }
+.brain-readonly-section { padding-top: 10px; border-top: 1px solid var(--border); }
+.brain-readonly-section h3 { margin: 8px 0; font-size: .86rem; }
+.brain-readonly-section dl { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: .76rem; }
+.brain-readonly-section dt { color: var(--muted); }
+.brain-readonly-section dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.brain-readonly-section pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.brain-readonly-section ul { display: grid; gap: 6px; margin: 0; padding-left: 20px; font-size: .76rem; }
+.brain-dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 4px; }
 
 .project-workspace {
   min-width: 0;

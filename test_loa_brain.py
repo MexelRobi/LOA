@@ -171,6 +171,37 @@ class BrainSearchTests(unittest.TestCase):
         loa_brain.delete_brain_entry(entry["id"])
         self.assertEqual(loa_brain.search_brain("legacy caller"), [])
 
+    def test_update_brain_entry_refreshes_content_category_tokens_and_search(self):
+        entry = loa_brain.add_brain_entry("Original violet telescope fact")
+        with patch("loa_projects.get_project", return_value={"id": "project-a"}):
+            updated = loa_brain.update_brain_entry(
+                entry["id"],
+                content="Updated amber observatory preference",
+                category="Preference",
+                project_id="project-a",
+            )
+
+        self.assertEqual(updated["content"], "Updated amber observatory preference")
+        self.assertEqual(updated["category"], "preference")
+        self.assertEqual(updated["project_id"], "project-a")
+        self.assertIn("amber", {item["token"] for item in updated["tokens"]})
+        self.assertEqual(loa_brain.get_brain_entry(entry["id"]), updated)
+        self.assertEqual(loa_brain.search_brain("violet telescope"), [])
+        self.assertEqual(loa_brain.search_brain("amber observatory")[0]["id"], entry["id"])
+
+    def test_update_brain_entry_rejects_empty_fields_and_unknown_projects(self):
+        entry = loa_brain.add_brain_entry("A valid saved fact")
+        with self.assertRaisesRegex(ValueError, "1 to 4,000"):
+            loa_brain.update_brain_entry(entry["id"], content="  ")
+        with self.assertRaisesRegex(ValueError, "1 to 40"):
+            loa_brain.update_brain_entry(entry["id"], category=" ")
+        with patch(
+            "loa_projects.get_project",
+            side_effect=ValueError("Project unknown was not found."),
+        ):
+            with self.assertRaisesRegex(ValueError, "not found"):
+                loa_brain.update_brain_entry(entry["id"], project_id="unknown")
+
     def test_empty_and_whitespace_queries_list_recent_entries(self):
         first = loa_brain.add_brain_entry("First saved fact")
         second = loa_brain.add_brain_entry("Second saved fact")

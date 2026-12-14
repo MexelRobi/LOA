@@ -780,6 +780,125 @@ class ProjectSpaceRoutesTests(unittest.TestCase):
         self.assertIsNone(loa_web.get_active_project())
 
 
+class BrainRoutesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.config_path = Path(self.temp_dir.name) / "config.json"
+        self.path_patcher = patch(
+            "loa_storage.config_file_path", return_value=self.config_path
+        )
+        self.path_patcher.start()
+        self.state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)
+        self.server = loa_web.LoaHTTPServer(
+            ("127.0.0.1", 0), loa_web.LoaRequestHandler, self.state
+        )
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+        self.connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_address[1], timeout=5
+        )
+
+    def tearDown(self):
+        self.connection.close()
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+        self.path_patcher.stop()
+        self.temp_dir.cleanup()
+
+    def _post(self, payload):
+        self.connection.request(
+            "POST",
+            "/api/brain",
+            json.dumps(payload),
+            {"Content-Type": "application/json"},
+        )
+        response = self.connection.getresponse()
+        return response.status, json.loads(response.read())
+
+    def _get(self, path):
+        self.connection.request("GET", path)
+        response = self.connection.getresponse()
+        return response.status, json.loads(response.read())
+
+    def test_brain_update_and_project_filtering_routes(self):
+        with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True):
+            _, first_project_result = self._project("First")
+            _, second_project_result = self._project("Second")
+            first_project_id = first_project_result["project"]["id"]
+            second_project_id = second_project_result["project"]["id"]
+
+            _, global_result = self._post({
+                "action": "add",
+                "content": "Global route memory",
+                "project_id": None,
+            })
+            _, first_result = self._post({
+                "action": "add",
+                "content": "First project route memory",
+                "project_id": first_project_id,
+            })
+            _, second_result = self._post({
+                "action": "add",
+                "content": "Second project route memory",
+                "project_id": second_project_id,
+            })
+
+            status, all_entries = self._get("/api/brain?project_id=__all__")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(all_entries["entries"]), 3)
+            _, global_entries = self._get("/api/brain?project_id=__global__")
+            self.assertEqual(
+                [entry["id"] for entry in global_entries["entries"]],
+                [global_result["entry"]["id"]],
+            )
+            _, first_entries = self._get(
+                f"/api/brain?project_id={first_project_id}"
+            )
+            self.assertEqual(
+                [entry["id"] for entry in first_entries["entries"]],
+                [first_result["entry"]["id"]],
+            )
+
+            status, updated = self._post({
+                "action": "update",
+                "id": first_result["entry"]["id"],
+                "content": "Revised project route memory",
+                "category": "routine",
+                "project_id": second_project_id,
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(updated["entry"]["content"], "Revised project route memory")
+            self.assertEqual(updated["entry"]["category"], "routine")
+            self.assertEqual(updated["entry"]["project_id"], second_project_id)
+            self.assertEqual(len(updated["entries"]), 3)
+
+            _, first_entries_after_update = self._get(
+                f"/api/brain?project_id={first_project_id}"
+            )
+            _, second_entries_after_update = self._get(
+                f"/api/brain?project_id={second_project_id}"
+            )
+            self.assertNotIn(
+                first_result["entry"]["id"],
+                {entry["id"] for entry in first_entries_after_update["entries"]},
+            )
+            self.assertIn(
+                first_result["entry"]["id"],
+                {entry["id"] for entry in second_entries_after_update["entries"]},
+            )
+
+    def _project(self, name):
+        self.connection.request(
+            "POST",
+            "/api/projects",
+            json.dumps({"action": "create", "name": name}),
+            {"Content-Type": "application/json"},
+        )
+        response = self.connection.getresponse()
+        return response.status, json.loads(response.read())
+
+
 class ImageProgressTests(unittest.TestCase):
     def test_progress_endpoint_bypasses_the_chat_request_lock(self):
         state = loa_web.WebChatState(loa_web.default_config())

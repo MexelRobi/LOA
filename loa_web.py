@@ -62,6 +62,7 @@ from loa_brain import (
     list_brain_entries,
     load_about_me,
     save_about_me,
+    update_brain_entry,
 )
 from loa_cron import (
     create_cron_job,
@@ -601,11 +602,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(self._session_snapshot(session))
             elif path == "/api/config":
                 state = self.server.state
-                brain_project_id = (
-                    state.session.get("project_id")
-                    if state.session is not None
-                    else (get_active_project() or {}).get("id")
-                )
                 self._send_json(
                     {
                         "name": state.config["name"],
@@ -633,9 +629,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                             if state.session is not None
                             else None
                         ),
-                        "brain_entries": list_brain_entries(
-                            project_id=brain_project_id
-                        ),
+                        "brain_entries": list_brain_entries(),
                         "projects": list_projects(),
                         "active_project": get_active_project(),
                         "cron_jobs": list_cron_jobs(),
@@ -689,16 +683,31 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     })
                 else:
                     query_text = query.get("q", [""])[0].strip()
-                    state = self.server.state
-                    current_project_id = (
-                        state.session.get("project_id")
-                        if state.session is not None
-                        else (get_active_project() or {}).get("id")
-                    )
-                    self._send_json({
-                        "entries": list_brain_entries(
+                    selected_project = query.get("project_id", [None])[0]
+                    if selected_project == "__all__":
+                        entries = list_brain_entries(query_text, limit=None)
+                    elif selected_project == "__global__":
+                        entries = [
+                            entry for entry in list_brain_entries(query_text, limit=None)
+                            if entry["project_id"] is None
+                        ]
+                    elif selected_project:
+                        entries = [
+                            entry for entry in list_brain_entries(query_text, limit=None)
+                            if entry["project_id"] == selected_project
+                        ]
+                    else:
+                        state = self.server.state
+                        current_project_id = (
+                            state.session.get("project_id")
+                            if state.session is not None
+                            else (get_active_project() or {}).get("id")
+                        )
+                        entries = list_brain_entries(
                             query_text, project_id=current_project_id
                         )
+                    self._send_json({
+                        "entries": entries
                     })
             elif path == "/api/projects":
                 self._send_json({
@@ -1344,11 +1353,18 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(content, str) or not isinstance(category, str):
                 raise ValueError("Brain entry content and category must be text.")
             state = self.server.state
-            project_id = (
-                state.session.get("project_id")
-                if state.session is not None
-                else (get_active_project() or {}).get("id")
-            )
+            if "project_id" in payload:
+                project_id = payload["project_id"]
+                if project_id is not None and not isinstance(project_id, str):
+                    raise ValueError("Brain entry project id must be text or null.")
+                if project_id is not None:
+                    get_project(project_id)
+            else:
+                project_id = (
+                    state.session.get("project_id")
+                    if state.session is not None
+                    else (get_active_project() or {}).get("id")
+                )
             entry = add_brain_entry(
                 content,
                 category,
@@ -1361,21 +1377,37 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "ok": True,
                 "entry": entry,
-                "entries": list_brain_entries(project_id=project_id),
+                "entries": list_brain_entries(),
+            })
+        elif operation == "update":
+            entry_id = payload.get("id")
+            if not isinstance(entry_id, str):
+                raise ValueError("Brain entry id is required.")
+            updates: dict[str, Any] = {}
+            for key in ("content", "category"):
+                if key in payload:
+                    if not isinstance(payload[key], str):
+                        raise ValueError(f"Brain entry {key} must be text.")
+                    updates[key] = payload[key]
+            if "project_id" in payload:
+                project_id = payload["project_id"]
+                if project_id is not None and not isinstance(project_id, str):
+                    raise ValueError("Brain entry project id must be text or null.")
+                updates["project_id"] = project_id
+            entry = update_brain_entry(entry_id, **updates)
+            self._send_json({
+                "ok": True,
+                "entry": entry,
+                "entries": list_brain_entries(),
             })
         elif operation == "delete":
             entry_id = payload.get("id")
             if not isinstance(entry_id, str):
                 raise ValueError("Brain entry id is required.")
             delete_brain_entry(entry_id)
-            project_id = (
-                self.server.state.session.get("project_id")
-                if self.server.state.session is not None
-                else (get_active_project() or {}).get("id")
-            )
             self._send_json({
                 "ok": True,
-                "entries": list_brain_entries(project_id=project_id),
+                "entries": list_brain_entries(),
             })
         elif operation == "search":
             query = payload.get("query", "")
