@@ -414,7 +414,11 @@ function addButtonIcon(button, path, accessibleLabel = button.getAttribute("aria
   setMenuLabel(button, label);
   button.classList.add("icon-button");
   button.setAttribute("aria-label", accessibleLabel);
-  button.title = accessibleLabel;
+  if (button.matches(".settings-tab")) {
+    button.removeAttribute("title");
+  } else {
+    button.title = accessibleLabel;
+  }
 }
 
 for (const button of document.querySelectorAll("button")) {
