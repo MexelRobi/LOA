@@ -26,6 +26,127 @@ import loa_agent
 import loa_storage
 
 
+class ChatActivationPersistenceTests(unittest.TestCase):
+    def test_open_only_persists_when_the_system_prompt_changes(self):
+        state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)
+        chat = loa_storage.new_chat_session()
+        chat["messages"] = [
+            {"role": "system", "content": "Current system prompt"},
+            {"role": "user", "content": "Keep this chat"},
+        ]
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+
+        with (
+            patch.object(loa_web, "build_system_prompt", return_value="Current system prompt"),
+            patch.object(loa_web, "save_chat_session") as save,
+        ):
+            handler._activate_chat(chat)
+            save.assert_not_called()
+
+            chat["messages"][0]["content"] = "Outdated system prompt"
+            handler._activate_chat(chat)
+            save.assert_called_once()
+            self.assertEqual(chat["messages"][0]["content"], "Current system prompt")
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for the focus-mode DOM test.")
+class FocusModeDomTests(unittest.TestCase):
+    def test_busy_mode_scopes_the_indicator_and_hides_nonessential_chrome(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const css = fs.readFileSync("web/style.css", "utf8");
+const html = fs.readFileSync("web/index.html", "utf8");
+class Element {
+  constructor() {
+    this.children = []; this.attributes = {}; this.className = ""; this.hidden = false;
+    this.classList = {toggle() {}};
+  }
+  append(child) { child.parent = this; this.children.push(child); }
+  remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
+  querySelector(selector) {
+    return this.children.find(child => `.${child.className}` === selector) || null;
+  }
+  setAttribute(name, value) { this.attributes[name] = value; }
+}
+const messages = new Element();
+const classNames = new Set();
+const elements = {
+  messages,
+  connectionStatus: new Element(),
+  sendButton: new Element(),
+  messageInput: new Element(),
+  chatFiles: new Element(),
+  addFileButton: new Element(),
+  clearChatFiles: new Element(),
+  homeToggle: new Element(),
+  settingsToggle: new Element(),
+  chatsToggle: new Element(),
+  logoutButton: new Element(),
+  steerButton: new Element(),
+  pausedControls: new Element(),
+  breakLoopButton: new Element(),
+};
+const document = {
+  body: {classList: {toggle(name, active) {
+    if (active) classNames.add(name); else classNames.delete(name);
+  }}},
+  createElement() { return new Element(); },
+};
+const indicatorSource = source.slice(
+  source.indexOf("function syncThinkingIndicator()"),
+  source.indexOf("function escapeHTML(")
+);
+const busySource = source.slice(
+  source.indexOf("function setBusy("),
+  source.indexOf("function renderQueue(")
+);
+const controller = new Function("document", "elements", "configured", "commandPending",
+  "setBreakLoopVisible", `
+    let chatBusy = false, assistantStreaming = false, chatPaused = false;
+    ${indicatorSource}
+    ${busySource}
+    return {
+      setBusy,
+      syncThinkingIndicator,
+      setStreaming(value) { assistantStreaming = value; }
+    };
+  `)(document, elements, true, false, () => {});
+controller.setBusy(true);
+assert(classNames.has("chat-responding"));
+let indicator = messages.querySelector(".thinking-indicator");
+assert(indicator);
+assert.equal(indicator.parent, messages);
+assert.equal(indicator.children[0].className, "thinking-dot");
+controller.setStreaming(true);
+controller.syncThinkingIndicator();
+assert.equal(messages.querySelector(".thinking-indicator"), null);
+controller.setStreaming(false);
+controller.syncThinkingIndicator();
+assert(messages.querySelector(".thinking-indicator"));
+controller.setBusy(false);
+assert(!classNames.has("chat-responding"));
+assert.equal(messages.querySelector(".thinking-indicator"), null);
+
+assert(css.includes("body.chat-responding .workspace-sidebar { display: none !important; }"));
+assert(css.includes("grid-column: 1 / -1"));
+assert(css.includes("body.chat-responding .chat-topbar-info > :not(.usage-popover)"));
+assert(css.includes("body.chat-responding .chat-topbar-actions"));
+assert(css.includes("body.chat-responding #connection-status"));
+const mobileRules = css.slice(css.indexOf("@media (max-width: 768px), (pointer: coarse)"));
+assert(mobileRules.includes("input,") && mobileRules.includes("textarea,"));
+assert(mobileRules.includes("select,") && mobileRules.includes("#message-input"));
+assert(mobileRules.includes("font-size: 16px;"));
+assert(html.includes('<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'));
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ChatTelemetryTests(unittest.TestCase):
     def test_tool_call_text_and_usage_are_visible_in_transcript(self):
         messages = [{

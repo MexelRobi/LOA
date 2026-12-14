@@ -226,7 +226,7 @@ def _chat_usage(messages: list[dict[str, Any]]) -> dict[str, Any]:
     return {key: value if found and complete[key] else None for key, value in totals.items()}
 
 
-def _save_active_chat(state: WebChatState) -> None:
+def _save_active_chat(state: WebChatState, *, skip_if_unchanged: bool = False) -> None:
     with state.lock:
         if state.session is None:
             return
@@ -257,6 +257,8 @@ def _save_active_chat(state: WebChatState) -> None:
                         "content": "The tool result was unavailable when this chat was saved.",
                     })
             messages.extend(pending)
+        if skip_if_unchanged and messages == state.session["messages"]:
+            return
         state.session["messages"] = messages
         save_chat_session(state.session)
 
@@ -1946,7 +1948,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             else None
         )
         if persist and not state.chat_operations.get(session["id"], {}).get("running"):
-            _save_active_chat(state)
+            _save_active_chat(state, skip_if_unchanged=True)
 
     def _deactivate_chat(self) -> None:
         state = self.server.state

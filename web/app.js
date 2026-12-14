@@ -312,6 +312,7 @@ let shellSessionActionInFlight = false;
 let shellSessionBulkActionInFlight = false;
 const selectedShellSessions = new Set();
 let chatBusy = false;
+let assistantStreaming = false;
 let chatPaused = false;
 let queuedMessages = [];
 let displayedQueue = null;
@@ -470,6 +471,23 @@ function setBreakLoopVisible(visible) {
   elements.breakLoopButton.classList.toggle("is-visible", visible);
   elements.breakLoopButton.setAttribute("aria-hidden", String(!visible));
   elements.breakLoopButton.disabled = !visible;
+}
+
+function syncThinkingIndicator() {
+  const existing = elements.messages.querySelector(".thinking-indicator");
+  if (!chatBusy || assistantStreaming) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const indicator = document.createElement("div");
+  indicator.className = "thinking-indicator";
+  indicator.setAttribute("role", "status");
+  indicator.setAttribute("aria-label", "Assistant is thinking");
+  const dot = document.createElement("span");
+  dot.className = "thinking-dot";
+  indicator.append(dot);
+  elements.messages.append(indicator);
 }
 
 function escapeHTML(value) {
@@ -1222,6 +1240,8 @@ function showPendingAction(action, autoScroll = true) {
 
 function setBusy(busy, paused = false) {
   chatBusy = busy;
+  document.body.classList.toggle("chat-responding", busy);
+  if (!busy) assistantStreaming = false;
   elements.connectionStatus.classList.toggle("is-running", busy);
   chatPaused = Boolean(busy && paused);
   elements.sendButton.disabled = !configured || commandPending;
@@ -1237,6 +1257,7 @@ function setBusy(busy, paused = false) {
   elements.steerButton.hidden = !busy;
   elements.pausedControls.hidden = !chatPaused;
   setBreakLoopVisible(busy || commandPending);
+  syncThinkingIndicator();
 }
 
 function renderQueue(queue = [], revision = null, force = false) {
@@ -1545,20 +1566,13 @@ async function refreshHomeChats(preserveActiveChat = false) {
   const currentActiveChatId = activeChatId;
   const chatsPath = hiddenChatsMode ? "/api/chats?hidden=1" : "/api/chats";
   elements.sidebarHiddenBanner.hidden = !hiddenChatsMode;
-  const [result, bootstrap] = await Promise.all([
-    apiWithBusyRetry(chatsPath),
-    currentActiveChatId ? Promise.resolve(null) : api("/api/bootstrap"),
-  ]);
+  const result = await apiWithBusyRetry(chatsPath);
   pinConfigured = Boolean(result.pin_configured);
   setStatus(elements.homeStatus, "");
   savedChatEntries = result.chats || [];
   activeChatId = preserveActiveChat ? currentActiveChatId : result.active_chat_id;
   const activeChat = savedChatEntries.find((chat) => chat.id === activeChatId);
-  const activeIsRunning = Boolean(
-    activeChat?.running
-    || (activeChatId === bootstrap?.active_chat_id
-      && (bootstrap.running || bootstrap.pending_approval)),
-  );
+  const activeIsRunning = Boolean(activeChat?.running);
   if (!preserveActiveChat) {
     currentChatProjectId =
       savedChatEntries.find((chat) => chat.id === activeChatId)?.project_id || null;
@@ -2823,7 +2837,9 @@ function showChatTranscript(result) {
     appendMessage(message);
   }
   displayedTranscript = JSON.stringify(result.transcript || []);
-  displayedTranscriptStreaming = false;
+  const lastMessage = result.transcript?.[result.transcript.length - 1];
+  assistantStreaming = Boolean(result.running && lastMessage?.role === "assistant");
+  displayedTranscriptStreaming = assistantStreaming;
   if (!result.transcript?.length) {
     appendMessage({ role: "system", content: "New chat started." });
   }
@@ -2872,6 +2888,7 @@ async function pollSession(chatId) {
       const snapshot = JSON.stringify(transcript);
       const lastMessage = transcript[transcript.length - 1];
       const streamingAssistant = Boolean(result.running && lastMessage?.role === "assistant");
+      assistantStreaming = streamingAssistant;
       if (
         snapshot !== displayedTranscript
         || streamingAssistant !== displayedTranscriptStreaming
@@ -2895,6 +2912,7 @@ async function pollSession(chatId) {
         displayedTranscript = snapshot;
         displayedTranscriptStreaming = streamingAssistant;
       }
+      syncThinkingIndicator();
       if (result.chat?.title) {
         elements.activeChatTitle.textContent = result.chat.title;
         elements.activeChatTitle.dataset.savedTitle = result.chat.title;
@@ -4022,6 +4040,15 @@ elements.chatForm.addEventListener("submit", async (event) => {
   if (!message || !configured || commandPending) {
     return;
   }
+  const localCommand = message.toLowerCase();
+  if (chatBusy && ["/settings", "/chats", "/new", "/home"].includes(localCommand)) {
+    elements.messageInput.value = "";
+    appendMessage({
+      role: "system",
+      content: "Local navigation commands are unavailable while a response is running.",
+    });
+    return;
+  }
   const projectComposer = elements.chatForm.parentElement === elements.projectComposer;
   if (projectComposer || !elements.homePanel.hidden || !activeChatId) {
     try {
@@ -4064,7 +4091,6 @@ elements.chatForm.addEventListener("submit", async (event) => {
   stopRequested = false;
   elements.messageInput.value = "";
   appendMessage({ role: "user", content: message });
-  const localCommand = message.toLowerCase();
   if (localCommand === "/help") {
     appendMessage({
       role: "system",
@@ -4162,7 +4188,7 @@ elements.chatForm.addEventListener("submit", async (event) => {
   }
 
   setBusy(true);
-  setStatus(elements.connectionStatus, "Thinking...");
+  setStatus(elements.connectionStatus, "");
   try {
     const attachments = [];
     if (selectedChatFiles.length > 12) {

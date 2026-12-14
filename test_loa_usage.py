@@ -1,5 +1,6 @@
 import concurrent.futures
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -81,6 +82,18 @@ class UsageAccountingTests(unittest.TestCase):
         self.assertEqual(totals["chat"]["total_tokens"], 96)
         self.assertEqual(totals["session"]["total_tokens"], 96)
         self.assertEqual(totals["overall"]["total_tokens"], 96)
+
+    def test_chat_totals_use_a_chat_id_index(self):
+        loa_usage.record_usage(
+            "model", "chat-indexed", {"prompt_tokens": 4, "completion_tokens": 2}, {}
+        )
+        database = loa_storage.config_file_path().parent / "usage.sqlite3"
+        with sqlite3.connect(database) as connection:
+            plan = connection.execute(
+                "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM usage_events WHERE chat_id = ?",
+                ("chat-indexed",),
+            ).fetchall()
+        self.assertTrue(any("usage_chat_idx" in row[3] for row in plan))
 
     def test_invalid_rate_and_context_settings_are_rejected(self):
         for settings in (

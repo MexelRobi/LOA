@@ -1941,3 +1941,80 @@ dialog label { color: #c7d1df; font-size: .8rem; }
 
   .view-enter { animation: none !important; }
 }
+
+body.chat-responding .app-shell { grid-template-columns: minmax(0, 1fr); }
+body.chat-responding .workspace-sidebar { display: none !important; }
+body.chat-responding .chat-panel { grid-column: 1 / -1; }
+body.chat-responding .chat-topbar {
+  min-height: 46px;
+  justify-content: center;
+  flex-wrap: nowrap;
+}
+body.chat-responding .chat-topbar-info {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+body.chat-responding .chat-topbar-info > :not(.usage-popover),
+body.chat-responding .chat-topbar-actions,
+body.chat-responding .chat-actions-menu,
+body.chat-responding #active-chat-title,
+body.chat-responding .chat-topbar .model-pill,
+body.chat-responding #connection-status,
+body.chat-responding #paused-controls,
+body.chat-responding #queue-bar,
+body.chat-responding #command-controls,
+body.chat-responding #skill-command-hints,
+body.chat-responding .composer-left,
+body.chat-responding #model-pill {
+  display: none !important;
+}
+body.chat-responding .chat-form {
+  grid-template-rows: auto;
+}
+body.chat-responding .composer-toolbar {
+  justify-content: flex-end;
+  padding-top: 0;
+}
+body.chat-responding .chat-controls {
+  width: 100%;
+  justify-content: flex-end;
+}
+body.chat-responding #send-button { order: 1; }
+body.chat-responding #steer-button { order: 2; }
+body.chat-responding #break-loop-button {
+  order: 3;
+  max-width: 100px;
+  padding: 0 10px;
+  border-width: 1px;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+body.chat-responding .thinking-indicator {
+  display: flex;
+  width: min(100%, 820px);
+  flex: 0 0 auto;
+  align-self: center;
+  justify-content: center;
+  margin: 4px auto 0;
+  padding: 8px 0;
+}
+body.chat-responding .thinking-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9aacc5;
+  animation: thinking-pulse 1.2s ease-in-out infinite;
+}
+@keyframes thinking-pulse {
+  50% { opacity: .35; transform: scale(.78); }
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  input,
+  textarea,
+  select,
+  #message-input {
+    font-size: 16px;
+  }
+}
