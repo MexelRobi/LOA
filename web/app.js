@@ -1,12 +1,5 @@
 "use strict";
 
-const webTabStorageKey = "loa-web-tab-id";
-let webTabId = sessionStorage.getItem(webTabStorageKey);
-if (!webTabId) {
-  webTabId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  sessionStorage.setItem(webTabStorageKey, webTabId);
-}
-
 let fragmentPassword = null;
 const fragmentParams = new URLSearchParams(window.location.hash.slice(1));
 if (fragmentParams.has("pass")) {
@@ -685,7 +678,6 @@ async function api(path, payload) {
   const response = await fetch(path, {
     method: payload === undefined ? "GET" : "POST",
     headers: {
-      "X-LOA-Tab": webTabId,
       ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),

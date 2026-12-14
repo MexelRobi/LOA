@@ -220,6 +220,7 @@ class Element {
   constructor(tag = "div") {
     this.tag = tag; this.children = []; this.dataset = {}; this.parent = null;
     this.className = ""; this.textContent = ""; this.value = ""; this.replacements = 0;
+    this.hidden = true;
   }
   append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
   replaceChildren(...children) { this.children = []; this.replacements++; this.append(...children); }
@@ -252,6 +253,7 @@ async function api(_path, payload) {
   return {queue: JSON.parse(JSON.stringify(serverQueue)), queue_revision: ++revision};
 }
 const source = fs.readFileSync("web/app.js", "utf8");
+const stylesheet = fs.readFileSync("web/style.css", "utf8");
 const render = source.slice(source.indexOf("function renderQueue("), source.indexOf("function updateChatFileSelection("));
 const handler = source.slice(source.indexOf('elements.queueBar.addEventListener("click"'), source.indexOf('elements.resumeChat.addEventListener("click"'));
 const run = new Function("document", "elements", "api", "setStatus", `
@@ -264,6 +266,11 @@ const run = new Function("document", "elements", "api", "setStatus", `
 (async () => {
   run.renderQueue(serverQueue, revision);
   const bar = elements.queueBar;
+  assert.equal(bar.hidden, false);
+  assert.equal(bar.children[0].textContent, "Queued (1)");
+  assert.equal(bar.children[1].children[1].textContent, "First");
+  const focusRules = stylesheet.slice(stylesheet.indexOf("body.chat-responding"), stylesheet.indexOf("body.chat-responding .chat-form"));
+  assert(!focusRules.includes("#queue-bar"));
   const item = bar.children[1];
   const firstRenderCount = bar.replacements;
   run.renderQueue(JSON.parse(JSON.stringify(serverQueue)), revision);
@@ -1300,6 +1307,12 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             _, queued = self.request("/api/chat", {
                 "chat_id": chat_id, "message": "First direction", "mode": "queue",
             })
+            self.assertEqual(
+                [(item["message"], item["mode"]) for item in queued["queue"]],
+                [("First direction", "queue")],
+            )
+            snapshot = self.request(f"/api/sessions/{chat_id}")[1]
+            self.assertEqual(snapshot["queue"], queued["queue"])
             _, removed = self.request("/api/chat", {
                 "chat_id": chat_id, "message": "Remove this", "mode": "queue",
             })
@@ -1856,16 +1869,20 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             finished = self.wait_finished(chat_id)
             self.assertEqual(finished["transcript"][1]["content"], "Checking.")
 
-    def test_allow_all_is_tab_scoped_and_requires_a_boolean(self):
+    def test_allow_all_is_global_and_requires_a_boolean(self):
         self.assertFalse(self.request("/api/bootstrap")[1]["allow_all"])
         self.assertEqual(self.request("/api/allow-all", {"allow_all": "true"})[0], 400)
         self.assertEqual(self.request("/api/allow-all", {"allow_all": True})[0], 200)
         self.assertTrue(self.request("/api/bootstrap")[1]["allow_all"])
-        self.assertFalse(self.request("/api/bootstrap", tab="another-tab")[1]["allow_all"])
-        self.assertFalse(self.request("/api/bootstrap", session="second")[1]["allow_all"])
+        self.assertTrue(self.request("/api/bootstrap", tab="another-tab")[1]["allow_all"])
+        self.assertTrue(self.request("/api/bootstrap", session="second")[1]["allow_all"])
+        self.assertTrue(self.request("/api/allow-all", session="second", tab="another-tab")[1]["allow_all"])
+        self.assertTrue(self.state.allow_all)
         self.assertFalse(loa_web.WebChatState(loa_web.default_config()).allow_all)
-        self.assertEqual(self.request("/api/allow-all", {"allow_all": False})[0], 200)
+        self.assertEqual(self.request("/api/allow-all", {"allow_all": False},
+                                      session="second", tab="another-tab")[0], 200)
         self.assertFalse(self.request("/api/bootstrap")[1]["allow_all"])
+        self.assertFalse(self.request("/api/bootstrap", session="second")[1]["allow_all"])
 
     def test_open_chat_response_contains_persistent_usage(self):
         from loa_usage import record_usage
@@ -1968,14 +1985,14 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
                 self.request("/api/break-loop", {"chat_id": chat_id})
                 self.request("/api/chats", {"action": "new"})
 
-    def test_allow_all_does_not_persist_between_server_instances(self):
+    def test_allow_all_persists_on_server_state_and_resets_on_restart(self):
         status, result = self.request("/api/allow-all", {"allow_all": True})
         self.assertEqual(status, 200)
         self.assertTrue(result["allow_all"])
-        self.assertFalse(self.state.allow_all)
+        self.assertTrue(self.state.allow_all)
         self.assertFalse(loa_web.WebChatState(loa_web.default_config()).allow_all)
 
-    def test_allow_all_can_be_disabled_without_unlocking_a_hidden_chat(self):
+    def test_allow_all_can_be_disabled_globally_without_unlocking_a_hidden_chat(self):
         self.request("/api/allow-all", {"allow_all": True})
         chat = loa_storage.new_chat_session()
         chat["hidden"] = True
@@ -1985,8 +2002,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         status, result = self.request("/api/allow-all", {"allow_all": False}, session="second")
         self.assertEqual(status, 200)
         self.assertEqual(result, {"allow_all": False})
-        self.assertTrue(self.state.allow_all_for_tab("first:default"))
-        self.assertFalse(self.state.allow_all_for_tab("second:default"))
+        self.assertFalse(self.state.allow_all)
 
     def test_stop_interrupts_automatically_approved_action(self):
         started = threading.Event()
@@ -2011,7 +2027,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             self.assertIsNone(snapshot["pending_approval"])
             reply.assert_called_once()
 
-    def test_opening_saved_pending_action_uses_current_tab_allow_all(self):
+    def test_opening_saved_pending_action_uses_global_allow_all(self):
         chat = loa_storage.new_chat_session()
         chat["messages"] = [{
             "role": "assistant", "tool_calls": [{"function": {
