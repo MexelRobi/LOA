@@ -183,6 +183,26 @@ def _session_transcript(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return transcript
 
 
+def _chat_has_user_or_assistant_message(messages: list[dict[str, Any]]) -> bool:
+    return any(
+        isinstance(message, dict)
+        and message.get("role") in {"user", "assistant"}
+        for message in messages
+    )
+
+
+def _cleanup_empty_chat_sessions(state: WebChatState) -> None:
+    for hidden in (False, True):
+        for archived in (False, True):
+            for session in list_chat_sessions(hidden=hidden, archived=archived):
+                chat_id = session["id"]
+                operation = state.chat_operations.get(chat_id, {})
+                if operation.get("running"):
+                    continue
+                if not _chat_has_user_or_assistant_message(session["messages"]):
+                    delete_chat_session(chat_id)
+
+
 def _chat_usage(messages: list[dict[str, Any]]) -> dict[str, Any]:
     totals = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
     complete = {key: True for key in totals}
@@ -584,6 +604,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 if hidden and not self._hidden_unlocked():
                     self._send_json({"error": "Unlock hidden chats first."}, status=403)
                     return
+                self._discard_empty_active_chat()
+                _cleanup_empty_chat_sessions(self.server.state)
                 self._send_json(
                     {
                         "pin_configured": has_hidden_chat_pin(),
@@ -1556,6 +1578,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             return
         if operation == "home":
             state.hidden_sessions.discard(self._session_cookie())
+            self._discard_empty_active_chat()
             self._deactivate_chat()
             self._send_json(
                 {
@@ -1571,6 +1594,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         if self._hidden_active_locked():
             raise ValueError("Unlock hidden chats first.")
         if operation == "new":
+            self._discard_empty_active_chat()
             session = new_chat_session()
             if "project_id" in payload:
                 project_id = payload["project_id"]
@@ -1590,6 +1614,17 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if operation not in {"open"} and state.chat_operations.get(chat_id, {}).get("running"):
                 raise ValueError("Wait for this chat's operation to finish first.")
             if operation == "open":
+                if (
+                    not state.chat_operations.get(chat_id, {}).get("running")
+                    and not _chat_has_user_or_assistant_message(target["messages"])
+                ):
+                    self._discard_empty_active_chat()
+                    if state.session is None or state.session["id"] != chat_id:
+                        delete_chat_session(chat_id)
+                    self._deactivate_chat()
+                    self._send_json(self._session_snapshot(None))
+                    return
+                self._discard_empty_active_chat()
                 if target["archived"]:
                     self._deactivate_chat()
                     self._send_json(self._session_snapshot(target))
@@ -1872,6 +1907,18 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         state.pending_action = None
         state.pending_command = None
         state.pending_command_reason = None
+
+    def _discard_empty_active_chat(self) -> None:
+        state = self.server.state
+        if state.session is None:
+            return
+        chat_id = state.session["id"]
+        if state.chat_operations.get(chat_id, {}).get("running"):
+            return
+        if _chat_has_user_or_assistant_message(state.messages):
+            return
+        self._deactivate_chat()
+        delete_chat_session(chat_id)
 
     def _begin_operation(self) -> AgentCancellation:
         cancellation = AgentCancellation()

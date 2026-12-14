@@ -186,6 +186,7 @@ const handler = source.slice(
 );
 const elements = {
   settingsForm: {addEventListener: (_event, fn) => { elements.submit = fn; }, querySelectorAll: () => []},
+  saveSettings: {},
   settingsStatus: {}, mcpServers: {value: "[]"}, modelUsage: {value: "{}"},
   contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true},
@@ -245,15 +246,24 @@ class WebIconTests(unittest.TestCase):
             server.process_request(request, address)
         shutdown_request.assert_called_once_with(request)
 
-    def test_projects_navigation_has_a_home_entry_and_settings_icon(self):
+    def test_projects_navigation_does_not_set_a_default_for_new_chats(self):
         html = (Path(__file__).parent / "web" / "index.html").read_text()
         script = (Path(__file__).parent / "web" / "app.js").read_text()
-        self.assertIn('id="home-projects"', html)
-        self.assertIn('id="projects-no-project"', html)
+        self.assertNotIn('id="home-projects"', html)
         self.assertIn('data-tab="projects"', html)
+        self.assertIn('id="sidebar-new-project"', html)
+        self.assertNotIn('id="projects-no-project"', html)
+        self.assertNotIn('id="project-activate"', html)
+        self.assertNotIn("Use for new chats", html)
         self.assertRegex(script, r'"home-projects":\s*"M3 7')
         self.assertRegex(script, r'\n\s*projects:\s*"M3 7')
-        self.assertIn('action: "activate", project_id: null', script)
+        self.assertNotIn("homeProjects:", script)
+        self.assertNotIn('action: "activate"', script)
+        self.assertIn("project_id: projectComposer ? activeWorkspaceProjectId : null", script)
+        self.assertIn('form="settings-form">Save settings</button>', html)
+        self.assertNotIn('id="image-gen-save"', html)
+        self.assertIn('class="settings-panel theme-settings"', html)
+        self.assertIn('class="archived-chats-dialog theme-archived"', html)
 
     def test_asset_directory_is_relative_to_module_not_pyinstaller_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -767,8 +777,73 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.assertEqual(cleared["transcript"], [])
         self.assertEqual(self.state.messages, [{"role": "system", "content": "system"}])
 
+    def test_closing_and_switching_away_from_empty_chats_deletes_them(self):
+        empty = loa_storage.new_chat_session()
+        self.chats[empty["id"]] = deepcopy(empty)
+        self.state.session = deepcopy(empty)
+        self.state.messages = [{"role": "system", "content": "system"}]
+        removed = []
+
+        with patch.object(
+            loa_web,
+            "delete_chat_session",
+            side_effect=lambda chat_id: (removed.append(chat_id), self.chats.pop(chat_id, None)),
+        ):
+            status, _ = self.request("/api/chats", {"action": "home"})
+        self.assertEqual(status, 200)
+        self.assertEqual(removed, [empty["id"]])
+        self.assertIsNone(self.state.session)
+
+        empty = loa_storage.new_chat_session()
+        saved = loa_storage.new_chat_session()
+        saved["messages"] = [{"role": "user", "content": "Keep this chat"}]
+        self.chats[empty["id"]] = deepcopy(empty)
+        self.chats[saved["id"]] = deepcopy(saved)
+        self.state.session = deepcopy(empty)
+        self.state.messages = [{"role": "system", "content": "system"}]
+        removed.clear()
+        with patch.object(
+            loa_web,
+            "delete_chat_session",
+            side_effect=lambda chat_id: (removed.append(chat_id), self.chats.pop(chat_id, None)),
+        ):
+            status, response = self.request(
+                "/api/chats", {"action": "open", "chat_id": saved["id"]}
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(removed, [empty["id"]])
+        self.assertEqual(response["active_chat_id"], saved["id"])
+
+    def test_chat_listing_removes_empty_sessions(self):
+        empty = loa_storage.new_chat_session()
+        saved = loa_storage.new_chat_session()
+        saved["messages"] = [{"role": "assistant", "content": "A response"}]
+        all_chats = {empty["id"]: empty, saved["id"]: saved}
+        removed = set()
+
+        def listed(hidden=False, archived=False):
+            return [
+                deepcopy(chat)
+                for chat in all_chats.values()
+                if chat["hidden"] == hidden
+                and chat["archived"] == archived
+                and chat["id"] not in removed
+            ]
+
+        with (
+            patch.object(loa_web, "list_chat_sessions", side_effect=listed),
+            patch.object(
+                loa_web, "delete_chat_session", side_effect=lambda chat_id: removed.add(chat_id)
+            ),
+        ):
+            status, result = self.request("/api/chats")
+        self.assertEqual(status, 200)
+        self.assertEqual(removed, {empty["id"]})
+        self.assertEqual([chat["id"] for chat in result["chats"]], [saved["id"]])
+
     def test_clear_chat_refuses_to_discard_a_pending_approval(self):
         chat = loa_storage.new_chat_session()
+        chat["messages"] = [{"role": "user", "content": "Keep this conversation"}]
         self.chats[chat["id"]] = deepcopy(chat)
         self.request("/api/chats", {"action": "open", "chat_id": chat["id"]})
         self.state.pending_action = {"type": "shell_command", "command": "echo safe"}
@@ -1395,6 +1470,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         from loa_usage import record_usage
 
         chat = loa_storage.new_chat_session()
+        chat["messages"] = [{"role": "user", "content": "Count usage"}]
         self.chats[chat["id"]] = deepcopy(chat)
         record_usage("model", chat["id"], {"prompt_tokens": 50, "completion_tokens": 10}, {
             "model": {"context_limit": 100}
@@ -1710,6 +1786,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
 
     def test_stale_tab_cannot_send_approve_or_stop_another_chat(self):
         first = loa_storage.new_chat_session()
+        first["messages"] = [{"role": "user", "content": "First conversation"}]
         second = loa_storage.new_chat_session()
         second["messages"] = [{
             "role": "assistant", "tool_calls": [{"function": {
