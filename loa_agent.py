@@ -1534,8 +1534,15 @@ def _request_assistant_message(
         include_tools=tools_enabled and not plain_chat,
     )
     def request(parameters: dict[str, Any]) -> object:
+        temperature = config.get("temperature")
+        if temperature is not None:
+            options = dict(parameters.get("options", {}))
+            options["temperature"] = float(temperature)
+            parameters["options"] = options
         if scheduled:
-            parameters["options"] = {"num_predict": -1}
+            options = dict(parameters.get("options", {}))
+            options["num_predict"] = -1
+            parameters["options"] = options
             try:
                 message = _request_ollama_chat(
                     client, parameters, cancellation, on_token, scheduled=True
@@ -1550,7 +1557,12 @@ def _request_assistant_message(
                 logging.getLogger(__name__).warning(
                     "Model provider rejected unlimited generation; retrying with its default token limit."
                 )
-                parameters = {key: value for key, value in parameters.items() if key != "options"}
+                options = dict(parameters.get("options", {}))
+                options.pop("num_predict", None)
+                if options:
+                    parameters["options"] = options
+                else:
+                    parameters.pop("options", None)
                 message = _request_ollama_chat(
                     client, parameters, cancellation, on_token, scheduled=True
                 )
@@ -1640,8 +1652,12 @@ def get_steering_reply(
     cancel_running_command: Callable[[], str] | None = None,
 ) -> ChatMessage:
     """Acknowledge steering and optionally interrupt its identified foreground command."""
+    steering_config = {
+        **config,
+        "model": config.get("fast_model") or config["model"],
+    }
     client = ollama.Client(
-        host=config.get("ollama_host") or DEFAULT_OLLAMA_HOST
+        host=steering_config.get("ollama_host") or DEFAULT_OLLAMA_HOST
     )
     if cancellation is not None:
         cancellation.bind_client(client)
@@ -1658,7 +1674,7 @@ def get_steering_reply(
             },
         }] if cancel_running_command is not None else []
         message, tools_enabled = _request_assistant_message(
-            config,
+            steering_config,
             messages,
             client,
             active_chat_id=active_chat_id,

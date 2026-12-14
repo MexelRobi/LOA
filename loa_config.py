@@ -1,5 +1,6 @@
 """Default user-facing settings for the LOA application."""
 
+import math
 import os
 import platform
 import re
@@ -13,6 +14,9 @@ class AssistantConfig(TypedDict):
 
     name: str
     model: str
+    models: list[str]
+    fast_model: str
+    temperature: float | None
     prompt: str
     ollama_host: str
     mcp_lazy_loading: bool
@@ -257,6 +261,9 @@ def default_config() -> AssistantConfig:
     return {
         "name": DEFAULT_NAME,
         "model": DEFAULT_MODEL,
+        "models": [DEFAULT_MODEL],
+        "fast_model": "",
+        "temperature": None,
         "prompt": DEFAULT_PROMPT,
         "ollama_host": default_ollama_host(),
         "mcp_lazy_loading": True,
@@ -267,3 +274,36 @@ def default_config() -> AssistantConfig:
         "model_usage": {},
         "context_compaction_threshold_tokens": DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     }
+
+
+def normalize_models(value: object, default_model: str) -> list[str]:
+    """Return unique saved model IDs and ensure the default is included."""
+    if not isinstance(default_model, str) or not default_model.strip():
+        raise ValueError("Model must not be empty.")
+    if value is None:
+        models = []
+    elif not isinstance(value, list) or any(
+        not isinstance(model, str) or not model.strip() for model in value
+    ):
+        raise ValueError("Saved models must be a list of non-empty model IDs.")
+    else:
+        models = [model.strip() for model in value]
+    normalized = list(dict.fromkeys(models))
+    default_model = default_model.strip()
+    if default_model not in normalized:
+        normalized.insert(0, default_model)
+    return normalized
+
+
+def normalize_temperature(value: object) -> float | None:
+    """Validate and normalize an optional Ollama temperature setting."""
+    if value is None or (isinstance(value, str) and value == ""):
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0.0 <= value <= 2.0
+        or not math.isfinite(value)
+    ):
+        raise ValueError("Temperature must be empty or a number between 0.0 and 2.0.")
+    return float(value)

@@ -1182,6 +1182,21 @@ class StreamingChatTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-negative integer"):
             loa_agent._model_history(messages, threshold_tokens=-1)
 
+    def test_request_forwards_only_configured_temperature(self):
+        config = loa_config.default_config()
+        config["context_compaction_threshold_tokens"] = 12000
+        client = Mock()
+        client.chat.return_value = {"message": {"content": "Done."}}
+        messages = [{"role": "user", "content": "Respond."}]
+        with patch("loa_agent.build_system_prompt", return_value="system"):
+            config["temperature"] = None
+            loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
+            self.assertNotIn("options", client.chat.call_args.kwargs)
+
+            config["temperature"] = 0.7
+            loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
+        self.assertEqual(client.chat.call_args.kwargs["options"], {"temperature": 0.7})
+
     def test_compaction_counts_system_and_tool_call_arguments(self):
         messages = [
             {"role": "system", "content": "s" * 500},

@@ -202,9 +202,39 @@ def record_usage(
     return result
 
 
-def usage_totals(chat_id: str | None = None) -> dict[str, dict[str, Any]]:
+def usage_totals(
+    chat_id: str | None = None,
+    active_model: str | None = None,
+    model_usage: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
     """Return recorded chat, process-session, and lifetime totals."""
     from loa_storage import config_file_path
+
+    model_settings = (model_usage or {}).get(active_model, {}) if active_model else {}
+    configured_limit = (
+        model_settings.get("context_limit")
+        if isinstance(model_settings, dict)
+        else None
+    )
+    if not isinstance(configured_limit, int) or isinstance(configured_limit, bool) or configured_limit <= 0:
+        configured_limit = None
+
+    def set_current_context(chat: dict[str, Any], latest: tuple[Any, ...] | None = None) -> None:
+        if not active_model:
+            return
+        if configured_limit is not None:
+            limit, estimated = configured_limit, False
+        elif latest is not None and latest[0] == active_model:
+            limit, estimated = latest[2], bool(latest[3])
+        else:
+            limit, estimated = DEFAULT_CONTEXT_LIMIT, True
+        prompt = latest[1] if latest is not None else None
+        chat["current_prompt_tokens"] = prompt
+        chat["context_limit"] = limit
+        chat["context_estimated"] = estimated
+        chat["context_fill_percentage"] = (
+            prompt / limit * 100 if isinstance(prompt, int) and limit else None
+        )
 
     try:
         (config_file_path().parent / "usage.sqlite3").stat()
@@ -213,7 +243,9 @@ def usage_totals(chat_id: str | None = None) -> dict[str, dict[str, Any]]:
             "requests": 0, "prompt_tokens": 0, "completion_tokens": 0,
             "cached_tokens": 0, "total_tokens": 0, "cost_usd": 0, "credits": 0,
         }
-        return {key: dict(empty) for key in ("chat", "session", "overall")}
+        totals = {key: dict(empty) for key in ("chat", "session", "overall")}
+        set_current_context(totals["chat"])
+        return totals
     except OSError as error:
         raise RuntimeError(f"Could not inspect usage accounting: {error}") from error
     connection = _connect()
@@ -238,15 +270,24 @@ def usage_totals(chat_id: str | None = None) -> dict[str, dict[str, Any]]:
         chat = summarize("WHERE chat_id = ?", (chat_id,)) if chat_id else summarize("WHERE 0", ())
         if chat_id:
             latest = connection.execute(
-                "SELECT prompt_tokens, context_limit, context_estimated FROM usage_events WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1",
-                (chat_id,),
+                "SELECT model, prompt_tokens, context_limit, context_estimated "
+                "FROM usage_events WHERE chat_id = ? "
+                + ("AND model = ? " if active_model else "")
+                + "ORDER BY rowid DESC LIMIT 1",
+                (chat_id, active_model) if active_model else (chat_id,),
             ).fetchone()
             if latest:
-                chat["current_prompt_tokens"], chat["context_limit"], estimated = latest
-                chat["context_estimated"] = bool(estimated)
-                chat["context_fill_percentage"] = (
-                    latest[0] / latest[1] * 100 if latest[0] is not None else None
-                )
+                if active_model:
+                    set_current_context(chat, latest)
+                else:
+                    chat["current_prompt_tokens"] = latest[1]
+                    chat["context_limit"] = latest[2]
+                    chat["context_estimated"] = bool(latest[3])
+                    chat["context_fill_percentage"] = (
+                        latest[1] / latest[2] * 100 if latest[1] is not None else None
+                    )
+            else:
+                set_current_context(chat)
         return {
             "chat": chat,
             "session": summarize("WHERE session_id = ?", (SERVER_SESSION_ID,)),

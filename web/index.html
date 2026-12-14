@@ -197,8 +197,25 @@
         </nav>
         <div class="settings-tab-panel" data-settings-panel="general">
           <p>Assistant: LOA</p>
-          <label for="model-name">Ollama model</label>
-          <input id="model-name" name="model" autocomplete="off" required>
+          <label>Saved models</label>
+          <div class="saved-models-section">
+            <div id="saved-models-list" class="saved-models-list" role="group"
+              aria-label="Saved models"></div>
+            <div class="saved-model-add">
+              <label class="visually-hidden" for="saved-model-id">New model ID</label>
+              <input id="saved-model-id" autocomplete="off"
+                placeholder="e.g. glm-5.3-flash:cloud">
+              <button id="add-saved-model" class="quiet-button" type="button">Add model</button>
+            </div>
+            <p>Choose the default model for new chats. Existing chats can use a different model from the chat header.</p>
+          </div>
+          <label for="fast-model">Fast model (optional)</label>
+          <select id="fast-model" name="fast_model"></select>
+          <p>Used for quick steering responses. When unset, steering uses the active chat model.</p>
+          <label for="temperature">Temperature</label>
+          <input id="temperature" name="temperature" type="number" min="0" max="2"
+            step="0.1" placeholder="Model default" aria-describedby="temperature-help">
+          <p id="temperature-help">Leave blank to use the model's Ollama default.</p>
           <label for="ollama-host">Ollama Host URL</label>
           <div class="host-actions">
             <input id="ollama-host" name="ollama_host" type="url"
@@ -586,7 +603,12 @@
           </div>
           </div>
           <div id="chat-controls" class="chat-controls">
-          <span id="model-pill" class="model-pill" aria-label="Active model"></span>
+          <div class="model-selector">
+            <button id="model-pill" class="model-pill" type="button" aria-label="Active model"
+              aria-haspopup="menu" aria-controls="model-menu" aria-expanded="false"></button>
+            <div id="model-menu" class="model-menu" role="menu" aria-label="Choose chat model"
+              hidden></div>
+          </div>
           <button id="steer-button" class="quiet-button" type="submit" data-mode="steer" hidden>Steer</button>
           <button id="break-loop-button" class="quiet-button" type="button"
             aria-hidden="true" disabled>Stop</button>

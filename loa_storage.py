@@ -25,6 +25,8 @@ from loa_config import (
     IMAGE_GEN_PROVIDERS,
     default_ollama_host,
     is_valid_image_size,
+    normalize_models,
+    normalize_temperature,
 )
 
 
@@ -33,6 +35,7 @@ class ChatSession(TypedDict):
 
     id: str
     project_id: str | None
+    model: str | None
     title: str
     created_at: str
     updated_at: str
@@ -100,6 +103,7 @@ def new_chat_session() -> ChatSession:
     return {
         "id": uuid.uuid4().hex,
         "project_id": project["id"] if project else None,
+        "model": None,
         "title": "New Chat",
         "created_at": timestamp,
         "updated_at": timestamp,
@@ -496,6 +500,7 @@ def _load_chat_file(path: Path) -> ChatSession:
     return {
         "id": data["id"],
         "project_id": data.get("project_id") if isinstance(data.get("project_id"), str) else None,
+        "model": data.get("model") if isinstance(data.get("model"), str) else None,
         "title": str(data.get("title") or "New Chat"),
         "created_at": str(data.get("created_at") or ""),
         "updated_at": str(data.get("updated_at") or ""),
@@ -668,7 +673,10 @@ def load_config() -> AssistantConfig | None:
 
     config: AssistantConfig = {
         "name": DEFAULT_NAME,
-        "model": data["model"],
+        "model": data["model"].strip(),
+        "models": normalize_models(data.get("models"), data["model"]),
+        "fast_model": data.get("fast_model", ""),
+        "temperature": normalize_temperature(data.get("temperature")),
         "prompt": DEFAULT_PROMPT,
         "ollama_host": ollama_host,
         "mcp_lazy_loading": data.get("mcp_lazy_loading", True),
@@ -687,6 +695,9 @@ def load_config() -> AssistantConfig | None:
         or "image_gen" not in data
         or "mcp_servers" not in data
         or "mcp_lazy_loading" not in data
+        or data.get("models") != config["models"]
+        or "fast_model" not in data
+        or "temperature" not in data
         or "skill_states" not in data
         or "context_compaction_threshold_tokens" not in data
         or data.get("name") != DEFAULT_NAME
@@ -705,6 +716,10 @@ def save_config(config: AssistantConfig) -> None:
         **config,
         "name": DEFAULT_NAME,
         "prompt": DEFAULT_PROMPT,
+        "model": config["model"].strip(),
+        "models": normalize_models(config.get("models"), config["model"]),
+        "fast_model": config.get("fast_model", ""),
+        "temperature": normalize_temperature(config.get("temperature")),
         "ollama_host": host or default_ollama_host(),
         "mcp_lazy_loading": config.get("mcp_lazy_loading", True),
         "image_gen": _normalize_image_gen_config(config.get("image_gen")),
@@ -728,6 +743,22 @@ def save_config(config: AssistantConfig) -> None:
 def _validate_extension_config(config: AssistantConfig) -> None:
     from loa_usage import validate_model_usage
 
+    normalize_temperature(config.get("temperature"))
+    models = config.get("models")
+    if (
+        not isinstance(config.get("model"), str)
+        or not config["model"].strip()
+        or not isinstance(models, list)
+        or any(not isinstance(model, str) or not model.strip() for model in models)
+        or config["model"].strip() not in models
+        or len(models) != len(set(models))
+    ):
+        raise ValueError("Saved models must be unique non-empty IDs and include the default model.")
+    fast_model = config.get("fast_model")
+    if not isinstance(fast_model, str) or (
+        fast_model and fast_model not in models
+    ):
+        raise ValueError("Fast model must be empty or one of the saved models.")
     validate_model_usage(config.get("model_usage", {}))
     threshold = config.get("context_compaction_threshold_tokens")
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 0:

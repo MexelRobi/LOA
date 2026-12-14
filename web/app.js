@@ -64,6 +64,7 @@ const elements = {
   chatPanel: document.querySelector("#chat-panel"),
   activeChatTitle: document.querySelector("#active-chat-title"),
   modelPill: document.querySelector("#model-pill"),
+  modelMenu: document.querySelector("#model-menu"),
   chatActionsToggle: document.querySelector("#chat-actions-toggle"),
   chatActionsMenu: document.querySelector("#chat-actions-menu"),
   hideActiveChat: document.querySelector("#hide-active-chat"),
@@ -123,7 +124,11 @@ const elements = {
   settingsHeading: document.querySelector("#settings-heading"),
   settingsForm: document.querySelector("#settings-form"),
   settingsStatus: document.querySelector("#settings-status"),
-  modelName: document.querySelector("#model-name"),
+  savedModelsList: document.querySelector("#saved-models-list"),
+  savedModelId: document.querySelector("#saved-model-id"),
+  addSavedModel: document.querySelector("#add-saved-model"),
+  fastModel: document.querySelector("#fast-model"),
+  temperature: document.querySelector("#temperature"),
   ollamaHost: document.querySelector("#ollama-host"),
   modelUsage: document.querySelector("#model-usage"),
   contextCompactionThreshold: document.querySelector("#context-compaction-threshold"),
@@ -315,6 +320,10 @@ let queueChatId = null;
 let defaultOllamaHost = "http://127.0.0.1:11434";
 let commandPending = false;
 let activeChatId = null;
+let configuredModels = [];
+let settingsModelIds = [];
+let settingsDefaultModel = "";
+let activeChatModel = "";
 let currentChatProjectId = null;
 let selectedChatId = null;
 let hiddenChatsMode = false;
@@ -1246,6 +1255,7 @@ function setBusy(busy, paused = false) {
   elements.settingsToggle.disabled = busy || commandPending;
   elements.chatsToggle.disabled = busy || commandPending;
   elements.logoutButton.disabled = busy || commandPending;
+  elements.modelPill.disabled = busy || readOnlyChat || configuredModels.length < 2;
   elements.steerButton.hidden = !busy;
   elements.pausedControls.hidden = !chatPaused;
   setBreakLoopVisible(busy || commandPending);
@@ -1425,10 +1435,101 @@ function syncSettingsTheme() {
   document.body.classList.toggle("theme-settings", !elements.settingsPanel.hidden);
 }
 
+function renderSavedModels() {
+  elements.savedModelsList.replaceChildren();
+  for (const model of settingsModelIds) {
+    const row = document.createElement("div");
+    row.className = "saved-model-row";
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "default-model";
+    radio.value = model;
+    radio.checked = model === settingsDefaultModel;
+    radio.setAttribute("aria-label", `Set ${model} as default`);
+    radio.addEventListener("change", () => {
+      settingsDefaultModel = model;
+      renderSavedModels();
+    });
+    const name = document.createElement("span");
+    name.textContent = model;
+    name.title = model;
+    row.append(radio, name);
+    if (model === settingsDefaultModel) {
+      const badge = document.createElement("small");
+      badge.textContent = "Default";
+      row.append(badge);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet-button danger-button";
+    remove.dataset.removeModel = model;
+    remove.textContent = "Remove";
+    remove.disabled = settingsModelIds.length <= 1;
+    remove.setAttribute("aria-label", `Remove ${model}`);
+    row.append(remove);
+    elements.savedModelsList.append(row);
+  }
+  const selectedFastModel = elements.fastModel.value;
+  elements.fastModel.replaceChildren();
+  const sameAsChat = document.createElement("option");
+  sameAsChat.value = "";
+  sameAsChat.textContent = "Same as chat model";
+  elements.fastModel.append(sameAsChat);
+  for (const model of settingsModelIds) {
+    const option = document.createElement("option");
+    option.value = model;
+    option.textContent = model;
+    elements.fastModel.append(option);
+  }
+  elements.fastModel.value = settingsModelIds.includes(selectedFastModel)
+    ? selectedFastModel
+    : "";
+}
+
+function renderChatModelMenu(activeModel) {
+  elements.modelMenu.replaceChildren();
+  for (const model of configuredModels) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.role = "menuitemradio";
+    item.dataset.modelId = model;
+    item.setAttribute("aria-checked", String(model === activeModel));
+    const name = document.createElement("span");
+    name.textContent = model;
+    item.append(name);
+    if (model === activeModel) {
+      const selected = document.createElement("small");
+      selected.textContent = "Current";
+      item.append(selected);
+    }
+    elements.modelMenu.append(item);
+  }
+}
+
+function setActiveChatModel(model) {
+  activeChatModel = model || settingsDefaultModel || "";
+  elements.modelPill.textContent = activeChatModel;
+  elements.modelPill.setAttribute("aria-label", `Active model: ${activeChatModel}`);
+  elements.modelPill.disabled = readOnlyChat || chatBusy || configuredModels.length < 2;
+  renderChatModelMenu(activeChatModel);
+}
+
+function closeModelMenu() {
+  elements.modelMenu.hidden = true;
+  elements.modelPill.setAttribute("aria-expanded", "false");
+}
+
 function showSettings(config, isSetup, openPanel = true) {
   setStatus(elements.homeStatus, "");
   elements.workspaceSidebar.hidden = !configured;
-  elements.modelPill.textContent = config.model || "";
+  configuredModels = Array.isArray(config.models) && config.models.length
+    ? [...new Set(config.models)]
+    : [config.model];
+  if (!configuredModels.includes(config.model)) configuredModels.unshift(config.model);
+  settingsModelIds = [...configuredModels];
+  settingsDefaultModel = config.model;
+  if (!activeChatId) setActiveChatModel(config.model);
+  else renderChatModelMenu(activeChatModel);
   if (typeof config.default_ollama_host === "string") {
     defaultOllamaHost = config.default_ollama_host;
   }
@@ -1441,7 +1542,9 @@ function showSettings(config, isSetup, openPanel = true) {
   }
   elements.settingsHeading.textContent = isSetup ? "Set up your assistant" : "Assistant settings";
   elements.settingsClose.hidden = isSetup;
-  elements.modelName.value = config.model;
+  renderSavedModels();
+  elements.fastModel.value = config.fast_model || "";
+  elements.temperature.value = config.temperature == null ? "" : String(config.temperature);
   elements.ollamaHost.value = config.ollama_host || defaultOllamaHost;
   elements.modelUsage.value = JSON.stringify(config.model_usage || {}, null, 2);
   elements.contextCompactionThreshold.value = config.context_compaction_threshold_tokens;
@@ -2806,6 +2909,7 @@ function showChatTranscript(result) {
   activeChatId = result.active_chat_id;
   currentChatProjectId = result.chat?.project_id || null;
   readOnlyChat = Boolean(result.read_only);
+  setActiveChatModel(result.model || settingsDefaultModel);
   setMenuLabel(elements.hideActiveChat, hiddenChatsMode ? "Unhide" : "Hide");
   setMenuLabel(elements.archiveActiveChat, readOnlyChat ? "Restore" : "Archive");
   elements.hideActiveChat.hidden = readOnlyChat;
@@ -2873,6 +2977,9 @@ async function pollSession(chatId) {
       const result = await api(`/api/sessions/${encodeURIComponent(chatId)}`);
       if (activeChatId !== chatId || generation !== sessionPollGeneration) return;
       updateChatUsage(result.usage, result.telemetry);
+      if (result.model && result.model !== activeChatModel) {
+        setActiveChatModel(result.model);
+      }
       renderQueue(result.queue, result.queue_revision);
       if (result.running) pollInterval = 120;
       if (!elements.allowAllToggle.disabled) updateAllowAll(result.allow_all);
@@ -3034,11 +3141,38 @@ elements.chatActionsToggle.addEventListener("click", () => {
   elements.chatActionsMenu.hidden = !isOpen;
   elements.chatActionsToggle.setAttribute("aria-expanded", String(isOpen));
 });
+elements.modelPill.addEventListener("click", () => {
+  if (elements.modelPill.disabled) return;
+  const isOpen = elements.modelMenu.hidden;
+  elements.modelMenu.hidden = !isOpen;
+  elements.modelPill.setAttribute("aria-expanded", String(isOpen));
+});
+elements.modelMenu.addEventListener("click", async (event) => {
+  const item = event.target.closest("button[data-model-id]");
+  if (!item || !activeChatId || chatBusy) return;
+  try {
+    const result = await api("/api/chats", {
+      action: "set_model",
+      chat_id: activeChatId,
+      model: item.dataset.modelId,
+    });
+    updateChatUsage(result.usage, result.telemetry);
+    setActiveChatModel(result.model);
+    closeModelMenu();
+    setStatus(elements.connectionStatus, "");
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  }
+});
 document.addEventListener("click", (event) => {
   if (!elements.chatActionsMenu.contains(event.target)
       && !elements.chatActionsToggle.contains(event.target)) {
     elements.chatActionsMenu.hidden = true;
     elements.chatActionsToggle.setAttribute("aria-expanded", "false");
+  }
+  if (!elements.modelMenu.contains(event.target)
+      && !elements.modelPill.contains(event.target)) {
+    closeModelMenu();
   }
 });
 document.addEventListener("keydown", (event) => {
@@ -3046,6 +3180,10 @@ document.addEventListener("keydown", (event) => {
     elements.chatActionsMenu.hidden = true;
     elements.chatActionsToggle.setAttribute("aria-expanded", "false");
     elements.chatActionsToggle.focus();
+  }
+  if (event.key === "Escape" && !elements.modelMenu.hidden) {
+    closeModelMenu();
+    elements.modelPill.focus();
   }
 });
 elements.activeChatTitle.addEventListener("blur", () => { void saveActiveChatTitle(); });
@@ -3859,6 +3997,9 @@ elements.settingsForm.addEventListener("submit", async (event) => {
   elements.saveSettings.disabled = true;
   setStatus(elements.settingsStatus, "Saving...");
   try {
+    if (!settingsModelIds.length || !settingsModelIds.includes(settingsDefaultModel)) {
+      throw new Error("Add at least one saved model and choose a default.");
+    }
     const mcpServers = JSON.parse(elements.mcpServers.value || "[]");
     const modelUsage = JSON.parse(elements.modelUsage.value || "{}");
     const threshold = elements.contextCompactionThreshold.valueAsNumber;
@@ -3870,6 +4011,13 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     }
     if (!Array.isArray(mcpServers)) {
       throw new Error("MCP server configuration must be a JSON array.");
+    }
+    const temperature = elements.temperature.value === ""
+      ? null
+      : elements.temperature.valueAsNumber;
+    if (temperature !== null
+        && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
+      throw new Error("Temperature must be a number between 0.0 and 2.0.");
     }
     for (const server of mcpServers) {
       const toggle = [...elements.mcpControls.querySelectorAll("[data-server-name]")]
@@ -3883,7 +4031,10 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       skillStates[toggle.dataset.skillName] = toggle.checked;
     }
     const config = await api("/api/settings", {
-      model: elements.modelName.value,
+      model: settingsDefaultModel,
+      models: settingsModelIds,
+      fast_model: elements.fastModel.value,
+      temperature,
       ollama_host: elements.ollamaHost.value,
       image_gen: imageGenSettingsPayload(),
       mcp_servers: mcpServers,
@@ -3894,11 +4045,17 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       mcp_lazy_loading: elements.mcpLazyLoading.checked,
     });
     currentSkillStates = skillStates;
+    configuredModels = Array.isArray(config.models) ? [...config.models] : [...settingsModelIds];
+    settingsModelIds = [...configuredModels];
+    settingsDefaultModel = config.model || settingsDefaultModel;
+    elements.fastModel.value = config.fast_model || "";
+    elements.temperature.value = config.temperature == null ? "" : String(config.temperature);
+    renderSavedModels();
     setAlwaysMenuIcons(elements.menuIcons.checked);
     renderSkillControls(config.skills || []);
     configured = true;
-    elements.statusLine.textContent = `${config.name} | ${elements.modelName.value.trim()}`;
-    elements.modelPill.textContent = elements.modelName.value.trim();
+    elements.statusLine.textContent = `${config.name} | ${settingsDefaultModel}`;
+    setActiveChatModel(config.active_chat_model || settingsDefaultModel);
     elements.settingsToggle.hidden = false;
     elements.chatsToggle.hidden = false;
     elements.settingsPanel.hidden = true;
@@ -3918,6 +4075,40 @@ elements.settingsForm.addEventListener("submit", async (event) => {
   } finally {
     elements.saveSettings.disabled = false;
   }
+});
+
+elements.addSavedModel.addEventListener("click", () => {
+  const model = elements.savedModelId.value.trim();
+  if (!model) {
+    setStatus(elements.settingsStatus, "Enter a model ID to add.");
+    elements.savedModelId.focus();
+    return;
+  }
+  if (settingsModelIds.includes(model)) {
+    setStatus(elements.settingsStatus, "That model is already saved.");
+    elements.savedModelId.focus();
+    return;
+  }
+  settingsModelIds.push(model);
+  elements.savedModelId.value = "";
+  setStatus(elements.settingsStatus, "");
+  renderSavedModels();
+  elements.savedModelId.focus();
+});
+elements.savedModelId.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    elements.addSavedModel.click();
+  }
+});
+elements.savedModelsList.addEventListener("click", (event) => {
+  const remove = event.target.closest("button[data-remove-model]");
+  if (!remove || settingsModelIds.length <= 1) return;
+  settingsModelIds = settingsModelIds.filter((model) => model !== remove.dataset.removeModel);
+  if (settingsDefaultModel === remove.dataset.removeModel) {
+    settingsDefaultModel = settingsModelIds[0];
+  }
+  renderSavedModels();
 });
 
 elements.mcpServers.addEventListener("input", () => renderMcpControls());

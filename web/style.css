@@ -694,6 +694,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 
 #active-chat-title:focus { border-bottom: 1px solid var(--accent); }
 .model-pill {
+  cursor: pointer;
   max-width: 190px;
   overflow: hidden;
   padding: 4px 8px;
@@ -1219,6 +1220,45 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   color: #8e9db3;
   font: .68rem var(--mono);
 }
+.chat-controls .model-pill:hover,
+.chat-controls .model-pill:focus-visible { color: #d7e3f4; }
+.model-selector { position: relative; flex: 0 0 auto; }
+.model-menu {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  bottom: calc(100% + 8px);
+  display: grid;
+  min-width: 220px;
+  max-width: min(320px, 80vw);
+  max-height: 40vh;
+  gap: 3px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #202838;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 34%);
+}
+.model-menu[hidden] { display: none; }
+.model-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #c7d1df;
+  text-align: left;
+  cursor: pointer;
+}
+.model-menu button:hover,
+.model-menu button[aria-checked="true"] { background: #303d51; color: #eff5ff; }
+.model-menu button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-menu button small { color: #94b9ed; font-size: .68rem; }
 
 .attachment-list {
   display: flex;
@@ -1387,7 +1427,9 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .skill-command-only-option input { margin: 0; }
 .settings-tab-panel > input,
 .settings-tab-panel > textarea,
+.settings-tab-panel > select,
 .settings-tab-panel > .host-actions,
+.settings-tab-panel > .saved-models-section,
 .settings-tab-panel > .prompt-actions { grid-column: 2; }
 .settings-tab-panel > .prompt-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .settings-tab-panel textarea { min-height: 65px; }
@@ -1408,7 +1450,9 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   .settings-tab-panel:not(.extension-settings) { grid-template-columns: minmax(0, 1fr); }
   .settings-tab-panel > input,
   .settings-tab-panel > textarea,
+  .settings-tab-panel > select,
   .settings-tab-panel > .host-actions,
+  .settings-tab-panel > .saved-models-section,
   .settings-tab-panel > .prompt-actions { grid-column: 1; }
 }
 
@@ -1503,6 +1547,53 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 }
 .settings-panel details[open] > summary::after { transform: rotate(225deg) translate(-2px, -1px); }
 .settings-tab-panel[data-settings-panel="general"] > p + label { margin-top: 8px; }
+.saved-models-section,
+.saved-models-list { width: 100%; min-width: 0; box-sizing: border-box; }
+.saved-models-list { display: grid; gap: 5px; }
+.saved-model-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-sizing: border-box;
+}
+.saved-model-row input[type="radio"] {
+  width: 17px;
+  min-width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  margin: 0;
+  padding: 0;
+}
+.saved-model-row span {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: #d7dfeb;
+  font: .74rem var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.saved-model-row small { flex-shrink: 0; color: #94b9ed; font-size: .68rem; }
+.saved-model-row button { flex-shrink: 0; white-space: nowrap; }
+.saved-model-add {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: .5rem;
+  margin-top: 7px;
+  box-sizing: border-box;
+}
+.saved-model-add input { flex: 1; min-width: 0; margin: 0; }
+.saved-model-add button { flex-shrink: 0; white-space: nowrap; }
+.saved-models-section > p { margin-top: 5px; }
 .settings-tab-panel[data-settings-panel="general"] > label.menu-icons-option { margin: 2px 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .settings-tab-panel[data-settings-panel="about-me"] > label,

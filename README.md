@@ -4,7 +4,11 @@ LOA is a local assistant that uses Ollama for chat and DuckDuckGo for requested 
 
 The WebUI chat header shows reported chat tokens and the latest prompt's estimated context fill. Open the usage pill for chat, server-session, and lifetime totals; hover over an assistant message for its reported usage. The context indicator warns above 80%. Counts are cumulative across model requests, including repeated prompts, not unique context tokens. Completed requests are recorded in a private local `usage.sqlite3` database; a server session is the lifetime of the LOA process, and lifetime totals remain after chats are deleted. Earlier saved messages are included in their chat totals when possible, but are not retroactively included in session or lifetime totals. Missing provider counts or rates are shown as `N/A`, not zero. Canceled requests without final provider usage cannot be counted. Image generation costs are not included.
 
-In WebUI General settings, **Model context limits and rates (JSON)** maps exact Ollama model names to optional settings. For example:
+In **Settings > General**, maintain a **Saved models** list and choose the default for new chats. The chat header's model selector changes the model for the active chat; that choice is saved with the conversation, while chats without an override follow the current default. Existing settings with only one `model` are migrated automatically into a one-item saved list. Model IDs may refer to local or cloud models available through the configured Ollama host. The optional **Fast model** setting routes short steering responses to a saved model; leave it set to **Same as chat model** to use the active chat's selected model instead. Main chat turns and context usage continue to use the chat model.
+
+The optional **Temperature** setting accepts values from 0.0 to 2.0. Leave it blank to omit the temperature option and let Ollama use the model's own default.
+
+**Model context limits and rates (JSON)** maps exact model IDs to optional settings, so entries continue to work per model when switching chats. For example:
 
 ```json
 {
@@ -34,7 +38,7 @@ The build uses Nuitka in onefile mode and includes the WebUI assets. On macOS, i
 
 Nuitka uses all available CPU cores and retains its build directories for incremental builds. Install `ccache` with `brew install ccache` on macOS for faster C compilation. For local iteration, `./compile --fast` reuses an existing virtual environment and executable Swift runner and skips signing. Use `./compile --fast --sign` to enable signing, or `./compile --no-sign` to skip signing without skipping dependency checks and the Swift build.
 
-Start the WebUI with `./dist/loa --web`. The first visit lets you configure the Ollama model and connection settings in the browser. The assistant name is always LOA, and its base system prompt is fixed and identifies MexelRobi as its creator. Existing custom names and prompts are replaced with these fixed values; other settings are retained. Settings are saved in the user's application support directory. Use **Settings** or `/settings` in the WebUI to edit them later.
+Start the WebUI with `./dist/loa --web`. The first visit lets you configure saved model IDs, the default model, and the Ollama connection in the browser. The assistant name is always LOA, and its base system prompt is fixed and identifies MexelRobi as its creator. Existing custom names and prompts are replaced with these fixed values; other settings are retained. Settings are saved in the user's application support directory. Use **Settings** or `/settings` in the WebUI to edit them later.
 
 ## MCP servers and user skills
 

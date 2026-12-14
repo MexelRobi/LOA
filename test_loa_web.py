@@ -24,6 +24,7 @@ from unittest.mock import Mock, patch
 import loa_web
 import loa_agent
 import loa_storage
+import loa_usage
 
 
 class ChatActivationPersistenceTests(unittest.TestCase):
@@ -75,6 +76,7 @@ const classNames = new Set();
 const elements = {
   messages,
   connectionStatus: new Element(),
+  modelPill: new Element(),
   sendButton: new Element(),
   messageInput: new Element(),
   chatFiles: new Element(),
@@ -105,6 +107,7 @@ const busySource = source.slice(
 const controller = new Function("document", "elements", "configured", "commandPending",
   "setBreakLoopVisible", `
     let chatBusy = false, assistantStreaming = false, chatPaused = false;
+    let configuredModels = ["model-a", "model-b"], readOnlyChat = false;
     ${indicatorSource}
     ${busySource}
     return {
@@ -148,6 +151,35 @@ assert(html.includes('<meta name="viewport" content="width=device-width, initial
 
 
 class ChatTelemetryTests(unittest.TestCase):
+    def test_steering_uses_fast_model_and_falls_back_to_chat_model(self):
+        client = Mock()
+        config = loa_web.default_config()
+        config["model"] = "chat-model"
+        config["models"] = ["chat-model", "fast-model"]
+        config["fast_model"] = "fast-model"
+        with (
+            patch.object(loa_agent.ollama, "Client", return_value=client),
+            patch.object(
+                loa_agent, "_request_assistant_message",
+                return_value=({"content": "Quick response", "_loa_usage": {}}, True),
+            ) as request,
+        ):
+            loa_agent.get_steering_reply(config, [{"role": "user", "content": "Why?"}])
+        self.assertEqual(request.call_args.args[0]["model"], "fast-model")
+        self.assertTrue(request.call_args.kwargs["track_usage"])
+        self.assertEqual(config["model"], "chat-model")
+
+        config["fast_model"] = ""
+        with (
+            patch.object(loa_agent.ollama, "Client", return_value=client),
+            patch.object(
+                loa_agent, "_request_assistant_message",
+                return_value=({"content": "Chat model response", "_loa_usage": {}}, True),
+            ) as request,
+        ):
+            loa_agent.get_steering_reply(config, [{"role": "user", "content": "Why?"}])
+        self.assertEqual(request.call_args.args[0]["model"], "chat-model")
+
     def test_tool_call_text_and_usage_are_visible_in_transcript(self):
         messages = [{
             "role": "assistant", "content": "Checking.",
@@ -316,10 +348,14 @@ const elements = {
   settingsForm: {addEventListener: (_event, fn) => { elements.submit = fn; }, querySelectorAll: () => []},
   saveSettings: {},
   settingsStatus: {}, mcpServers: {value: "[]"}, modelUsage: {value: "{}"},
+  savedModelsList: {addEventListener() {}}, savedModelId: {value: "", addEventListener() {}},
+  fastModel: {value: ""},
+  temperature: {value: "", valueAsNumber: NaN},
+  addSavedModel: {addEventListener() {}},
   contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true},
   mcpControls: {querySelectorAll: () => []}, skillsList: {querySelectorAll: () => []},
-  modelName: {value: "model"}, ollamaHost: {value: "http://localhost"},
+  ollamaHost: {value: "http://localhost"},
   menuIcons: {checked: false}, statusLine: {}, settingsToggle: {}, chatsToggle: {},
   settingsPanel: {}, chatsPanel: {}, chatForm: {}
 };
@@ -327,21 +363,94 @@ const calls = [];
 const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayload",
   "setAlwaysMenuIcons", "renderSkillControls", "showHome", `
   let currentSkillStates = {}, configured = false, readOnlyChat = false, activeChatId = null;
+  let settingsModelIds = ["model"], settingsDefaultModel = "model";
+  let configuredModels = ["model"], activeChatModel = "", chatBusy = false;
+  let elementsModelPill = {};
+  function setActiveChatModel(model) { activeChatModel = model; }
+  function renderSavedModels() {}
   ${handler}
 `)(elements, async (_path, payload) => { calls.push(payload); return {name: "LOA"}; },
    (element, text) => { element.text = text; }, () => ({}), () => {}, () => {}, async () => {});
 (async () => {
   await elements.submit({preventDefault() {}});
+  assert.equal(calls[0].model, "model");
+  assert.deepEqual(calls[0].models, ["model"]);
   assert.equal(calls[0].context_compaction_threshold_tokens, 7500);
   assert.equal(calls[0].mcp_lazy_loading, true);
+  assert.equal(calls[0].temperature, null);
   elements.contextCompactionThreshold.valueAsNumber = 0;
+  elements.temperature.value = "0.7";
+  elements.temperature.valueAsNumber = 0.7;
   await elements.submit({preventDefault() {}});
   assert.equal(calls[1].context_compaction_threshold_tokens, 0);
+  assert.equal(calls[1].temperature, 0.7);
   elements.contextCompactionThreshold.valueAsNumber = -1;
   await elements.submit({preventDefault() {}});
   assert.equal(calls.length, 2);
   assert.match(elements.settingsStatus.text, /non-negative integer/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_saved_models_and_chat_model_menu_render_and_select_active_models(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const html = fs.readFileSync("web/index.html", "utf8");
+const css = fs.readFileSync("web/style.css", "utf8");
+class Element {
+  constructor(tag = "div") {
+    this.tagName = tag; this.children = []; this.attributes = {}; this.dataset = {};
+    this.value = ""; this.textContent = ""; this.disabled = false; this.checked = false;
+    this.className = ""; this.listeners = {};
+  }
+  append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
+  replaceChildren(...children) { this.children = []; this.append(...children); }
+  addEventListener(name, fn) { this.listeners[name] = fn; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+}
+const elements = {
+  savedModelsList:new Element(), modelMenu:new Element(), modelPill:new Element(),
+  fastModel:new Element(),
+};
+const document = {createElement: tag => new Element(tag)};
+const uiSource = source.slice(
+  source.indexOf("function renderSavedModels()"),
+  source.indexOf("function closeModelMenu()")
+);
+const ui = new Function("document", "elements", `
+  let settingsModelIds = ["local:latest", "glm-5.3-flash:cloud"];
+  let settingsDefaultModel = "glm-5.3-flash:cloud";
+  let configuredModels = [...settingsModelIds], activeChatModel = "";
+  let readOnlyChat = false, chatBusy = false;
+  ${uiSource}
+  renderSavedModels();
+  renderChatModelMenu(settingsDefaultModel);
+  return {settingsModelIds, settingsDefaultModel, saved:elements.savedModelsList.children,
+    choices:elements.modelMenu.children};
+`)(document, elements);
+assert(html.includes('id="saved-models-list"'));
+assert(html.includes('id="saved-model-id"'));
+assert(html.includes('id="model-menu"'));
+assert.equal(ui.saved.length, 2);
+assert.equal(ui.saved[1].children[0].checked, true);
+assert.equal(ui.saved[0].children[2].disabled, false);
+assert.equal(ui.saved[0].children[1].title, "local:latest");
+assert.equal(ui.choices.length, 2);
+assert.equal(ui.choices[1].attributes["aria-checked"], "true");
+assert.equal(ui.choices[0].attributes["aria-checked"], "false");
+assert.equal(ui.choices[1].children[1].textContent, "Current");
+assert.equal(elements.fastModel.children[0].value, "");
+assert.equal(elements.fastModel.children[0].textContent, "Same as chat model");
+assert.equal(elements.fastModel.children.length, 3);
+assert.match(css, /\.saved-model-row\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;[^}]*justify-content:\s*space-between;[^}]*box-sizing:\s*border-box;/s);
+assert.match(css, /\.saved-model-row input\[type="radio"\]\s*\{[^}]*width:\s*17px;[^}]*flex:\s*0 0 17px;/s);
+assert.match(css, /\.saved-model-row span\s*\{[^}]*min-width:\s*0;[^}]*flex:\s*1 1 auto;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
+assert.match(css, /\.saved-model-add\s*\{[^}]*width:\s*100%;[^}]*box-sizing:\s*border-box;/s);
 """
         result = subprocess.run(
             ["node", "-e", script], cwd=Path(__file__).parent,
@@ -1137,6 +1246,8 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
 
     def test_config_endpoint_returns_compaction_threshold(self):
         self.state.config["context_compaction_threshold_tokens"] = 7000
+        self.state.config["fast_model"] = self.state.config["model"]
+        self.state.config["temperature"] = 0.6
         with (
             patch.object(loa_web, "list_user_skills", return_value=[]),
             patch.object(loa_web, "load_about_me", return_value={}),
@@ -1146,6 +1257,82 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             status, config = self.request("/api/config")
         self.assertEqual(status, 200)
         self.assertEqual(config["context_compaction_threshold_tokens"], 7000)
+        self.assertEqual(config["models"], [config["model"]])
+        self.assertEqual(config["fast_model"], config["model"])
+        self.assertEqual(config["temperature"], 0.6)
+
+    def test_chat_model_switch_persists_and_controls_reply_and_telemetry(self):
+        self.state.config["model"] = "default-model"
+        self.state.config["models"] = [
+            "default-model", "selected-model", "other-model", "fast-model",
+        ]
+        self.state.config["fast_model"] = "fast-model"
+        self.state.config["model_usage"] = {"selected-model": {"context_limit": 777}}
+        chat = loa_storage.new_chat_session()
+        chat["messages"] = [{"role": "user", "content": "Existing chat"}]
+        self.chats[chat["id"]] = deepcopy(chat)
+        loa_usage.record_usage(
+            "default-model", chat["id"],
+            {"prompt_tokens": 50, "completion_tokens": 2}, {},
+        )
+        loa_usage.record_usage(
+            "selected-model", chat["id"],
+            {"prompt_tokens": 30, "completion_tokens": 3}, {},
+        )
+        status, opened = self.request("/api/chats", {
+            "action": "open", "chat_id": chat["id"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(opened["model"], "default-model")
+
+        status, selected = self.request("/api/chats", {
+            "action": "set_model", "chat_id": chat["id"], "model": "selected-model",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(selected["model"], "selected-model")
+        self.assertEqual(self.chats[chat["id"]]["model"], "selected-model")
+
+        started = threading.Event()
+        observed_models = []
+
+        def reply(config, messages, **_kwargs):
+            observed_models.append(config["model"])
+            self.assertEqual(config["fast_model"], "fast-model")
+            started.set()
+            self.assertTrue(self.release.wait(3))
+            history = deepcopy(messages)
+            history.append({"role": "assistant", "content": "Selected model reply"})
+            return {
+                "history": history, "text": "Selected model reply", "sources": [],
+                "action": None, "command": None, "command_reason": None, "tasks": [],
+            }
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply):
+            status, _ = self.request("/api/chat", {
+                "chat_id": chat["id"], "message": "Use this model",
+            })
+            self.assertEqual(status, 200)
+            self.assertTrue(started.wait(2))
+            busy_status, busy_result = self.request("/api/chats", {
+                "action": "set_model", "chat_id": chat["id"], "model": "other-model",
+            })
+            self.assertEqual(busy_status, 409)
+            self.assertIn("operation to finish", busy_result["error"])
+            self.release.set()
+            self.wait_finished(chat["id"])
+
+        with patch.object(loa_web, "usage_totals", wraps=loa_usage.usage_totals) as totals:
+            status, snapshot = self.request(f"/api/sessions/{chat['id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(observed_models, ["selected-model"])
+        self.assertEqual(snapshot["model"], "selected-model")
+        self.assertEqual(snapshot["telemetry"]["chat"]["context_limit"], 777)
+        self.assertEqual(snapshot["telemetry"]["chat"]["current_prompt_tokens"], 30)
+        totals.assert_called_once_with(
+            chat["id"],
+            active_model="selected-model",
+            model_usage=self.state.config["model_usage"],
+        )
 
     def test_clear_chat_keeps_the_session_and_rebuilds_its_system_prompt(self):
         chat = loa_storage.new_chat_session()
@@ -1890,8 +2077,9 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         chat = loa_storage.new_chat_session()
         chat["messages"] = [{"role": "user", "content": "Count usage"}]
         self.chats[chat["id"]] = deepcopy(chat)
-        record_usage("model", chat["id"], {"prompt_tokens": 50, "completion_tokens": 10}, {
-            "model": {"context_limit": 100}
+        model = self.state.config["model"]
+        record_usage(model, chat["id"], {"prompt_tokens": 50, "completion_tokens": 10}, {
+            model: {"context_limit": 100}
         })
         status, response = self.request("/api/chats", {"action": "open", "chat_id": chat["id"]})
         self.assertEqual(status, 200)
@@ -2884,6 +3072,9 @@ class WebSettingsTests(unittest.TestCase):
     def test_existing_custom_identity_is_migrated_without_changing_other_settings(self):
         config = loa_web.default_config()
         config.update(name="Old assistant", prompt="Old prompt", model="custom-model")
+        del config["models"]
+        del config["fast_model"]
+        del config["temperature"]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             path.write_text(json.dumps(config))
@@ -2896,6 +3087,9 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loaded["name"], loa_web.DEFAULT_NAME)
                 self.assertEqual(loaded["prompt"], loa_web.DEFAULT_PROMPT)
                 self.assertEqual(loaded["model"], "custom-model")
+                self.assertEqual(loaded["models"], ["custom-model"])
+                self.assertEqual(loaded["fast_model"], "")
+                self.assertIsNone(loaded["temperature"])
                 self.assertEqual(saved, loaded)
                 config["name"] = "Changed again"
                 config["prompt"] = "Changed again"
@@ -2935,6 +3129,10 @@ class WebSettingsTests(unittest.TestCase):
         payload.pop("name")
         payload.pop("prompt")
         payload["image_gen"]["model"] = "test-image-model"
+        payload["model"] = "test-model"
+        payload["models"] = ["test-model", "another-model"]
+        payload["fast_model"] = "another-model"
+        payload["temperature"] = 1.4
         payload["menu_icons"] = True
         payload["mcp_lazy_loading"] = False
         payload["context_compaction_threshold_tokens"] = 7500
@@ -2959,6 +3157,9 @@ class WebSettingsTests(unittest.TestCase):
                 handler._save_settings(payload)
                 self.assertTrue(loa_storage.load_config()["menu_icons"])
                 self.assertEqual(loa_storage.load_config()["model_usage"], payload["model_usage"])
+                self.assertEqual(loa_storage.load_config()["models"], payload["models"])
+                self.assertEqual(loa_storage.load_config()["fast_model"], "another-model")
+                self.assertEqual(loa_storage.load_config()["temperature"], 1.4)
                 self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], 7500)
                 self.assertFalse(loa_storage.load_config()["mcp_lazy_loading"])
             saved = json.loads(path.read_text())
@@ -2968,6 +3169,44 @@ class WebSettingsTests(unittest.TestCase):
         self.assertTrue(saved["menu_icons"])
         self.assertEqual(saved["context_compaction_threshold_tokens"], 7500)
         self.assertFalse(saved["mcp_lazy_loading"])
+        self.assertEqual(saved["models"], ["test-model", "another-model"])
+        self.assertEqual(saved["fast_model"], "another-model")
+        self.assertEqual(saved["temperature"], 1.4)
+
+    def test_temperature_defaults_round_trips_and_rejects_invalid_values(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        self.assertIsNone(state.config["temperature"])
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        invalid_values = (True, float("nan"), float("inf"), float("-inf"), -0.1, 2.1, "1.0")
+        for value in (0.0, 0.7, 2.0):
+            with self.subTest(valid_temperature=value), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "config.json"
+                config = deepcopy(state.config)
+                config["temperature"] = value
+                with (
+                    patch.object(loa_storage, "config_file_path", return_value=path),
+                    patch.object(loa_storage, "ensure_skills_directory"),
+                ):
+                    loa_storage.save_config(config)
+                    self.assertEqual(loa_storage.load_config()["temperature"], value)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            config = deepcopy(state.config)
+            config["temperature"] = ""
+            with patch.object(loa_storage, "config_file_path", return_value=path):
+                loa_storage.save_config(config)
+                self.assertIsNone(json.loads(path.read_text())["temperature"])
+                for value in invalid_values:
+                    invalid = deepcopy(config)
+                    invalid["temperature"] = value
+                    with self.subTest(invalid_temperature=value), self.assertRaisesRegex(
+                        ValueError, "Temperature"
+                    ):
+                        loa_storage.save_config(invalid)
+                    with self.assertRaisesRegex(ValueError, "Temperature"):
+                        handler._save_settings({"model": state.config["model"], "temperature": value})
 
     def test_compaction_threshold_validation_and_default_migration(self):
         with tempfile.TemporaryDirectory() as directory:

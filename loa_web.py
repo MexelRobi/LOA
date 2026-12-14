@@ -83,6 +83,8 @@ from loa_config import (
     DEFAULT_PROMPT,
     default_config,
     default_ollama_host,
+    normalize_models,
+    normalize_temperature,
 )
 from loa_storage import (
     ChatSession,
@@ -604,6 +606,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     {
                         "name": state.config["name"],
                         "model": state.config["model"],
+                        "models": state.config["models"],
+                        "fast_model": state.config.get("fast_model", ""),
+                        "temperature": state.config.get("temperature"),
                         "prompt": state.config["prompt"],
                         "ollama_host": state.config["ollama_host"],
                         "mcp_lazy_loading": state.config.get("mcp_lazy_loading", True),
@@ -1086,6 +1091,19 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         model = payload.get("model")
         if not isinstance(model, str) or not model.strip():
             raise ValueError("Model must not be empty.")
+        models = normalize_models(
+            payload.get("models", state.config.get("models")),
+            model,
+        )
+        fast_model = payload.get("fast_model", state.config.get("fast_model", ""))
+        if not isinstance(fast_model, str):
+            raise ValueError("Fast model must be text.")
+        fast_model = fast_model.strip()
+        if fast_model and fast_model not in models:
+            raise ValueError("Fast model must be one of the saved models.")
+        temperature = normalize_temperature(payload.get(
+            "temperature", state.config.get("temperature")
+        ))
         host_value = payload.get("ollama_host")
         if host_value is not None and not isinstance(host_value, str):
             raise ValueError("Ollama host URL must be text.")
@@ -1136,6 +1154,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         assistant_config: AssistantConfig = {
             "name": DEFAULT_NAME,
             "model": model.strip(),
+            "models": models,
+            "fast_model": fast_model,
+            "temperature": temperature,
             "prompt": DEFAULT_PROMPT,
             "ollama_host": ollama_host,
             "mcp_lazy_loading": payload.get(
@@ -1187,6 +1208,14 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             {
                 "ok": True,
                 "name": assistant_config["name"],
+                "model": assistant_config["model"],
+                "models": assistant_config["models"],
+                "fast_model": assistant_config["fast_model"],
+                "temperature": assistant_config["temperature"],
+                "active_chat_model": (
+                    state.session.get("model") or assistant_config["model"]
+                    if state.session else assistant_config["model"]
+                ),
                 "mcp_lazy_loading": assistant_config["mcp_lazy_loading"],
                 "image_gen": _public_image_gen_settings(assistant_config),
                 "mcp_status": state.mcp_status,
@@ -1577,6 +1606,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "new",
             "open",
             "home",
+            "set_model",
             "clear",
             "rename",
             "delete",
@@ -1594,6 +1624,21 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("PINs do not match.")
             set_hidden_chat_pin(pin)
             self._send_json({"ok": True})
+            return
+        if operation == "set_model":
+            session = state.session
+            if session is None or payload.get("chat_id") != session["id"]:
+                raise WebChatConflictError("Reopen this conversation before changing its model.")
+            if session["hidden"] and not self._hidden_unlocked():
+                raise WebChatConflictError("Unlock hidden chats first.")
+            if state.chat_operations.get(session["id"], {}).get("running"):
+                raise WebChatConflictError("Wait for this chat's operation to finish before changing its model.")
+            model = _required_string(payload, "model")
+            if model not in state.config["models"]:
+                raise ValueError("Choose a model saved in Settings.")
+            session["model"] = model
+            save_chat_session(session)
+            self._send_json(self._session_snapshot(session))
             return
         if operation == "unlock":
             if not has_hidden_chat_pin():
@@ -1735,10 +1780,13 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "title": state.session["title"],
                         "updated_at": state.session["updated_at"],
                         "summary": state.session["summary"],
+                        "model": state.session.get("model"),
                     }
                     if state.session
                     else None
                 ),
+                "model": snapshot["model"],
+                "models": state.config["models"],
                 "pending_action": (
                     public_action(state.pending_action)
                     if state.pending_action
@@ -1852,7 +1900,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             usage = _chat_usage([])
             usage_messages = []
         telemetry = usage_totals(
-            chat_id if session and not (session["hidden"] and not self._hidden_unlocked()) else None
+            chat_id if session and not (session["hidden"] and not self._hidden_unlocked()) else None,
+            active_model=(session.get("model") or state.config["model"]) if session else state.config["model"],
+            model_usage=state.config.get("model_usage", {}),
         )
         legacy = [
             message for message in usage_messages
@@ -1882,6 +1932,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "read_only": read_only,
             "active_chat_id": chat_id,
             "chat_id": chat_id,
+            "model": (
+                session.get("model") or state.config["model"]
+                if session else state.config["model"]
+            ),
             "title": session["title"] if session else None,
             "chat": (
                 {key: session[key] for key in (
@@ -2085,6 +2139,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         worker_state = WebChatState(
             deepcopy(state.config),
             allow_all=state.allow_all,
+        )
+        worker_state.config["model"] = (
+            state.session.get("model") or state.config["model"]
         )
         worker_state.lock = state.lock
         worker_state.session = deepcopy(state.session)
