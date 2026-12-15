@@ -75,10 +75,6 @@ CANCELED_ACTION_RESPONSE = (
     "Request canceled by user. Do not retry this command or tool call; stop and ask "
     "the user for further instructions."
 )
-BREAK_LOOP_MESSAGE = (
-    "STOP. Immediately cancel all further tool and command requests, break out of "
-    "the current loop, and wait for further user input."
-)
 
 
 class AgentCancelled(Exception):

@@ -37,7 +37,6 @@ from loa_auth import MIN_PASSWORD_LENGTH, has_web_password, save_web_password, v
 from loa_agent import (
     AgentCancelled,
     AgentCancellation,
-    BREAK_LOOP_MESSAGE,
     CANCELED_ACTION_RESPONSE,
     _truncate_model_tool_output,
     action_task,
