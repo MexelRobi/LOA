@@ -2064,7 +2064,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         state.pending_action = None
         state.pending_command = None
         state.pending_command_reason = None
-        state.messages.append({"role": "user", "content": BREAK_LOOP_MESSAGE})
         state.transcript = _session_transcript(state.messages)
         _save_active_chat(state)
         return task
