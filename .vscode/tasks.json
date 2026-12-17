@@ -17,7 +17,7 @@
       "problemMatcher": []
     },
     {
-      "label": "Run LOA web server",
+      "label": "Start LOA web server",
       "type": "process",
       "command": "${workspaceFolder}/.venv/bin/python3",
       "args": [
@@ -29,8 +29,36 @@
       "options": {
         "cwd": "${workspaceFolder}",
         "statusbar": {
+          "hide": true
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "pattern": {
+          "regexp": ".*"
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^Loading web server dependencies\\.\\.\\.$",
+          "endsPattern": "^LOA web chat is listening on port \\d+\\.$"
+        }
+      }
+    },
+    {
+      "label": "Run LOA web server",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python3",
+      "args": [
+        "-c",
+        "import webbrowser; webbrowser.open('http://localhost:8085')"
+      ],
+      "dependsOn": "Start LOA web server",
+      "dependsOrder": "sequence",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
           "label": "$(globe) Web :8085",
-          "detail": "Run the LOA web server on port 8085",
+          "detail": "Start the LOA web server and open it in your browser",
           "color": "#4EC9B0"
         }
       },
