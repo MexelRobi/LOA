@@ -1,0 +1,40 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Compile LOA",
+      "type": "process",
+      "command": "${workspaceFolder}/compile",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "label": "$(tools) Compile",
+          "detail": "Build LOA",
+          "color": "#D7BA7D"
+        }
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run LOA web server",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python3",
+      "args": [
+        "loa.py",
+        "--web",
+        "--port",
+        "8085"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "label": "$(globe) Web :8085",
+          "detail": "Run the LOA web server on port 8085",
+          "color": "#4EC9B0"
+        }
+      },
+      "problemMatcher": []
+    }
+  ]
+}
