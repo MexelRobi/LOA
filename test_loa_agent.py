@@ -253,7 +253,7 @@ class RuntimeContextTests(unittest.TestCase):
 
         self.assertTrue(prompt.startswith(loa_config.DEFAULT_PROMPT))
         self.assertIn("created by MexelRobi", prompt)
-        self.assertIn("Reply in the user's preferred language", prompt)
+        self.assertIn("Reply in English", prompt)
         self.assertRegex(
             prompt,
             r"Current local date and time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}",
@@ -1336,6 +1336,93 @@ class StreamingChatTests(unittest.TestCase):
         )
         self.assertTrue(tools_enabled)
         self.assertTrue(client.chat.call_args.kwargs["stream"])
+
+    def test_thinking_is_streamed_separately_and_preserved_with_usage(self):
+        client = Mock()
+        client.chat.return_value = iter([
+            {"message": {"thinking": "First "}},
+            {"message": {"thinking": "thought.", "content": "Answer"}},
+            {"eval_count": 4, "message": {}},
+        ])
+        thoughts, tokens = [], []
+        with (
+            patch("loa_agent.build_system_prompt", return_value="system"),
+            patch("loa_agent.record_usage", return_value={"completion_tokens": 4}),
+        ):
+            message, _ = loa_agent._request_assistant_message(
+                loa_config.default_config(), [{"role": "user", "content": "Hi"}],
+                client, on_token=tokens.append, on_thinking=thoughts.append,
+                track_usage=True,
+            )
+        self.assertEqual(thoughts, ["First ", "thought."])
+        self.assertEqual(tokens, ["Answer"])
+        self.assertEqual(message["thinking"], "First thought.")
+        self.assertEqual(message["content"], "Answer")
+        self.assertIs(client.chat.call_args.kwargs["think"], True)
+
+    def test_unsupported_thinking_retries_without_think_option(self):
+        client = Mock()
+        client.chat.side_effect = [
+            loa_agent.ollama.ResponseError(
+                "model does not support thinking", status_code=400,
+            ),
+            iter([{"message": {"content": "Answer"}}]),
+        ]
+        with (
+            patch("loa_agent.build_system_prompt", return_value="system"),
+            self.assertLogs("loa_agent", level="WARNING"),
+        ):
+            message, _ = loa_agent._request_assistant_message(
+                loa_config.default_config(), [{"role": "user", "content": "Hi"}],
+                client, plain_chat=True,
+            )
+        calls = client.chat.call_args_list
+        self.assertIs(calls[0].kwargs["think"], True)
+        self.assertNotIn("think", calls[1].kwargs)
+        self.assertEqual(message["content"], "Answer")
+
+    def test_non_streaming_response_preserves_thinking(self):
+        client = Mock()
+        client.chat.side_effect = [
+            TypeError("unexpected keyword argument 'stream'"),
+            {"message": {"content": "Answer", "thinking": "Consider"}, "eval_count": 2},
+        ]
+        thoughts = []
+        with patch("loa_agent.build_system_prompt", return_value="system"):
+            message, _ = loa_agent._request_assistant_message(
+                loa_config.default_config(), [{"role": "user", "content": "Hi"}],
+                client, plain_chat=True, on_thinking=thoughts.append,
+            )
+        self.assertEqual(thoughts, ["Consider"])
+        self.assertEqual(message["thinking"], "Consider")
+
+    def test_thoughts_survive_tool_rounds_without_entering_model_history(self):
+        call = {"function": {"name": "web_search", "arguments": {"query": "news"}}}
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", side_effect=[
+                ({"content": "", "thinking": "Search first", "tool_calls": [call]}, True),
+                ({"content": "Done", "thinking": "Summarize"}, True),
+            ]),
+            patch("loa_agent.search_web", return_value=[]),
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(), [{"role": "user", "content": "News"}],
+            )
+        assistants = [m for m in reply["history"] if m["role"] == "assistant"]
+        self.assertEqual([m["ui"]["thinking"] for m in assistants], ["Search first", "Summarize"])
+        self.assertNotIn("ui", loa_agent._model_message(assistants[0]))
+
+    def test_compact_file_tool_explains_complete_overwrite_and_append(self):
+        tool = next(
+            item["function"] for item in loa_agent._compact_tools(loa_agent.BASE_TOOLS)
+            if item["function"]["name"] == "edit_or_write_file"
+        )
+        self.assertIn("replaces the entire file", tool["description"])
+        self.assertIn("read it first", tool["description"])
+        self.assertIn("default", tool["parameters"]["properties"]["mode"]["description"])
+        self.assertIn("only the text to add", tool["parameters"]["properties"]["content"]["description"])
 
     def test_streaming_is_retried_without_stream_when_client_rejects_it(self):
         config = loa_config.default_config()

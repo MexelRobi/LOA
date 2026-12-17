@@ -995,6 +995,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   background: transparent;
 }
 .message.tool details.tool-step,
+.message details.tool-round,
 .tool-round {
   margin: 0;
   border: 0;
@@ -1002,6 +1003,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   background: transparent;
 }
 .message.tool .tool-step > summary,
+.message details.tool-round > summary,
 .tool-round > summary {
   display: flex;
   min-height: 26px;
@@ -1015,8 +1017,10 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   list-style: none;
 }
 .message.tool .tool-step > summary::-webkit-details-marker,
+.message details.tool-round > summary::-webkit-details-marker,
 .tool-round > summary::-webkit-details-marker { display: none; }
 .message.tool .tool-step > summary::before,
+.message details.tool-round > summary::before,
 .tool-round > summary::before { content: none; }
 .tool-icon {
   width: 16px;
@@ -1052,6 +1056,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   align-self: center;
   margin: 0 auto 4px;
 }
+.message details.tool-round > summary,
 .tool-round > summary {
   min-height: 28px;
   gap: 8px;

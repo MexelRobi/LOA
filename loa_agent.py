@@ -446,15 +446,23 @@ TOOLS = [
         "function": {
             "name": "edit_or_write_file",
             "description": (
-                "Propose creating or editing a text file. The user must approve "
-                "the proposed change before it is written."
+                "Propose writing a text file; approval is required. Overwrite replaces "
+                "the entire file, not just part of it; read it first and include all "
+                "content to preserve. Append adds content at the end."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
-                    "content": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["overwrite", "append"]},
+                    "content": {
+                        "type": "string",
+                        "description": "Complete replacement content for overwrite, or only the text to add for append.",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["overwrite", "append"],
+                        "description": "overwrite (default) replaces the entire file; append adds to the end.",
+                    },
                     "reason": {"type": "string"},
                 },
                 "required": ["path", "content"],
@@ -1446,6 +1454,7 @@ def _request_assistant_message(
     tools_override: list[dict[str, Any]] | None = None,
     scheduled: bool = False,
     compact_history: bool = True,
+    on_thinking: Callable[[str], None] | None = None,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
     from loa_skills import enabled_skill_context
@@ -1530,6 +1539,7 @@ def _request_assistant_message(
         include_tools=tools_enabled and not plain_chat,
     )
     def request(parameters: dict[str, Any]) -> object:
+        parameters["think"] = True
         temperature = (
             model_usage_settings.get("temperature")
             if isinstance(model_usage_settings, dict)
@@ -1545,7 +1555,8 @@ def _request_assistant_message(
             parameters["options"] = options
             try:
                 message = _request_ollama_chat(
-                    client, parameters, cancellation, on_token, scheduled=True
+                    client, parameters, cancellation, on_token, scheduled=True,
+                    **({"on_thinking": on_thinking} if on_thinking else {}),
                 )
             except ollama.ResponseError as error:
                 if error.status_code != 400 or not re.search(
@@ -1564,10 +1575,14 @@ def _request_assistant_message(
                 else:
                     parameters.pop("options", None)
                 message = _request_ollama_chat(
-                    client, parameters, cancellation, on_token, scheduled=True
+                    client, parameters, cancellation, on_token, scheduled=True,
+                    **({"on_thinking": on_thinking} if on_thinking else {}),
                 )
         else:
-            message = _request_ollama_chat(client, parameters, cancellation, on_token)
+            message = _request_ollama_chat(
+                client, parameters, cancellation, on_token,
+                **({"on_thinking": on_thinking} if on_thinking else {}),
+            )
         if not track_usage:
             return message
         usage = _field(message, "_loa_usage") or {}
@@ -1588,6 +1603,7 @@ def _request_assistant_message(
         return {
             "role": _field(message, "role", "assistant"),
             "content": _field(message, "content", ""),
+            "thinking": _field(message, "thinking", ""),
             "tool_calls": _field(message, "tool_calls") or [],
             "_loa_usage": recorded,
         }
@@ -1718,24 +1734,49 @@ def _request_ollama_chat(
     on_token: Callable[[str], None] | None,
     *,
     scheduled: bool = False,
+    on_thinking: Callable[[str], None] | None = None,
 ) -> object:
     tokens_emitted = False
+
+    def request_chat(*, stream: bool | None) -> object:
+        request_parameters = dict(parameters)
+        if stream is not None:
+            request_parameters["stream"] = stream
+        try:
+            return client.chat(**request_parameters)
+        except (TypeError, ollama.ResponseError) as error:
+            if not parameters.get("think") or not _thinking_compatibility_error(error):
+                raise
+            logging.getLogger(__name__).warning(
+                "Model does not support the thinking option; retrying without it."
+            )
+            fallback_parameters = dict(parameters)
+            fallback_parameters.pop("think")
+            if stream is not None:
+                fallback_parameters["stream"] = stream
+            return client.chat(**fallback_parameters)
 
     def consume(response: object) -> object:
         nonlocal tokens_emitted
         message = _field(response, "message")
         if message is not None:
             usage = _ollama_usage(response)
+            thinking = _field(message, "thinking")
+            if thinking and on_thinking is not None:
+                on_thinking(str(thinking))
+                tokens_emitted = True
             if usage:
                 return {
                     "role": _field(message, "role", "assistant"),
                     "content": _field(message, "content", ""),
+                    "thinking": thinking or "",
                     "tool_calls": _field(message, "tool_calls") or [],
                     "_loa_usage": usage,
                 }
             return message
 
         content: list[str] = []
+        thinking_parts: list[str] = []
         content_length = 0
         last_repetition_check = 0
         recent_text = ""
@@ -1750,6 +1791,13 @@ def _request_ollama_chat(
                 break
             usage.update(_ollama_usage(chunk))
             chunk_message = _field(chunk, "message", {})
+            thought = _field(chunk_message, "thinking")
+            if thought:
+                thought = str(thought)
+                thinking_parts.append(thought)
+                if on_thinking is not None:
+                    on_thinking(thought)
+                    tokens_emitted = True
             token = _field(chunk_message, "content")
             if token:
                 token = str(token)
@@ -1800,6 +1848,8 @@ def _request_ollama_chat(
                 except json.JSONDecodeError:
                     pass
         result: dict[str, Any] = {"role": "assistant", "content": "".join(content)}
+        if thinking_parts:
+            result["thinking"] = "".join(thinking_parts)
         if usage:
             result["_loa_usage"] = usage
         if tool_calls:
@@ -1823,15 +1873,51 @@ def _request_ollama_chat(
 
     try:
         _check_cancellation(cancellation)
-        response = client.chat(**parameters, stream=True)
+        response = request_chat(stream=True)
         if isinstance(response, dict) or _field(response, "message") is not None:
             return consume(response)
         return consume(iter(response))
     except (TypeError, ollama.ResponseError) as error:
-        if tokens_emitted or not streaming_unsupported(error):
+        if tokens_emitted:
+            raise
+        if parameters.get("think") and _thinking_compatibility_error(error):
+            fallback_parameters = dict(parameters)
+            fallback_parameters.pop("think")
+            logging.getLogger(__name__).warning(
+                "Model does not support the thinking option; retrying without it."
+            )
+            return _request_ollama_chat(
+                client,
+                fallback_parameters,
+                cancellation,
+                on_token,
+                scheduled=scheduled,
+                on_thinking=on_thinking,
+            )
+        if not streaming_unsupported(error):
             raise
         _check_cancellation(cancellation)
-        return consume(client.chat(**parameters))
+        return consume(request_chat(stream=None))
+
+
+def _thinking_compatibility_error(error: Exception) -> bool:
+    message = str(error).casefold()
+    return any(
+        phrase in message
+        for phrase in (
+            "does not support thinking",
+            "doesn't support thinking",
+            "thinking is not supported",
+            "thinking not supported",
+            "unsupported think",
+            "unsupported parameter 'think'",
+            'unsupported parameter "think"',
+            "unknown parameter 'think'",
+            'unknown parameter "think"',
+            "unexpected keyword argument 'think'",
+            'unexpected keyword argument "think"',
+        )
+    )
 
 
 def _ollama_usage(response: object) -> dict[str, int]:
@@ -2032,17 +2118,17 @@ def configure_runtime_tools(
 def _compact_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     compact = deepcopy(tools)
     descriptions = {
-        "propose_shell_command": "Propose a shell command; execution requires approval.",
-        "inspect_shell_session": "Inspect or list persistent shell sessions.",
-        "web_search": "Search the web.",
-        "fetch_url": "Fetch a public HTTP(S) page or text API.",
+        "propose_shell_command": "Propose a command in a persistent named shell session; execution requires approval.",
+        "inspect_shell_session": "Read status or recent output, or list persistent shell sessions, including exited ones.",
+        "web_search": "Search DuckDuckGo for current online information.",
+        "fetch_url": "Fetch a public HTTP(S) page or text API; return up to 3,000 characters of plain text.",
         "run_applescript": "Propose AppleScript; execution requires approval.",
-        "read_file": "Read up to 200 file lines or directory entries.",
+        "read_file": "Read up to 200 numbered lines from a text file, or the first 200 entries of a directory.",
         "load_skill": "Load an enabled Markdown skill by exact identifier only on explicit request; not Python skills.",
-        "list_directory": "List up to 200 directory entries, including hidden files.",
-        "edit_or_write_file": "Propose a file change; writing requires approval.",
+        "list_directory": "List up to 200 directory entries including hidden files; optionally filter names by substring.",
+        "edit_or_write_file": "Propose a file write for approval. Overwrite (default) replaces the entire file; read it first and include all content to preserve. Append adds to the end.",
         "recall_past_chat": "Recall current or selected chat; omit chat_id to search all visible saved chats by query, or both for latest past chat.",
-        "recall_brain": "Search saved facts by keywords and return IDs.",
+        "recall_brain": "Search saved facts by nonempty keywords and return IDs; use only for relevant factual questions.",
         "list_brain": "List recent Brain memories with IDs when requested.",
         "remember_brain": "Save a fact only when explicitly requested.",
         "forget_brain": "Propose deleting one exact Brain entry ID; user approval required.",
@@ -2494,6 +2580,7 @@ def get_assistant_reply(
     ) = None,
     *,
     scheduled: bool = False,
+    on_thinking: Callable[[str], None] | None = None,
 ) -> AssistantReply:
     """Answer with tool calls and return any command for approval."""
     configure_runtime_tools(config)
@@ -2594,6 +2681,7 @@ def get_assistant_reply(
                 tools_enabled=tools_enabled,
                 cancellation=cancellation,
                 on_token=on_token,
+                **({"on_thinking": on_thinking} if on_thinking else {}),
                 track_usage=True,
                 compact_history=compact_history,
                 tools_override=_tools_for_mcp_servers(active_mcp_servers),
@@ -2604,6 +2692,7 @@ def get_assistant_reply(
             raise
         _check_cancellation(cancellation)
         raw_content = str(_field(message, "content") or "")
+        thinking = str(_field(message, "thinking") or "")
         usage = _field(message, "_loa_usage") or {}
         embedded_tool_calls, content = _extract_embedded_tool_calls(raw_content)
         tool_calls = _field(message, "tool_calls") or []
@@ -2625,6 +2714,7 @@ def get_assistant_reply(
                     plain_chat=True,
                     cancellation=cancellation,
                     on_token=on_token,
+                    **({"on_thinking": on_thinking} if on_thinking else {}),
                     track_usage=True,
                     **({"scheduled": True} if scheduled else {}),
                 )
@@ -2633,6 +2723,7 @@ def get_assistant_reply(
                 raise
             _check_cancellation(cancellation)
             raw_content = str(_field(message, "content") or "")
+            thinking += str(_field(message, "thinking") or "")
             retry_usage = _field(message, "_loa_usage") or {}
             usage = _combine_usage(usage, retry_usage)
             embedded_tool_calls, content = _extract_embedded_tool_calls(raw_content)
@@ -2666,8 +2757,8 @@ def get_assistant_reply(
                     and not read_file_nudge_sent
                     and _user_requested_file_read(_active_task_history(messages))
                 ):
-                    if content:
-                        history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
+                    if content or thinking:
+                        history.append({"role": "assistant", "content": content, "ui": {"usage": usage, "thinking": thinking}})
                     read_file_nudge_sent = True
                     read_file_nudge_pending = True
                     continue
@@ -2676,8 +2767,8 @@ def get_assistant_reply(
                     and not intention_nudge_sent
                     and UNEXECUTED_TOOL_INTENTION_PATTERN.search(content)
                 ):
-                    if content:
-                        history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
+                    if content or thinking:
+                        history.append({"role": "assistant", "content": content, "ui": {"usage": usage, "thinking": thinking}})
                     intention_nudge_sent = True
                     intention_nudge_pending = True
                     continue
@@ -2685,8 +2776,8 @@ def get_assistant_reply(
                     content = "I couldn't generate a response. Please try again."
                 _check_cancellation(cancellation)
                 assistant: ChatMessage = {"role": "assistant", "content": content}
-                if usage:
-                    assistant["ui"] = {"usage": usage}
+                if usage or thinking:
+                    assistant["ui"] = {"usage": usage, "thinking": thinking}
                 history.append(assistant)
                 _, steered = step_boundary("before_finish")
                 if steered:
@@ -2732,16 +2823,16 @@ def get_assistant_reply(
                 for call in tool_calls
             )
         ):
-            if content:
-                history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
+            if content or thinking:
+                history.append({"role": "assistant", "content": content, "ui": {"usage": usage, "thinking": thinking}})
             read_file_nudge_sent = True
             read_file_nudge_pending = True
             continue
 
         if not scheduled and step >= MAX_TOOL_ITERATIONS:
             _check_cancellation(cancellation)
-            if content:
-                history.append({"role": "assistant", "content": content, "ui": {"usage": usage}})
+            if content or thinking:
+                history.append({"role": "assistant", "content": content, "ui": {"usage": usage, "thinking": thinking}})
             message = (
                 f"I reached the {MAX_TOOL_ITERATIONS}-step tool-call limit before I could finish. "
                 "Please ask me to continue."
@@ -2775,8 +2866,8 @@ def get_assistant_reply(
             "content": content,
             "tool_calls": normalized_calls,
         }
-        if usage:
-            assistant_message["ui"] = {"usage": usage}
+        if usage or thinking:
+            assistant_message["ui"] = {"usage": usage, "thinking": thinking}
         history.append(assistant_message)
         if on_history is not None:
             on_history(history)

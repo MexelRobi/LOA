@@ -53,6 +53,41 @@ class ChatActivationPersistenceTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for the focus-mode DOM test.")
 class FocusModeDomTests(unittest.TestCase):
+    def test_thought_block_is_open_while_thinking_and_collapsed_afterwards(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+class Element {
+  constructor() { this.children = []; this.classList = {add() {}}; }
+  append(...children) { this.children.push(...children); }
+  setAttribute() {}
+  addEventListener() {}
+  querySelectorAll() { return []; }
+}
+const document = {createElement() { return new Element(); }};
+const elements = {messages: new Element(), statusLine: {textContent: "LOA"}};
+const append = new Function("document", "elements", "renderMarkdown", "copyTexts", "copyIcon", `
+  ${source.slice(source.indexOf("function appendMessage("), source.indexOf("function usageBreakdown("))}
+  return appendMessage;
+`)(document, elements, text => text, new Map(), "");
+append({role:"assistant", content:"", ui:{thinking:"Consider", thinking_active:true}}, {streaming:true, autoScroll:false});
+let block = elements.messages.children[0].children[0].children[1];
+assert.equal(block.className, "tool-round");
+assert.equal(block.open, true);
+assert.equal(block.children[0].textContent, "Thinking...");
+assert.equal(block.children[1].className, "tool-output");
+assert.equal(block.children[1].textContent, "Consider");
+append({role:"assistant", content:"Answer", ui:{thinking:"Consider"}}, {autoScroll:false});
+block = elements.messages.children[1].children[0].children[1];
+assert.equal(block.open, false);
+assert.equal(block.children[0].textContent, "Thought");
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_busy_mode_scopes_the_indicator_and_hides_nonessential_chrome(self):
         script = r"""
 const fs = require("fs"), assert = require("assert");
@@ -192,6 +227,17 @@ class ChatTelemetryTests(unittest.TestCase):
         self.assertEqual(loa_web._chat_usage(messages), {
             "prompt_tokens": 10, "completion_tokens": 3, "cached_tokens": None,
         })
+
+    def test_canceling_preserves_partial_thinking(self):
+        state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)
+        state.session = loa_storage.new_chat_session()
+        state.streaming_thinking = "Partial thought"
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        with patch.object(loa_web, "save_chat_session") as save:
+            handler._record_loop_break()
+        self.assertEqual(state.transcript[-1]["ui"]["thinking"], "Partial thought")
+        self.assertEqual(save.call_args.args[0]["messages"][-1]["ui"]["thinking"], "Partial thought")
 
     def test_missing_counts_are_not_reported_as_zero(self):
         messages = [
@@ -2206,6 +2252,38 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             finished = self.wait_finished(chat_id)
             self.assertEqual(finished["transcript"][-1]["content"], "Live response")
 
+    def test_thinking_streams_then_is_saved_and_reopened(self):
+        thinking_sent = threading.Event()
+        continue_response = threading.Event()
+        answer_sent = threading.Event()
+
+        def reply(_config, messages, **kwargs):
+            kwargs["on_thinking"]("Considering")
+            thinking_sent.set()
+            self.assertTrue(continue_response.wait(3))
+            kwargs["on_token"]("Answer")
+            answer_sent.set()
+            self.assertTrue(self.release.wait(3))
+            history = deepcopy(messages) + [{
+                "role": "assistant", "content": "Answer", "ui": {"thinking": "Considering"},
+            }]
+            return {"history": history, "text": "Answer", "sources": [], "action": None,
+                    "command": None, "command_reason": None, "tasks": []}
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply):
+            chat_id = self.request("/api/chat", {"message": "hello"})[1]["chat_id"]
+            self.assertTrue(thinking_sent.wait(2))
+            thought = self.request(f"/api/sessions/{chat_id}")[1]["transcript"][-1]
+            self.assertEqual(thought["ui"], {"thinking": "Considering", "thinking_active": True})
+            continue_response.set()
+            self.assertTrue(answer_sent.wait(2))
+            thought = self.request(f"/api/sessions/{chat_id}")[1]["transcript"][-1]
+            self.assertFalse(thought["ui"]["thinking_active"])
+            self.release.set()
+            finished = self.wait_finished(chat_id)
+            self.assertEqual(finished["transcript"][-1]["ui"]["thinking"], "Considering")
+            self.assertEqual(self.chats[chat_id]["messages"][-1]["ui"]["thinking"], "Considering")
+
     def test_streaming_tool_text_remains_visible_during_followup(self):
         ready = threading.Event()
 
@@ -2431,6 +2509,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             cancellation,
             progress_callback,
             on_token,
+            on_thinking,
             on_history,
             on_step_boundary,
         ):

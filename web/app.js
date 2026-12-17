@@ -1013,7 +1013,23 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
     const body = document.createElement("div");
     body.className = "markdown-body";
     body.innerHTML = renderMarkdown(message.content || "", codeTexts);
-    item.append(authorLabel, body);
+    item.append(authorLabel);
+    if (message.ui?.thinking) {
+      const thought = document.createElement("details");
+      thought.className = "tool-round";
+      thought.open = streaming && message.ui.thinking_active === true;
+      const summary = document.createElement("summary");
+      summary.textContent = thought.open ? "Thinking..." : "Thought";
+      thought.addEventListener("toggle", () => {
+        summary.textContent = streaming && message.ui.thinking_active ? "Thinking..." : "Thought";
+      });
+      const text = document.createElement("pre");
+      text.className = "tool-output";
+      text.textContent = message.ui.thinking;
+      thought.append(summary, text);
+      item.append(thought);
+    }
+    if (message.content) item.append(body);
     item.querySelectorAll(".copy-code").forEach((button, index) => {
       copyTexts.set(button, codeTexts[index]);
     });

@@ -168,7 +168,7 @@ def _session_transcript(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
             if role == "assistant" and isinstance(message.get("ui"), dict):
                 turn["ui"] = message["ui"]
-            if turn["content"]:
+            if turn["content"] or (role == "assistant" and turn.get("ui", {}).get("thinking")):
                 transcript.append(turn)
         elif role == "tool" and isinstance(message.get("ui"), dict):
             tool_ui = dict(message["ui"])
@@ -345,7 +345,9 @@ class WebChatState:
         self.queue_revision = 0
         self.operation_status = ""
         self.streaming_text = ""
+        self.streaming_thinking = ""
         self.on_token: Callable[[str], None] | None = None
+        self.on_thinking: Callable[[str], None] | None = None
         self.on_history: Callable[[list[dict[str, Any]]], None] | None = None
         self.on_step_boundary: (
             Callable[[list[dict[str, Any]], str], tuple[list[dict[str, Any]], bool]] | None
@@ -2063,6 +2065,13 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         state.pending_action = None
         state.pending_command = None
         state.pending_command_reason = None
+        if state.streaming_text or state.streaming_thinking:
+            state.messages.append({
+                "role": "assistant", "content": state.streaming_text,
+                "ui": {"thinking": state.streaming_thinking},
+            })
+            state.streaming_text = ""
+            state.streaming_thinking = ""
         state.transcript = _session_transcript(state.messages)
         _save_active_chat(state)
         return task
@@ -2150,7 +2159,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         state.queue_revision += 1
         operation: dict[str, Any] = {
             "running": True, "cancellation": cancellation, "state": worker_state,
-            "result": None, "error": None, "streaming_text": "",
+            "result": None, "error": None, "streaming_text": "", "streaming_thinking": "",
             "queue": queued_messages, "paused": False, "resume_event": threading.Event(),
             "steering_turns": [], "active_action": action,
             "active_action_id": uuid.uuid4().hex,
@@ -2159,21 +2168,39 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         worker_state.pending_steering = operation["steering_turns"]
         state.chat_operations[chat_id] = operation
 
+        def publish_stream() -> None:
+            worker_state.transcript = _session_transcript(worker_state.messages)
+            if worker_state.streaming_text or worker_state.streaming_thinking:
+                entry: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": worker_state.streaming_text,
+                }
+                if worker_state.streaming_thinking:
+                    entry["ui"] = {
+                        "thinking": worker_state.streaming_thinking,
+                        "thinking_active": not bool(worker_state.streaming_text),
+                    }
+                worker_state.transcript.append(entry)
+
         def publish_token(token: str) -> None:
             with worker_state.lock:
                 operation["streaming_text"] += token
                 worker_state.streaming_text = operation["streaming_text"]
-                worker_state.transcript = _session_transcript(worker_state.messages)
-                if worker_state.streaming_text:
-                    worker_state.transcript.append(
-                        {"role": "assistant", "content": worker_state.streaming_text}
-                    )
+                publish_stream()
+
+        def publish_thinking(token: str) -> None:
+            with worker_state.lock:
+                operation["streaming_thinking"] += token
+                worker_state.streaming_thinking = operation["streaming_thinking"]
+                publish_stream()
 
         def publish_history(history: list[dict[str, Any]]) -> None:
             with worker_state.lock:
                 worker_state.messages = deepcopy(history)
                 operation["streaming_text"] = ""
+                operation["streaming_thinking"] = ""
                 worker_state.streaming_text = ""
+                worker_state.streaming_thinking = ""
                 worker_state.transcript = _session_transcript(worker_state.messages)
                 published_ids = {
                     message.get("ui", {}).get("steer_id")
@@ -2359,6 +2386,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 return injected, False
 
         worker_state.on_token = publish_token
+        worker_state.on_thinking = publish_thinking
         worker_state.on_history = publish_history
         worker_state.on_step_boundary = step_boundary
         worker = object.__new__(LoaRequestHandler)
@@ -2682,6 +2710,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 cancellation=cancellation,
                 progress_callback=state.set_image_progress,
                 on_token=state.on_token,
+                **({"on_thinking": state.on_thinking} if state.on_thinking else {}),
                 on_history=state.on_history,
                 on_step_boundary=state.on_step_boundary,
             )
@@ -2706,8 +2735,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             RuntimeError,
             ValueError,
         ) as error:
-            if state.streaming_text:
-                state.messages.append({"role": "assistant", "content": state.streaming_text})
+            if state.streaming_text or state.streaming_thinking:
+                state.messages.append({
+                    "role": "assistant", "content": state.streaming_text,
+                    "ui": {"thinking": state.streaming_thinking},
+                })
             state.transcript = _session_transcript(state.messages)
             _save_active_chat(state)
             self._send_json(
@@ -2866,6 +2898,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 cancellation=cancellation,
                 progress_callback=state.set_image_progress,
                 on_token=state.on_token,
+                **({"on_thinking": state.on_thinking} if state.on_thinking else {}),
                 on_history=state.on_history,
                 on_step_boundary=state.on_step_boundary,
             )
