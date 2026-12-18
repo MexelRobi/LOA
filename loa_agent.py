@@ -446,9 +446,10 @@ TOOLS = [
         "function": {
             "name": "edit_or_write_file",
             "description": (
-                "Propose writing a text file; approval is required. Overwrite replaces "
-                "the entire file, not just part of it; read it first and include all "
-                "content to preserve. Append adds content at the end."
+                "Propose editing a text file; approval is required. Overwrite (default) "
+                "replaces the entire file with content; append adds content to the end; "
+                "patch applies a Unified Diff from content; replace changes one exact, "
+                "unique old_text occurrence to new_text."
             ),
             "parameters": {
                 "type": "object",
@@ -456,16 +457,32 @@ TOOLS = [
                     "path": {"type": "string"},
                     "content": {
                         "type": "string",
-                        "description": "Complete replacement content for overwrite, or only the text to add for append.",
+                        "description": (
+                            "For overwrite, the complete replacement file content; for "
+                            "append, the text to add; for patch, a Unified Diff."
+                        ),
                     },
                     "mode": {
                         "type": "string",
-                        "enum": ["overwrite", "append"],
-                        "description": "overwrite (default) replaces the entire file; append adds to the end.",
+                        "enum": ["overwrite", "append", "patch", "replace"],
+                        "description": (
+                            "overwrite (default) replaces the entire file with content; "
+                            "append adds content to the end; patch applies a Unified Diff "
+                            "from content; replace substitutes one exact, unique old_text "
+                            "occurrence with new_text."
+                        ),
+                    },
+                    "old_text": {
+                        "type": "string",
+                        "description": "Exact, non-empty text to replace in replace mode.",
+                    },
+                    "new_text": {
+                        "type": "string",
+                        "description": "Replacement text for replace mode; may be empty.",
                     },
                     "reason": {"type": "string"},
                 },
-                "required": ["path", "content"],
+                "required": ["path"],
             },
         },
     },
@@ -2126,7 +2143,7 @@ def _compact_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "read_file": "Read up to 200 numbered lines from a text file, or the first 200 entries of a directory.",
         "load_skill": "Load an enabled Markdown skill by exact identifier only on explicit request; not Python skills.",
         "list_directory": "List up to 200 directory entries including hidden files; optionally filter names by substring.",
-        "edit_or_write_file": "Propose a file write for approval. Overwrite (default) replaces the entire file; read it first and include all content to preserve. Append adds to the end.",
+        "edit_or_write_file": "Propose a file edit for approval: overwrite replaces the entire file, append adds to the end, patch applies a Unified Diff, and replace changes one exact unique old_text occurrence to new_text.",
         "recall_past_chat": "Recall current or selected chat; omit chat_id to search all visible saved chats by query, or both for latest past chat.",
         "recall_brain": "Search saved facts by nonempty keywords and return IDs; use only for relevant factual questions.",
         "list_brain": "List recent Brain memories with IDs when requested.",
@@ -2319,7 +2336,21 @@ def _format_directory_listing(directory: Path, filter: str = "") -> str:
     return heading + "\n" + "\n".join(displayed)
 
 
-def _file_write_preview(path: Path, content: str, mode: str) -> str:
+def _file_write_preview(
+    path: Path,
+    content: str,
+    mode: str,
+    old_text: str | None = None,
+    new_text: str | None = None,
+) -> str:
+    if mode == "patch":
+        lines = content.splitlines()
+        preview = "\n".join(lines[:30])
+        if len(lines) > 30:
+            preview += "\n…"
+        return f"Patch preview:\n{preview[:1600]}" + (
+            "…" if len(preview) > 1600 else ""
+        )
     new_lines = content.splitlines()
     if mode == "append":
         preview = "\n".join(new_lines[:12])
@@ -2329,8 +2360,16 @@ def _file_write_preview(path: Path, content: str, mode: str) -> str:
     if path.exists():
         if not path.is_file():
             raise ValueError(f"Not a regular file: {path}")
-        with path.open(encoding="utf-8") as file:
-            old_lines = [line.rstrip("\n") for _, line in zip(range(1000), file)]
+        if mode == "replace":
+            if old_text is None or new_text is None:
+                raise ValueError("Replace mode requires old_text and new_text.")
+            current_text = path.read_text(encoding="utf-8")
+            updated = current_text.replace(old_text, new_text, 1)
+            old_lines = current_text.splitlines()
+            new_lines = updated.splitlines()
+        else:
+            with path.open(encoding="utf-8") as file:
+                old_lines = [line.rstrip("\n") for _, line in zip(range(1000), file)]
     diff = list(
         unified_diff(
             old_lines,
@@ -2348,7 +2387,7 @@ def _file_write_preview(path: Path, content: str, mode: str) -> str:
 
 def _file_write_action(arguments: dict[str, Any]) -> ChatMessage:
     path_value = arguments.get("path")
-    content = arguments.get("content")
+    content = arguments.get("content", "")
     mode = arguments.get("mode", "overwrite")
     reason = arguments.get("reason", "")
     if not isinstance(path_value, str) or not path_value.strip():
@@ -2357,21 +2396,51 @@ def _file_write_action(arguments: dict[str, Any]) -> ChatMessage:
         raise ValueError(INVALID_PLACEHOLDER_PATH_ERROR)
     if not isinstance(content, str):
         raise ValueError("The assistant proposed invalid file content.")
-    if not isinstance(mode, str) or mode not in {"overwrite", "append"}:
-        raise ValueError("File mode must be overwrite or append.")
+    if not isinstance(mode, str) or mode not in {
+        "overwrite", "append", "patch", "replace"
+    }:
+        raise ValueError("File mode must be overwrite, append, patch, or replace.")
     if not isinstance(reason, str):
         raise ValueError("The assistant returned an invalid file-write reason.")
     path = Path(path_value).expanduser().resolve()
-    preview = _file_write_preview(path, content, mode)
-    return {
+    action: ChatMessage = {
         "type": "file_write",
         "tool_name": "edit_or_write_file",
         "path": str(path),
         "mode": mode,
         "content": content,
         "reason": reason.strip(),
-        "preview": preview,
     }
+    if mode == "patch":
+        if not content:
+            raise ValueError("Patch mode requires a non-empty Unified Diff.")
+        if not path.is_file():
+            raise ValueError(f"Patch target is not an existing file: {path}")
+    if mode == "replace":
+        old_text = arguments.get("old_text")
+        new_text = arguments.get("new_text")
+        if not isinstance(old_text, str) or not old_text:
+            raise ValueError("Replace mode requires non-empty old_text.")
+        if not isinstance(new_text, str):
+            raise ValueError("Replace mode requires string new_text.")
+        if not path.is_file():
+            raise ValueError(f"Replace target is not an existing file: {path}")
+        current_text = path.read_text(encoding="utf-8")
+        occurrences = current_text.count(old_text)
+        if occurrences == 0:
+            raise ValueError("Replace old_text was not found in the target file.")
+        if occurrences > 1:
+            raise ValueError("Replace old_text must occur exactly once in the target file.")
+        action["old_text"] = old_text
+        action["new_text"] = new_text
+    action["preview"] = _file_write_preview(
+        path,
+        content,
+        mode,
+        action.get("old_text"),
+        action.get("new_text"),
+    )
+    return action
 
 
 def _forget_brain_action(arguments: dict[str, Any]) -> ChatMessage:
@@ -4712,17 +4781,67 @@ def execute_approved_action(
         path_value = action.get("path")
         content = action.get("content")
         mode = action.get("mode")
-        if not isinstance(path_value, str) or not isinstance(content, str):
+        if not isinstance(path_value, str):
             raise ValueError("The approved file write is invalid.")
-        if not isinstance(mode, str) or mode not in {"overwrite", "append"}:
-            raise ValueError("File mode must be overwrite or append.")
+        if not isinstance(mode, str) or mode not in {
+            "overwrite", "append", "patch", "replace"
+        }:
+            raise ValueError("File mode must be overwrite, append, patch, or replace.")
         path = Path(path_value).expanduser()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if mode == "append":
-            with path.open("a", encoding="utf-8") as file:
-                file.write(content)
+        if mode == "patch":
+            if not isinstance(content, str) or not content:
+                raise ValueError("The approved patch is invalid.")
+            if not path.is_file():
+                raise ValueError(f"Patch target is not an existing file: {path}")
+            try:
+                subprocess.run(
+                    [
+                        "patch",
+                        "--no-backup-if-mismatch",
+                        str(path),
+                    ],
+                    input=content,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(
+                    f"Patch failed for {path} (exit status {error.returncode}). "
+                    f"stdout: {error.stdout or ''}\n"
+                    f"stderr: {error.stderr or ''}"
+                ) from error
+            except FileNotFoundError as error:
+                raise RuntimeError(
+                    "Could not apply patch because the patch executable was not found."
+                ) from error
+        elif mode == "replace":
+            old_text = action.get("old_text")
+            new_text = action.get("new_text")
+            if (
+                not isinstance(old_text, str)
+                or not old_text
+                or not isinstance(new_text, str)
+            ):
+                raise ValueError("The approved replace action is invalid.")
+            if not path.is_file():
+                raise ValueError(f"Replace target is not an existing file: {path}")
+            current_text = path.read_text(encoding="utf-8")
+            occurrences = current_text.count(old_text)
+            if occurrences != 1:
+                raise ValueError(
+                    "Replace old_text must occur exactly once in the target file."
+                )
+            path.write_text(current_text.replace(old_text, new_text, 1), encoding="utf-8")
         else:
-            path.write_text(content, encoding="utf-8")
+            if not isinstance(content, str):
+                raise ValueError("The approved file write is invalid.")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if mode == "append":
+                with path.open("a", encoding="utf-8") as file:
+                    file.write(content)
+            else:
+                path.write_text(content, encoding="utf-8")
         return wrap_untrusted_tool_output(
             tool_name,
             f"File {mode} completed: {path}",
@@ -4826,6 +4945,9 @@ def action_task(action: ChatMessage, result: str) -> dict[str, str]:
             "mode": action.get("mode", ""),
             "reason": action.get("reason", ""),
         }
+        for key in ("old_text", "new_text"):
+            if key in action:
+                arguments[key] = action[key]
     elif action_type in {"mcp_tool", "skill_tool", "tool_call", "brain_forget"}:
         name = str(action.get("tool_name", "unknown"))
         arguments = action.get("arguments", {})

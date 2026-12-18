@@ -1420,9 +1420,123 @@ class StreamingChatTests(unittest.TestCase):
             if item["function"]["name"] == "edit_or_write_file"
         )
         self.assertIn("replaces the entire file", tool["description"])
-        self.assertIn("read it first", tool["description"])
+        self.assertIn("Unified Diff", tool["description"])
+        self.assertIn("unique", tool["description"])
         self.assertIn("default", tool["parameters"]["properties"]["mode"]["description"])
-        self.assertIn("only the text to add", tool["parameters"]["properties"]["content"]["description"])
+        self.assertEqual(tool["parameters"]["required"], ["path"])
+        self.assertEqual(
+            tool["parameters"]["properties"]["mode"]["enum"],
+            ["overwrite", "append", "patch", "replace"],
+        )
+        self.assertIn("Unified Diff", tool["parameters"]["properties"]["content"]["description"])
+
+
+class FileWriteModesTests(unittest.TestCase):
+    def test_patch_mode_applies_unified_diff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("before\n", encoding="utf-8")
+            action = loa_agent._file_write_action({
+                "path": str(path),
+                "mode": "patch",
+                "content": "--- example.txt\n+++ example.txt\n@@ -1 +1 @@\n-before\n+after\n",
+            })
+
+            result = loa_agent.execute_approved_action(action)
+
+            self.assertEqual(path.read_text(encoding="utf-8"), "after\n")
+            self.assertIn("File patch completed", result)
+
+    def test_patch_mode_rejects_missing_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "missing.txt"
+            with self.assertRaisesRegex(ValueError, "existing file"):
+                loa_agent._file_write_action({
+                    "path": str(path),
+                    "mode": "patch",
+                    "content": "--- a\n+++ a\n",
+                })
+
+    def test_patch_mode_reports_invalid_diff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("before\n", encoding="utf-8")
+            action = loa_agent._file_write_action({
+                "path": str(path),
+                "mode": "patch",
+                "content": "not a unified diff\n",
+            })
+            with self.assertRaisesRegex(RuntimeError, "Patch failed"):
+                loa_agent.execute_approved_action(action)
+            self.assertEqual(path.read_text(encoding="utf-8"), "before\n")
+
+    def test_replace_mode_updates_unique_text_and_records_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("before\n", encoding="utf-8")
+            action = loa_agent._file_write_action({
+                "path": str(path),
+                "mode": "replace",
+                "old_text": "before",
+                "new_text": "after",
+            })
+
+            result = loa_agent.execute_approved_action(action)
+            task = loa_agent.action_task(action, result)
+
+            self.assertEqual(path.read_text(encoding="utf-8"), "after\n")
+            self.assertIn('"old_text": "before"', task["details"])
+            self.assertIn('"new_text": "after"', task["details"])
+
+    def test_replace_mode_generates_unified_diff_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("before\n", encoding="utf-8")
+            action = loa_agent._file_write_action({
+                "path": str(path),
+                "mode": "replace",
+                "old_text": "before",
+                "new_text": "after",
+            })
+
+            self.assertIn("--- ", action["preview"])
+            self.assertIn("-before", action["preview"])
+            self.assertIn("+after", action["preview"])
+
+    def test_replace_mode_requires_old_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("before\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "old_text"):
+                loa_agent._file_write_action({
+                    "path": str(path),
+                    "mode": "replace",
+                    "new_text": "after",
+                })
+
+    def test_replace_mode_rejects_text_not_found(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("before\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "was not found"):
+                loa_agent._file_write_action({
+                    "path": str(path),
+                    "mode": "replace",
+                    "old_text": "missing",
+                    "new_text": "after",
+                })
+
+    def test_replace_mode_rejects_multiple_matches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("repeat repeat\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "exactly once"):
+                loa_agent._file_write_action({
+                    "path": str(path),
+                    "mode": "replace",
+                    "old_text": "repeat",
+                    "new_text": "once",
+                })
 
     def test_streaming_is_retried_without_stream_when_client_rejects_it(self):
         config = loa_config.default_config()
