@@ -572,7 +572,11 @@
       </div>
       <form id="chat-form" class="chat-form">
         <label class="visually-hidden" for="message-input">Message</label>
-        <textarea id="message-input" rows="1" placeholder="Ask LOA..." required></textarea>
+        <textarea id="message-input" rows="1" placeholder="Ask LOA..." required
+          aria-autocomplete="list" aria-controls="skill-autocomplete" aria-expanded="false"></textarea>
+        <div id="selected-skill-chips" class="selected-skill-chips" aria-label="Selected skills"></div>
+        <div id="skill-autocomplete" class="skill-autocomplete" role="listbox"
+          aria-label="Skill command suggestions" hidden></div>
         <div class="composer-toolbar">
           <div class="composer-left">
           <div class="composer-menu">
@@ -608,7 +612,6 @@
           </div>
         </div>
       </form>
-      <div id="skill-command-hints" class="skill-command-hints" aria-label="Skill command suggestions"></div>
     </section>
   </main>
   <dialog id="hidden-pin-dialog" aria-labelledby="hidden-pin-heading">

@@ -112,7 +112,7 @@ from loa_projects import (
 from loa_mcp import mcp_manager
 from loa_usage import usage_totals
 from loa_skills import (
-    activate_skill_command,
+    activate_skill_commands,
     clear_command_only_skill_context,
     create_markdown_skill,
     delete_user_skill,
@@ -182,6 +182,17 @@ def _session_transcript(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 }
             )
     return transcript
+
+
+def _selected_skill_names(payload: dict[str, Any]) -> list[str]:
+    selected = payload.get("selected_skills", [])
+    if (
+        not isinstance(selected, list)
+        or any(not isinstance(name, str) or not name for name in selected)
+        or len(selected) != len(set(selected))
+    ):
+        raise ValueError("Selected skills must be a list of unique skill names.")
+    return selected
 
 
 def _chat_has_user_or_assistant_message(messages: list[dict[str, Any]]) -> bool:
@@ -2487,12 +2498,18 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                             state.queue_revision += 1
                             operation["queue_revision"] = state.queue_revision
                             text = queued["message"]
-                            skill = resolve_skill_command(
-                                text, worker_state.config.get("skill_states", {})
-                            )
+                            skills = [
+                                resolve_skill_command(
+                                    text,
+                                    worker_state.config.get("skill_states", {}),
+                                    selected_name,
+                                )
+                                for selected_name in queued.get("selected_skills", [])
+                            ]
                             clear_command_only_skill_context(worker_state.messages)
-                            if skill is not None:
-                                activate_skill_command(worker_state.messages, skill)
+                            resolved_skills = [skill for skill in skills if skill is not None]
+                            if resolved_skills:
+                                activate_skill_commands(worker_state.messages, resolved_skills)
                             worker_state.messages.append({"role": "user", "content": text})
                             worker_state.transcript = _session_transcript(worker_state.messages)
                             worker_state.operation_status = "Thinking..."
@@ -2546,6 +2563,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
 
         text = text.strip()
         user_text = text
+        selected_skill_names = _selected_skill_names(payload)
         requested_attachments = payload.get("attachments", [])
         if not isinstance(requested_attachments, list) or len(requested_attachments) > MAX_CHAT_ATTACHMENTS:
             raise ValueError(f"Attach no more than {MAX_CHAT_ATTACHMENTS} files per message.")
@@ -2581,12 +2599,18 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             text += "\n\n[Attached files: " + ", ".join(
                 item["name"] for item in attachments
             ) + "]"
-        skill = resolve_skill_command(user_text, state.config.get("skill_states", {}))
+        skills = [
+            resolve_skill_command(
+                user_text, state.config.get("skill_states", {}), selected_name
+            )
+            for selected_name in selected_skill_names
+        ]
         if state.session is None:
             self._activate_chat(new_chat_session(), persist=False)
         clear_command_only_skill_context(state.messages)
-        if skill is not None:
-            activate_skill_command(state.messages, skill)
+        resolved_skills = [skill for skill in skills if skill is not None]
+        if resolved_skills:
+            activate_skill_commands(state.messages, resolved_skills)
         if state.messages and state.messages[0].get("role") == "system":
             state.messages[0]["content"] = build_system_prompt(
                 state.session["id"],
@@ -2619,10 +2643,16 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Message mode must be queue or steer.")
         if payload.get("attachments"):
             raise ValueError("File attachments cannot be added while a chat is running.")
+        selected_skill_names = _selected_skill_names(payload)
         if mode == "steer":
             operation["start_steering"](text.strip())
         else:
-            item = {"id": uuid.uuid4().hex, "message": text.strip(), "mode": mode}
+            item = {
+                "id": uuid.uuid4().hex,
+                "message": text.strip(),
+                "mode": mode,
+                "selected_skills": selected_skill_names,
+            }
             operation["queue"].append(item)
             self.server.state.queue_revision += 1
             operation["queue_revision"] = self.server.state.queue_revision

@@ -91,12 +91,14 @@ assert.equal(block.children[0].textContent, "Thought");
     def test_busy_mode_scopes_the_indicator_and_hides_nonessential_chrome(self):
         script = r"""
 const fs = require("fs"), assert = require("assert");
+global.requestAnimationFrame = callback => callback();
 const source = fs.readFileSync("web/app.js", "utf8");
 const css = fs.readFileSync("web/style.css", "utf8");
 const html = fs.readFileSync("web/index.html", "utf8");
 class Element {
   constructor() {
     this.children = []; this.attributes = {}; this.className = ""; this.hidden = false;
+    this.scrollHeight = 500; this.scrollTop = 200; this.clientHeight = 100;
     this.classList = {toggle() {}};
   }
   append(child) { child.parent = this; this.children.push(child); }
@@ -105,6 +107,7 @@ class Element {
     return this.children.find(child => `.${child.className}` === selector) || null;
   }
   setAttribute(name, value) { this.attributes[name] = value; }
+  scrollTo({top}) { this.scrollTop = Math.min(top, this.scrollHeight - this.clientHeight); }
 }
 const messages = new Element();
 const classNames = new Set();
@@ -128,12 +131,17 @@ const elements = {
 const document = {
   body: {classList: {toggle(name, active) {
     if (active) classNames.add(name); else classNames.delete(name);
+    if (name === "chat-responding") messages.scrollHeight += active ? 50 : -50;
   }}},
   createElement() { return new Element(); },
 };
 const indicatorSource = source.slice(
   source.indexOf("function syncThinkingIndicator()"),
   source.indexOf("function escapeHTML(")
+);
+const scrollSource = source.slice(
+  source.indexOf("function isNearMessagesBottom()"),
+  source.indexOf("async function copyText(")
 );
 const busySource = source.slice(
   source.indexOf("function setBusy("),
@@ -143,6 +151,7 @@ const controller = new Function("document", "elements", "configured", "commandPe
   "setBreakLoopVisible", `
     let chatBusy = false, assistantStreaming = false, chatPaused = false;
     let configuredModels = ["model-a", "model-b"], readOnlyChat = false;
+    ${scrollSource}
     ${indicatorSource}
     ${busySource}
     return {
@@ -153,6 +162,7 @@ const controller = new Function("document", "elements", "configured", "commandPe
   `)(document, elements, true, false, () => {});
 controller.setBusy(true);
 assert(classNames.has("chat-responding"));
+assert.equal(messages.scrollTop, 250);
 let indicator = messages.querySelector(".thinking-indicator");
 assert(indicator);
 assert.equal(indicator.parent, messages);
@@ -165,9 +175,18 @@ controller.syncThinkingIndicator();
 assert(messages.querySelector(".thinking-indicator"));
 controller.setBusy(false);
 assert(!classNames.has("chat-responding"));
+assert.equal(messages.scrollTop, 200);
 assert.equal(messages.querySelector(".thinking-indicator"), null);
+messages.scrollTop = 400;
+controller.setBusy(true);
+controller.setBusy(false);
+assert.equal(messages.scrollTop, 400);
 
-assert(css.includes("body.chat-responding .workspace-sidebar { display: none !important; }"));
+assert(css.includes("@media (min-width: 681px) {\n  body.chat-responding .app-shell { grid-template-columns: minmax(0, 1fr); }\n  body.chat-responding .workspace-sidebar { display: none !important; }"));
+assert(css.includes(".app-shell { grid-template-columns: 56px minmax(0, 1fr); }"));
+assert(css.includes("body.chat-responding:not(.sidebar-collapsed) .workspace-sidebar { display: none !important; }"));
+assert.match(css, /@media \(max-width: 680px\) \{\s*\.app-shell \{ grid-template-columns: 56px minmax\(0, 1fr\); \}[\s\S]*?\.chat-topbar \{ height: 49px; min-height: 49px; flex-wrap: nowrap; \}/);
+assert(css.includes("body.chat-responding .chat-topbar { height: 49px; min-height: 49px; }"));
 assert(css.includes("grid-column: 1 / -1"));
 assert(css.includes("body.chat-responding .chat-topbar-info > :not(.usage-popover)"));
 assert(css.includes("body.chat-responding .chat-topbar-actions"));
@@ -177,6 +196,8 @@ assert(mobileRules.includes("input,") && mobileRules.includes("textarea,"));
 assert(mobileRules.includes("select,") && mobileRules.includes("#message-input"));
 assert(mobileRules.includes("font-size: 16px;"));
 assert(html.includes('<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'));
+assert(html.includes('id="skill-autocomplete"'));
+assert(html.includes('id="selected-skill-chips"'));
 """
         result = subprocess.run(
             ["node", "-e", script], cwd=Path(__file__).parent,

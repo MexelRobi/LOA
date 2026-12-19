@@ -43,14 +43,22 @@ class WebSkillTurnTests(unittest.TestCase):
                 patch.object(loa_web, "action_task", return_value={"label": "done", "details": ""}),
                 patch.object(loa_web, "get_assistant_reply", side_effect=reply),
             ):
-                handler._send_message({"message": "/manual go"})
+                handler._send_message({"message": "test /manual go"})
+                self.assertNotIn("One-turn instructions.", str(state.messages))
+                handler._send_message({
+                    "message": "Please do this /manual go",
+                    "selected_skills": ["manual.md"],
+                })
                 self.assertIn("One-turn instructions.", state.messages[1]["content"])
                 handler._run_approved_action(
                     {"type": "shell_command", "tool_name": "propose_shell_command"},
                     loa_agent.AgentCancellation(),
                 )
                 self.assertIn("One-turn instructions.", state.messages[1]["content"])
-                handler._send_message({"message": "/manual again"})
+                handler._send_message({
+                    "message": "test /manual again",
+                    "selected_skills": ["manual.md"],
+                })
                 self.assertIn("One-turn instructions.", state.messages[1]["content"])
                 handler._send_message({"message": "Ordinary follow-up"})
                 self.assertNotIn("One-turn instructions.", str(state.messages))

@@ -85,7 +85,8 @@ const elements = {
   addFileButton: document.querySelector("#add-file-button"),
   chatFileNames: document.querySelector("#chat-file-names"),
   clearChatFiles: document.querySelector("#clear-chat-files"),
-  skillCommandHints: document.querySelector("#skill-command-hints"),
+  skillAutocomplete: document.querySelector("#skill-autocomplete"),
+  selectedSkillChips: document.querySelector("#selected-skill-chips"),
   sendButton: document.querySelector("#send-button"),
   steerButton: document.querySelector("#steer-button"),
   breakLoopButton: document.querySelector("#break-loop-button"),
@@ -333,6 +334,9 @@ let pinConfigured = false;
 let imageProgressCard = null;
 let currentSkillStates = {};
 let currentSkillCommands = [];
+const selectedSkills = new Map();
+let activeSkillSuggestion = 0;
+let dismissedSkillQuery = null;
 let editingSkillName = null;
 let projectEntries = [];
 let activeBrainEntryId = null;
@@ -1256,6 +1260,8 @@ function showPendingAction(action, autoScroll = true) {
 }
 
 function setBusy(busy, paused = false) {
+  const wasNearBottom = isNearMessagesBottom();
+  const distanceFromBottom = elements.messages.scrollHeight - elements.messages.scrollTop;
   chatBusy = busy;
   document.body.classList.toggle("chat-responding", busy);
   if (!busy) assistantStreaming = false;
@@ -1276,6 +1282,16 @@ function setBusy(busy, paused = false) {
   elements.pausedControls.hidden = !chatPaused;
   setBreakLoopVisible(busy || commandPending);
   syncThinkingIndicator();
+  requestAnimationFrame(() => {
+    if (wasNearBottom) {
+      scrollMessages(false);
+    } else {
+      elements.messages.scrollTop = Math.max(
+        0,
+        elements.messages.scrollHeight - distanceFromBottom,
+      );
+    }
+  });
 }
 
 function renderQueue(queue = [], revision = null, force = false) {
@@ -1736,7 +1752,7 @@ function relativeChatTime(timestamp) {
 }
 
 function moveComposerTo(container) {
-  container.append(elements.chatForm, elements.skillCommandHints);
+  container.append(elements.chatForm);
   elements.messageInput.placeholder = container === elements.homeComposer
     ? "How can I help you today?"
     : "Ask LOA...";
@@ -1935,7 +1951,6 @@ async function showProjectWorkspace(projectId) {
     elements.chatForm.hidden = !configured;
     readOnlyChat = false;
     document.querySelector(".attachment-list").hidden = false;
-    elements.skillCommandHints.hidden = false;
     elements.chatControls.hidden = false;
     moveComposerTo(elements.projectComposer);
     setStatus(elements.projectWorkspaceStatus, "");
@@ -2777,7 +2792,7 @@ function renderMcpControls() {
 
 function renderSkillControls(skills) {
   currentSkillCommands = skills.filter((skill) => skill.enabled);
-  renderSkillCommandHints();
+  renderSkillAutocomplete();
   elements.skillsList.replaceChildren();
   if (!skills.length) {
     elements.skillsList.textContent = "No user skills installed. Create a Markdown skill below.";
@@ -2819,40 +2834,94 @@ function renderSkillControls(skills) {
   }
 }
 
-function renderSkillCommandHints() {
-  elements.skillCommandHints.replaceChildren();
-  const typed = elements.messageInput.value.trim();
-  if (!typed.startsWith("/")) {
-    return;
-  }
-  const query = typed.split(/\s+/, 1)[0].toLocaleLowerCase();
-  const matches = currentSkillCommands.filter((skill) =>
-    skill.command.toLocaleLowerCase().startsWith(query),
-  );
-  if (!matches.length) {
-    elements.skillCommandHints.textContent = "No matching skill commands.";
-    return;
-  }
+function skillAutocompleteContext() {
+  const input = elements.messageInput;
+  const cursor = input.selectionStart ?? input.value.length;
+  const beforeCursor = input.value.slice(0, cursor);
+  const match = /(^|\s)\/([^\s]*)$/.exec(beforeCursor);
+  if (!match) return null;
+  return {
+    start: cursor - match[0].length + match[1].length,
+    end: cursor,
+    query: match[2].toLocaleLowerCase(),
+    key: `${cursor - match[0].length}:${match[2]}`,
+  };
+}
 
-  const label = document.createElement("span");
-  label.className = "skill-command-hint-label";
-  label.textContent = "Matching skill commands:";
-  elements.skillCommandHints.append(label);
-  for (const skill of matches) {
+function renderSelectedSkillChips() {
+  elements.selectedSkillChips.replaceChildren();
+  for (const [name, skill] of selectedSkills) {
+    const chip = document.createElement("span");
+    chip.className = "selected-skill-chip";
+    chip.append(document.createTextNode(skill.command));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `Remove ${name} skill`);
+    remove.addEventListener("click", () => {
+      selectedSkills.delete(name);
+      renderSelectedSkillChips();
+    });
+    chip.append(remove);
+    elements.selectedSkillChips.append(chip);
+  }
+}
+
+function clearSelectedSkills() {
+  selectedSkills.clear();
+  renderSelectedSkillChips();
+}
+
+function acceptSkillSuggestion(skill, context = skillAutocompleteContext()) {
+  if (!context) return;
+  const input = elements.messageInput;
+  const before = input.value;
+  input.value = `${before.slice(0, context.start)}${skill.command}${before.slice(context.end)}`;
+  input.setSelectionRange(context.start + skill.command.length, context.start + skill.command.length);
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
+  selectedSkills.set(skill.name, skill);
+  dismissedSkillQuery = skillAutocompleteContext()?.key || context.key;
+  activeSkillSuggestion = 0;
+  renderSelectedSkillChips();
+  input.focus();
+  renderSkillAutocomplete();
+}
+
+function renderSkillAutocomplete() {
+  const input = elements.messageInput;
+  const context = skillAutocompleteContext();
+  const matches = context
+    ? currentSkillCommands.filter((skill) =>
+      skill.command.toLocaleLowerCase().startsWith(`/${context.query}`),
+    )
+    : [];
+  elements.skillAutocomplete.replaceChildren();
+  elements.skillAutocomplete.hidden = !matches.length || dismissedSkillQuery === context?.key;
+  input.setAttribute("aria-expanded", String(!elements.skillAutocomplete.hidden));
+  if (elements.skillAutocomplete.hidden) return;
+
+  activeSkillSuggestion = Math.min(activeSkillSuggestion, matches.length - 1);
+  matches.forEach((skill, index) => {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "skill-command-hint";
-    button.textContent = skill.command;
-    button.title = skill.kind === "py" && !skill.enabled
-      ? "Enable this Python skill in Settings before use"
-      : `Insert ${skill.command}`;
-    button.addEventListener("click", () => {
-      elements.messageInput.value = `${skill.command} `;
-      elements.messageInput.focus();
-      renderSkillCommandHints();
-    });
-    elements.skillCommandHints.append(button);
-  }
+    button.className = "skill-autocomplete-item";
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", String(index === activeSkillSuggestion));
+    const command = document.createElement("span");
+    command.className = "skill-autocomplete-command";
+    command.textContent = skill.command;
+    const name = document.createElement("span");
+    name.className = "skill-autocomplete-name";
+    name.textContent = skill.name;
+    const description = document.createElement("span");
+    description.className = "skill-autocomplete-description";
+    description.textContent = skill.description || "No description available";
+    button.append(command, name, description);
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => acceptSkillSuggestion(skill, context));
+    elements.skillAutocomplete.append(button);
+  });
 }
 
 async function openSkillEditor(name) {
@@ -3055,7 +3124,6 @@ function showChatTranscript(result) {
   elements.chatPanel.hidden = false;
   elements.chatForm.hidden = readOnlyChat;
   document.querySelector(".attachment-list").hidden = readOnlyChat;
-  elements.skillCommandHints.hidden = readOnlyChat;
   elements.chatControls.hidden = false;
   elements.commandControls.hidden = true;
   renderQueue(result.queue, result.queue_revision);
@@ -4317,7 +4385,8 @@ elements.chatForm.addEventListener("submit", async (event) => {
   if (!message || !configured || commandPending) {
     return;
   }
-  const localCommand = message.toLowerCase();
+  const selectedSkillNames = [...selectedSkills.keys()];
+  const localCommand = selectedSkillNames.length ? "" : message.toLowerCase();
   if (chatBusy && ["/settings", "/chats", "/new", "/home"].includes(localCommand)) {
     elements.messageInput.value = "";
     appendMessage({
@@ -4344,11 +4413,13 @@ elements.chatForm.addEventListener("submit", async (event) => {
   if (activeRun) {
     const chatId = activeChatId;
     elements.messageInput.value = "";
+    clearSelectedSkills();
     try {
       const result = await api("/api/chat", {
         chat_id: chatId,
         message,
         mode,
+        selected_skills: selectedSkillNames,
       });
       if (activeChatId !== chatId) return;
       renderQueue(result.queue, result.queue_revision);
@@ -4367,6 +4438,7 @@ elements.chatForm.addEventListener("submit", async (event) => {
   }
   stopRequested = false;
   elements.messageInput.value = "";
+  clearSelectedSkills();
   appendMessage({ role: "user", content: message });
   if (localCommand === "/help") {
     appendMessage({
@@ -4493,7 +4565,12 @@ elements.chatForm.addEventListener("submit", async (event) => {
       });
     }
     if (stopRequested) return;
-    const result = await api("/api/chat", { chat_id: activeChatId, message, attachments });
+    const result = await api("/api/chat", {
+      chat_id: activeChatId,
+      message,
+      attachments,
+      selected_skills: selectedSkillNames,
+    });
     clearChatFileSelection();
     if (result.chat_id) activeChatId = result.chat_id;
     void refreshHomeChats(true).catch((error) => setStatus(elements.homeStatus, error.message));
@@ -4588,9 +4665,41 @@ elements.resumeChat.addEventListener("click", async () => {
 });
 
 elements.messageInput.addEventListener("input", () => {
+  dismissedSkillQuery = null;
   elements.messageInput.style.height = "auto";
   elements.messageInput.style.height = `${Math.min(elements.messageInput.scrollHeight, 180)}px`;
-  renderSkillCommandHints();
+  renderSkillAutocomplete();
+});
+
+elements.messageInput.addEventListener("click", renderSkillAutocomplete);
+elements.messageInput.addEventListener("keyup", renderSkillAutocomplete);
+elements.messageInput.addEventListener("keydown", (event) => {
+  const suggestions = [...elements.skillAutocomplete.querySelectorAll(".skill-autocomplete-item")];
+  if (event.key === "Escape" && suggestions.length) {
+    dismissedSkillQuery = skillAutocompleteContext()?.key || null;
+    renderSkillAutocomplete();
+    event.preventDefault();
+    return;
+  }
+  if (!suggestions.length) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    activeSkillSuggestion = (activeSkillSuggestion
+      + (event.key === "ArrowDown" ? 1 : suggestions.length - 1)) % suggestions.length;
+    renderSkillAutocomplete();
+  } else if (event.key === "Enter" || event.key === "Tab") {
+    const context = skillAutocompleteContext();
+    const matches = context
+      ? currentSkillCommands.filter((item) =>
+        item.command.toLocaleLowerCase().startsWith(`/${context.query}`),
+      )
+      : [];
+    const selected = matches[activeSkillSuggestion];
+    if (selected) {
+      event.preventDefault();
+      acceptSkillSuggestion(selected);
+    }
+  }
 });
 
 async function respondToCommand(approved) {

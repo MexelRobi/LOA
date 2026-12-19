@@ -89,13 +89,26 @@ class SkillCommandTests(unittest.TestCase):
             [(skill["name"], skill["command"]) for skill in skills],
             [("hardware.md", "/hw"), ("wasauchimmer.md", "/wasauchimmer")],
         )
-        resolved = loa_skills.resolve_skill_command("/hw list --all", {"hardware.md": True})
+        self.assertEqual(skills[0]["description"], "Hardware helper")
+        resolved = loa_skills.resolve_skill_command(
+            "/hw list --all", {"hardware.md": True}, "hardware.md"
+        )
         self.assertIsNotNone(resolved)
         self.assertEqual(resolved["arguments"], "list --all")
         self.assertEqual(resolved["instructions"], "List hardware.")
 
-        inferred = loa_skills.resolve_skill_command("/wasauchimmer now", {"wasauchimmer.md": True})
-        self.assertEqual(inferred["arguments"], "now")
+        selected = loa_skills.resolve_skill_command(
+            "run this /wasauchimmer now", {"wasauchimmer.md": True}, "wasauchimmer.md"
+        )
+        self.assertEqual(selected["arguments"], "now")
+        self.assertIsNone(
+            loa_skills.resolve_skill_command("/wasauchimmer now", {"wasauchimmer.md": True})
+        )
+        self.assertIsNone(
+            loa_skills.resolve_skill_command(
+                "either/or and /unselected", {"wasauchimmer.md": True}
+            )
+        )
 
     def test_skill_activation_replaces_previous_command_context(self) -> None:
         messages = [
@@ -122,16 +135,49 @@ class SkillCommandTests(unittest.TestCase):
             )
         ]
         self.assertEqual(len(contexts), 1)
-        self.assertIn("exact text after the command", contexts[0]["content"])
+        self.assertIn("complete latest user message", contexts[0]["content"])
         self.assertEqual(messages[0]["content"], "base prompt")
         self.assertEqual(messages[1], contexts[0])
+
+    def test_multiple_explicit_skill_commands_activate_and_expire_together(self) -> None:
+        (self.skills_directory / "alpha.md").write_text(
+            "Alpha instructions.", encoding="utf-8"
+        )
+        (self.skills_directory / "beta.md").write_text(
+            "Beta instructions.", encoding="utf-8"
+        )
+        states = {"alpha.md": True, "beta.md": True}
+        skills = [
+            loa_skills.resolve_skill_command(
+                "Use /alpha and /beta", states, name
+            )
+            for name in ("alpha.md", "beta.md")
+        ]
+        messages = [{"role": "system", "content": "base"}]
+        loa_skills.activate_skill_commands(messages, skills)
+        contexts = [
+            message for message in messages
+            if str(message.get("content", "")).startswith(
+                loa_skills.SKILL_COMMAND_CONTEXT_MARKER
+            )
+        ]
+        self.assertEqual(len(contexts), 2)
+        self.assertIn("Alpha instructions.", contexts[0]["content"])
+        self.assertIn("Beta instructions.", contexts[1]["content"])
+        loa_skills.clear_command_only_skill_context(messages)
+        self.assertEqual(messages, [{"role": "system", "content": "base"}])
 
     def test_command_only_context_expires_at_new_turn_for_slash_and_load(self) -> None:
         (self.skills_directory / "manual.md").write_text(
             "One-turn instructions.", encoding="utf-8"
         )
         for activate, skill in (
-            (loa_skills.activate_skill_command, loa_skills.resolve_skill_command("/manual now", {"manual.md": True})),
+            (
+                loa_skills.activate_skill_command,
+                loa_skills.resolve_skill_command(
+                    "/manual now", {"manual.md": True}, "manual.md"
+                ),
+            ),
             (loa_skills.activate_loaded_skill, loa_skills.load_markdown_skill("manual.md")),
         ):
             with self.subTest(activation=activate.__name__):
@@ -176,10 +222,11 @@ class SkillCommandTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ValueError, "Enable the skill"):
-            loa_skills.resolve_skill_command("/local_tool run", {})
+            loa_skills.resolve_skill_command("/local_tool run", {}, "local_tool.py")
         enabled = loa_skills.resolve_skill_command(
             "/local_tool run",
             {"local_tool.py": True},
+            "local_tool.py",
         )
         self.assertEqual(enabled["instructions"], "A local utility.")
 
@@ -190,7 +237,7 @@ class SkillCommandTests(unittest.TestCase):
         (self.skills_directory / "enabled.md").write_text("Enabled directions.", encoding="utf-8")
         states = {"disabled.md": False, "enabled.md": True}
         with self.assertRaisesRegex(ValueError, "Enable the skill"):
-            loa_skills.resolve_skill_command("/disabled", states)
+            loa_skills.resolve_skill_command("/disabled", states, "disabled.md")
         messages = [{"role": "system", "content": "base"}]
         loa_skills.activate_loaded_skill(messages, loa_skills.load_markdown_skill("disabled.md"))
         config = loa_config.default_config()
@@ -244,7 +291,7 @@ class SkillCommandTests(unittest.TestCase):
         skills = {item["name"]: item for item in loa_skills.list_user_skills(states)}
         self.assertTrue(skills["manual.md"]["command_only"])
         self.assertTrue(skills["automatic.md"]["command_only"])
-        resolved = loa_skills.resolve_skill_command("/manual now", states)
+        resolved = loa_skills.resolve_skill_command("/manual now", states, "manual.md")
         self.assertEqual(resolved["instructions"], "Secret instructions.")
         self.assertEqual(resolved["arguments"], "now")
         self.assertTrue(loa_skills.read_user_skill("manual.md")["command_only"])
@@ -277,7 +324,10 @@ class SkillCommandTests(unittest.TestCase):
             self.assertIn("automatic.md (md; command: /automatic)", automatic_messages[0]["content"])
 
             loa_skills.activate_skill_command(
-                messages, loa_skills.resolve_skill_command("/manual now", config["skill_states"])
+                messages,
+                loa_skills.resolve_skill_command(
+                    "/manual now", config["skill_states"], "manual.md"
+                ),
             )
             messages.append({"role": "user", "content": "/manual now"})
             loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
@@ -395,7 +445,9 @@ class SkillCommandTests(unittest.TestCase):
         self.assertTrue(skills["other/SKILL.md"]["command_only"])
         self.assertTrue(skills["flat.md"]["command_only"])
         self.assertEqual(
-            loa_skills.resolve_skill_command("/review changes", states)["instructions"],
+            loa_skills.resolve_skill_command(
+                "/review changes", states, "review/SKILL.md"
+            )["instructions"],
             "Review instructions.",
         )
         self.assertEqual(
