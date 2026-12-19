@@ -72,15 +72,15 @@ _PATH_ARGUMENT_NAMES = frozenset(
 _PLAYWRIGHT_PACKAGE = "@playwright/mcp"
 _MCP_SHUTDOWN_TIMEOUT = 5.0
 _MCP_SERVER_SUMMARIES = {
-    "apple-music": "Search and control Apple Music.",
-    "blitz-iphone": "Inspect and control connected Blitz iPhone devices.",
-    "context7": "Retrieve current library and framework documentation.",
-    "github": "Search and manage GitHub repositories, issues, and pull requests.",
-    "macos-mcp": "Read macOS system and application information and control supported apps.",
-    "playwright": "Browse and interact with web pages.",
-    "serena": "Explore and edit code repositories using language-aware tools.",
-    "whatsapp": "Read and manage WhatsApp conversations and contacts.",
-    "wikipedia": "Search and retrieve Wikipedia articles.",
+    "apple-music": "Search/control Apple Music.",
+    "blitz-iphone": "Inspect/control connected iPhones.",
+    "context7": "Library and framework documentation.",
+    "github": "Search/manage repositories, issues, and pull requests.",
+    "macos-mcp": "Read macOS/app info and control supported apps.",
+    "playwright": "Browse/interact with web pages.",
+    "serena": "Explore/edit code with language-aware tools.",
+    "whatsapp": "Read/manage chats and contacts.",
+    "wikipedia": "Search/retrieve articles.",
 }
 # MCP creates a separate process group; its watchdog stops that group on LOA shutdown.
 _MCP_PARENT_WATCHDOG = """
@@ -193,7 +193,7 @@ def format_mcp_server_catalog(servers: list[dict[str, Any]]) -> str:
             continue
         summary = _MCP_SERVER_SUMMARIES.get(
             name,
-            f"Access tools provided by the {name} MCP server.",
+            f"Tools for {name}.",
         )
         catalog.append(f"- {name}: {summary}")
     return "\n".join(sorted(catalog, key=str.casefold))

@@ -333,7 +333,7 @@ class SkillCommandTests(unittest.TestCase):
         )
         self.assertIn("proactively", load_skill_tool["function"]["description"])
         self.assertIn(
-            "matches an enabled Markdown skill",
+            "relevant enabled Markdown skill",
             load_skill_tool["function"]["description"],
         )
 
