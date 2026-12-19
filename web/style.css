@@ -1281,37 +1281,44 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .file-clear { min-height: 25px; padding: 0 7px; font-size: .68rem; }
 .skill-autocomplete {
   position: absolute;
-  z-index: 20;
+  z-index: 60;
   right: 0;
   bottom: calc(100% + 8px);
   left: 0;
-  max-height: min(280px, 42vh);
-  overflow: auto;
-  padding: 5px;
+  max-height: min(240px, 40vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--surface);
-  box-shadow: 0 12px 30px rgb(0 0 0 / 34%);
 }
 .skill-autocomplete[hidden] { display: none; }
 .skill-autocomplete-item {
-  display: grid;
+  display: flex;
+  align-items: center;
   width: 100%;
-  height: auto;
-  min-height: 48px;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: start;
-  gap: 3px;
-  padding: 7px 10px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 0;
+  border-radius: 7px;
   background: transparent;
   text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .skill-autocomplete-item[aria-selected="true"],
 .skill-autocomplete-item:hover { background: var(--surface-hover); }
-.skill-autocomplete-command { color: var(--accent); font: .78rem var(--mono); }
-.skill-autocomplete-name { color: #e2e5e8; font-size: .75rem; }
-.skill-autocomplete-description { color: var(--muted); font-size: .68rem; }
+.skill-autocomplete-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e2e5e8;
+  font-size: .75rem;
+}
 .selected-skill-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 12px 5px; }
 .selected-skill-chip {
   display: inline-flex;

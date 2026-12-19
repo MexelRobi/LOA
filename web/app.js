@@ -2908,16 +2908,10 @@ function renderSkillAutocomplete() {
     button.className = "skill-autocomplete-item";
     button.setAttribute("role", "option");
     button.setAttribute("aria-selected", String(index === activeSkillSuggestion));
-    const command = document.createElement("span");
-    command.className = "skill-autocomplete-command";
-    command.textContent = skill.command;
     const name = document.createElement("span");
     name.className = "skill-autocomplete-name";
     name.textContent = skill.name;
-    const description = document.createElement("span");
-    description.className = "skill-autocomplete-description";
-    description.textContent = skill.description || "No description available";
-    button.append(command, name, description);
+    button.append(name);
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", () => acceptSkillSuggestion(skill, context));
     elements.skillAutocomplete.append(button);
