@@ -1264,23 +1264,17 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         if operation == "create":
             name = payload.get("name")
             content = payload.get("content")
-            command_only = payload.get("command_only")
             if not isinstance(name, str) or not isinstance(content, str):
                 raise ValueError("Skill name and Markdown content are required.")
-            if command_only is not None and not isinstance(command_only, bool):
-                raise ValueError("Command only must be a boolean.")
-            path = create_markdown_skill(name, content, command_only=command_only)
+            path = create_markdown_skill(name, content)
             state.config["skill_states"].setdefault(path.name, False)
             save_config(state.config)
         elif operation == "edit":
             name = payload.get("name")
             content = payload.get("content")
-            command_only = payload.get("command_only")
             if not isinstance(name, str) or not isinstance(content, str):
                 raise ValueError("Skill name and content are required.")
-            if command_only is not None and not isinstance(command_only, bool):
-                raise ValueError("Command only must be a boolean.")
-            save_user_skill(name, content, command_only=command_only)
+            save_user_skill(name, content)
         elif operation == "toggle":
             name = payload.get("name")
             enabled = payload.get("enabled")

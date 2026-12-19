@@ -126,6 +126,9 @@ class HiddenChatStorageTests(HiddenChatTestCase):
         catalog = loa_storage.build_chat_catalog(active_chat_id=chat["id"])
         self.assertIn("chat_id='current'", catalog)
         self.assertIn(chat["id"], catalog)
+        self.assertNotIn("Active conversation", catalog)
+        self.assertNotIn("amber lantern", catalog)
+        self.assertEqual(loa_storage.build_chat_catalog(), "")
         self.assertIn(
             "amber lantern",
             loa_storage.recall_past_chat(

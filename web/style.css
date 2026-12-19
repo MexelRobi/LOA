@@ -1209,8 +1209,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 
 .allow-all-option { display: flex; min-height: 32px; align-items: center; gap: 8px; padding: 4px 7px; color: #d7dfeb; font-size: .78rem; }
 .allow-all-option input { margin: 0; }
-.allow-all-indicator,
-.skill-badge {
+.allow-all-indicator {
   padding: 3px 7px;
   border: 1px solid #40516b;
   border-radius: 999px;
@@ -1430,7 +1429,6 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .cron-folder-operation input,
 .image-gen-enabled input,
 .image-gen-clear-key input,
-.skill-command-only-option input { margin: 0; }
 .settings-tab-panel > input,
 .settings-tab-panel > textarea,
 .settings-tab-panel > select,

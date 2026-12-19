@@ -3282,7 +3282,7 @@ class WebSkillSettingsTests(unittest.TestCase):
             self.assertTrue(skill.exists())
             self.assertNotIn("example.md", state.config["skill_states"])
 
-    def test_command_only_edit_round_trips_and_rejects_non_boolean(self):
+    def test_skill_edit_ignores_removed_command_only_parameter(self):
         state = loa_web.WebChatState(loa_web.default_config())
         handler = object.__new__(loa_web.LoaRequestHandler)
         handler.server = SimpleNamespace(state=state)
@@ -3301,12 +3301,7 @@ class WebSkillSettingsTests(unittest.TestCase):
                 })
                 handler._handle_skills({"action": "read", "name": path.name})
                 self.assertTrue(handler._send_json.call_args.args[0]["command_only"])
-                self.assertIn("command_only: true", path.read_text())
-                with self.assertRaisesRegex(ValueError, "boolean"):
-                    handler._handle_skills({
-                        "action": "edit", "name": path.name,
-                        "content": "Instructions\n", "command_only": "true",
-                    })
+                self.assertEqual(path.read_text(), "Instructions\n")
 
 
 class WebSettingsTests(unittest.TestCase):

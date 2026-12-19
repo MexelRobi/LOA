@@ -154,7 +154,6 @@ const elements = {
   skillEditorName: document.querySelector("#skill-editor-name"),
   skillEditorDescription: document.querySelector("#skill-editor-description"),
   skillEditorContent: document.querySelector("#skill-editor-content"),
-  skillEditorCommandOnly: document.querySelector("#skill-editor-command-only"),
   saveSkillEdit: document.querySelector("#save-skill-edit"),
   cancelSkillEdit: document.querySelector("#cancel-skill-edit"),
   skillsStatus: document.querySelector("#skills-status"),
@@ -2777,7 +2776,7 @@ function renderMcpControls() {
 }
 
 function renderSkillControls(skills) {
-  currentSkillCommands = skills.filter((skill) => skill.enabled && skill.command_only);
+  currentSkillCommands = skills.filter((skill) => skill.enabled);
   renderSkillCommandHints();
   elements.skillsList.replaceChildren();
   if (!skills.length) {
@@ -2808,12 +2807,6 @@ function renderSkillControls(skills) {
     edit.textContent = "Edit";
     addButtonIcon(edit, menuIcons["chat-rename"], `Edit ${skill.name}`);
     row.append(checkbox, name, kind, command);
-    if (skill.command_only) {
-      const badge = document.createElement("span");
-      badge.className = "skill-badge";
-      badge.textContent = "command-only";
-      row.append(badge);
-    }
     row.append(edit);
     const remove = document.createElement("button");
     remove.type = "button";
@@ -2871,8 +2864,6 @@ async function openSkillEditor(name) {
     elements.skillEditorDescription.textContent =
       skill.description || "No description provided.";
     elements.skillEditorContent.value = skill.content;
-    elements.skillEditorCommandOnly.checked = skill.command_only === true;
-    elements.skillEditorCommandOnly.disabled = skill.kind !== "md";
     elements.skillEditor.hidden = false;
     setStatus(elements.skillsStatus, "");
     elements.skillEditorContent.focus();
@@ -4276,8 +4267,6 @@ elements.saveSkillEdit.addEventListener("click", async () => {
       action: "edit",
       name: editingSkillName,
       content: elements.skillEditorContent.value,
-      ...(elements.skillEditorCommandOnly.disabled
-        ? {} : { command_only: elements.skillEditorCommandOnly.checked }),
     });
     currentSkillStates = { ...result.skill_states };
     renderSkillControls(result.skills);

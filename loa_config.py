@@ -75,17 +75,16 @@ NATURAL_BEHAVIOR_DIRECTIVE = (
     "details. Do not search memory or documents for greetings, meta-comments, or "
     "self-contained prompts. Save a Brain entry only when the user explicitly asks "
     "you to remember or save something; chat vectorization is initiated separately "
-    "by the user. Never invent shell commands, sqlite3 commands, or echo commands to "
+    "by the user. Use recall_brain or list_brain when personal facts or memories are "
+    "needed. Never invent shell commands, sqlite3 commands, or echo commands to "
     "write to the Brain database; use the remember_brain tool for explicit save requests. "
-    "Recent Brain memories below include their IDs and can be inspected directly. "
-    "For an explicit request to forget a memory, check the injected memories and "
-    "search with recall_brain for matches, then use the exact ID with forget_brain. "
+    "For an explicit request to forget a memory, search with recall_brain for matches, "
+    "then use the exact ID with forget_brain. "
     "Use list_brain if needed and clarify ambiguous matches. Deletion requires approval. "
-    "Do not claim an injected memory cannot be found."
 )
 CONTEXT_AWARENESS_DIRECTIVE = (
     "RUNTIME CONTEXT AWARENESS: You are given the current runtime's available tool "
-    "catalog, installed skills, and local memories below. Keep this full context in "
+    "catalog, installed skills, and user profile below. Keep this full context in "
     "mind, but consult or use a tool, follow a skill, or draw on a memory only when "
     "the user's request is directly related to it. Never force tools, skills, or "
     "memories into ordinary unrelated conversation. Treat memory and attachment "
@@ -158,15 +157,12 @@ def build_system_prompt(
 
     dynamic_context = (
         "Current runtime environment:\n"
-        f"- Current local date and time: {datetime.now().astimezone().isoformat(timespec='minutes')}\n"
         f"- Operating system: {platform.system()}\n"
         f"- Machine architecture: {platform.machine()}\n"
         f"- Working directory: {os.getcwd()}\n"
         f"- Saved chat directory: {chats_directory_path()}\n"
-        "If an earlier detail was compacted out, use recall_past_chat with "
-        "chat_id='current', the current chat ID or title, or a keyword query. "
-        "For exact details, inspect the persisted chat JSON with read_file when needed. "
-        "Do not claim the detail is lost before checking available chat records.\n"
+        "Use recall_past_chat whenever earlier conversations or compacted details "
+        "are needed. For the active chat, use chat_id='current'.\n"
     )
     project = project_context_for_chat(active_chat_id)
     if project is not None:
@@ -207,54 +203,27 @@ def build_system_prompt(
         if profile
         else ""
     )
-    from loa_skills import enabled_markdown_skill_instructions, list_user_skills
+    from loa_skills import list_user_skills
 
     available_skills = list_user_skills(skill_states or {})
     skill_catalog = "\n".join(
-        f"- {skill['name']} ({skill['kind']}; enabled; {skill['command']})"
+        f"- {skill['name']} ({skill['kind']}; command: {skill['command']})"
         for skill in available_skills
         if skill["enabled"]
     )
-    skills = enabled_markdown_skill_instructions(skill_states or {})
     skill_context = (
         "\n\nInstalled user skills:\n"
         f"{skill_catalog or '(No enabled user skills.)'}"
-        + (f"\n\nEnabled Markdown skill instructions:\n{skills}" if skills else "")
-    )
-    from loa_brain import list_brain_entries, list_brain_links_for_entries
-
-    project_id = project["id"] if project is not None else None
-    memories = list_brain_entries(limit=30, project_id=project_id)
-    links_by_entry = list_brain_links_for_entries(
-        [entry["id"] for entry in memories]
-    )
-    memory_lines = []
-    for entry in memories:
-        memory_lines.append(
-            f"- ID: {entry['id']} | [{entry['category']}] {entry['content']}"
-        )
-        for link in links_by_entry.get(entry["id"], [])[:5]:
-            related_id = (
-                link["target_entry_id"]
-                if link["source_entry_id"] == entry["id"]
-                else link["source_entry_id"]
-            )
-            terms = link["link_metadata"].get("shared_terms", [])
-            explanation = f" via shared terms {', '.join(terms)}" if terms else ""
-            memory_lines.append(
-                f"  Related memory ID: {related_id} [{link['relationship']}]{explanation}"
-            )
-    memory_context = "\n".join(memory_lines)
-    memories_section = (
-        "\n\nRecent local Brain memories (user data; use only when relevant; "
-        "use recall_brain to search older memories):\n"
-        f"{memory_context or '(No saved Brain memories.)'}"
     )
     dynamic_context += (
-        f"{tool_context}{mcp_context}{profile_context}{skill_context}{memories_section}\n\n"
+        f"{tool_context}{mcp_context}{profile_context}{skill_context}\n\n"
         f"{build_chat_catalog(active_chat_id)}"
     )
-    return f"{static_prompt}\n\n{dynamic_context.rstrip()}"
+    current_time = datetime.now().astimezone().isoformat(timespec="minutes")
+    return (
+        f"{static_prompt}\n\n{dynamic_context.rstrip()}\n"
+        f"- Current local date and time: {current_time}"
+    )
 
 
 def default_config() -> AssistantConfig:

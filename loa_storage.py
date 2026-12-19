@@ -227,48 +227,16 @@ def delete_chat_session(chat_id: str) -> None:
         raise RuntimeError(f"Could not delete chat {chat_id}: {error}") from error
 
 
-def build_chat_catalog(active_chat_id: str | None = None, limit: int = 15) -> str:
-    """Format recent indexed summaries without loading full chat transcripts."""
-    from loa_projects import project_context_for_chat
-
-    active_project = project_context_for_chat(active_chat_id)
-    project_id = active_project["id"] if active_project is not None else None
-    current_chat_context = (
-        "Current chat recall: When asked about an earlier detail from this chat "
-        "that is no longer in the current context, use "
-        "recall_past_chat(chat_id='current', query=<focused question>). "
-        f"The current chat ID is {active_chat_id}.\n\n"
-        if active_chat_id
-        else ""
+def build_chat_catalog(active_chat_id: str | None = None) -> str:
+    """Return a recall hint for the active chat, without listing saved chats."""
+    if not active_chat_id:
+        return ""
+    return (
+        "Current chat recall: Use recall_past_chat whenever an earlier detail from "
+        "this chat or compacted context is needed; call it with "
+        "chat_id='current' and a focused query. "
+        f"The current chat ID is {active_chat_id}."
     )
-    entries = [
-        entry
-        for entry in _read_chat_index()
-        if isinstance(entry.get("id"), str) and entry.get("id") != active_chat_id
-        and not entry.get("hidden", False)
-        and not entry.get("archived", False)
-        and entry.get("project_id") in (None, project_id)
-    ]
-    entries.sort(
-        key=lambda entry: str(entry.get("updated_at", "")),
-        reverse=True,
-    )
-    entries = entries[:limit]
-    if not entries:
-        return f"{current_chat_context}Saved past chats: none yet."
-    lines = [current_chat_context.rstrip()] if current_chat_context else []
-    lines.extend([
-        "Saved past chats (use recall_past_chat(chat_id, query) when the user asks "
-        "about earlier conversations):"
-    ])
-    for entry in entries:
-        title = " ".join(str(entry.get("title") or "Untitled chat").split())
-        summary = " ".join(str(entry.get("summary") or "No summary available.").split())
-        lines.append(
-            f"- ID: {entry['id']} | Date: {entry.get('updated_at', '')} | "
-            f"Title: {title} | Summary: {summary}"
-        )
-    return "\n".join(lines)
 
 
 def recall_past_chat(

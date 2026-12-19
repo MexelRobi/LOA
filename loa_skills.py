@@ -54,7 +54,7 @@ def list_user_skills(skill_states: dict[str, bool] | None = None) -> list[dict[s
             "kind": path.suffix[1:],
             "enabled": states.get(name, False),
             "command": _skill_command(path, content, name=name),
-            "command_only": path.suffix == ".md" and _command_only(content),
+            "command_only": path.suffix == ".md",
         })
     commands: dict[str, str] = {}
     for skill in skills:
@@ -187,7 +187,7 @@ def clear_command_only_skill_context(messages: list[dict[str, Any]]) -> None:
             logging.getLogger(__name__).warning("Removing unrecognized legacy skill context.")
             return True
         try:
-            return read_user_skill(legacy.group(1) or legacy.group(2))["command_only"] is True
+            return read_user_skill(legacy.group(1) or legacy.group(2))["kind"] == "md"
         except (OSError, RuntimeError, ValueError) as error:
             logging.getLogger(__name__).warning(
                 "Removing orphaned skill context for %s: %s",
@@ -214,24 +214,6 @@ def enabled_skill_context(message: dict[str, Any], skill_states: dict[str, bool]
         logging.getLogger(__name__).warning("Omitting unrecognized skill context from model request.")
         return False
     return skill_states.get(match.group(1) or match.group(2), False) is True
-
-
-def enabled_markdown_skill_instructions(skill_states: dict[str, bool]) -> str:
-    """Read enabled Markdown skill instructions from the user's skills folder."""
-    directory = ensure_skills_directory()
-    sections = []
-    files = [(path.name, path) for path in directory.glob("*.md")]
-    files.extend(_directory_markdown_skills(directory))
-    for name, path in sorted(files, key=lambda item: item[0].casefold()):
-        if skill_states.get(name, False):
-            try:
-                instructions = path.read_text(encoding="utf-8").strip()
-            except (OSError, UnicodeError) as error:
-                raise RuntimeError(f"Could not read skill {name}: {error}") from error
-            if instructions and not _command_only(instructions):
-                title = name.split("/", 1)[0] if "/" in name else path.stem
-                sections.append(f"### {title}\n{instructions}")
-    return "\n\n".join(sections)
 
 
 def load_python_skill_tools(
@@ -346,7 +328,7 @@ def _normalize_tool_schema(schema: object) -> dict[str, Any]:
     }
 
 
-def create_markdown_skill(name: str, content: str, *, command_only: bool | None = None) -> Path:
+def create_markdown_skill(name: str, content: str) -> Path:
     """Create one new Markdown skill without overwriting an existing file."""
     filename = name.strip()
     if filename.endswith(".md"):
@@ -354,8 +336,6 @@ def create_markdown_skill(name: str, content: str, *, command_only: bool | None 
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", filename) is None:
         raise ValueError("Skill names may contain only letters, numbers, underscores, and hyphens.")
     path = ensure_skills_directory() / f"{filename}.md"
-    if command_only is not None:
-        content = set_skill_command_only(content, command_only)
     try:
         with path.open("x", encoding="utf-8") as file:
             file.write(content.rstrip() + "\n")
@@ -379,19 +359,14 @@ def read_user_skill(name: str) -> dict[str, str | bool]:
         "kind": path.suffix[1:],
         "description": _skill_description(path, content),
         "command": _skill_command(path, content, name=name),
-        "command_only": path.suffix == ".md" and _command_only(content),
+        "command_only": path.suffix == ".md",
         "content": content,
     }
 
 
-def save_user_skill(name: str, content: str, *, command_only: bool | None = None) -> None:
+def save_user_skill(name: str, content: str) -> None:
     """Save an installed skill without allowing paths outside the skills folder."""
     path = _user_skill_path(name)
-    if command_only is not None:
-        if path.suffix != ".md" and command_only:
-            raise ValueError("Command-only mode is available only for Markdown skills.")
-        if path.suffix == ".md":
-            content = set_skill_command_only(content, command_only)
     try:
         path.write_text(content, encoding="utf-8")
         path.chmod(0o600)
@@ -464,46 +439,6 @@ def _read_skill_text(path: Path) -> str:
 
 def _without_frontmatter(content: str) -> str:
     return re.sub(r"\A---\s*\n.*?\n---(?:\s*\n|$)", "", content, count=1, flags=re.DOTALL)
-
-
-def _command_only(content: str) -> bool:
-    frontmatter = re.match(r"\A---[ \t]*\r?\n(?:(.*?)\r?\n)?---(?:[ \t]*\r?\n|$)", content, re.DOTALL)
-    if not frontmatter:
-        return False
-    matches = re.findall(
-        r"^command_only:[ \t]*(true|false)[ \t]*(?:\#.*)?\r?$",
-        frontmatter.group(1) or "",
-        re.MULTILINE | re.IGNORECASE,
-    )
-    return any(value.lower() == "true" for value in matches)
-
-
-def set_skill_command_only(content: str, command_only: bool) -> str:
-    """Set Markdown frontmatter without changing other metadata or instructions."""
-    if not isinstance(command_only, bool):
-        raise ValueError("command_only must be a boolean.")
-    newline = "\r\n" if "\r\n" in content else "\n"
-    frontmatter = re.match(r"\A---[ \t]*\r?\n(?:(.*?)\r?\n)?---(?=[ \t]*(?:\r?\n|$))", content, re.DOTALL)
-    field = f"command_only: {'true' if command_only else 'false'}"
-    if not frontmatter:
-        return f"---{newline}{field}{newline}---{newline}{content}" if command_only else content
-    if frontmatter.group(1) is None:
-        if not command_only:
-            return content
-        closing = frontmatter.end() - 3
-        return content[:closing] + field + newline + content[closing:]
-    header = frontmatter.group(1)
-    pattern = r"^command_only:[^\r\n]*"
-    if re.search(pattern, header, re.MULTILINE):
-        matches = list(re.finditer(pattern, header, re.MULTILINE))
-        for match in reversed(matches[1:]):
-            header = header[:match.start()] + header[match.end():]
-        header = re.sub(pattern, field, header, count=1, flags=re.MULTILINE)
-    elif command_only:
-        header += newline + field
-    else:
-        return content
-    return content[:frontmatter.start(1)] + header + content[frontmatter.end(1):]
 
 
 def _skill_command(path: Path, content: str, *, name: str | None = None) -> str:

@@ -209,7 +209,7 @@ class ScheduledActionExecutionTests(unittest.TestCase):
 
 
 class RuntimeContextTests(unittest.TestCase):
-    def test_system_prompt_includes_all_tools_skills_and_memories(self):
+    def test_system_prompt_includes_catalogs_without_memory_or_chat_injection(self):
         extra_python_skill = {
             "type": "function",
             "function": {
@@ -231,9 +231,7 @@ class RuntimeContextTests(unittest.TestCase):
             with (
                 patch("loa_storage.build_chat_catalog", return_value=""),
                 patch("loa_brain.about_me_context", return_value=""),
-                patch("loa_brain.list_brain_entries", return_value=[
-                    {"id": "a" * 32, "category": "preference", "content": "Prefers short replies."},
-                ]),
+                patch("loa_brain.list_brain_entries", side_effect=AssertionError),
                 patch("loa_skills.list_user_skills", return_value=[
                     {
                         "name": "writing.md",
@@ -242,7 +240,6 @@ class RuntimeContextTests(unittest.TestCase):
                         "command": "/writing",
                     },
                 ]),
-                patch("loa_skills.enabled_markdown_skill_instructions", return_value="Use concise language."),
             ):
                 prompt = loa_config.build_system_prompt(active_chat_id="active-chat")
                 compact_prompt = loa_config.build_system_prompt(
@@ -253,10 +250,14 @@ class RuntimeContextTests(unittest.TestCase):
 
         self.assertTrue(prompt.startswith(loa_config.DEFAULT_PROMPT))
         self.assertIn("created by MexelRobi", prompt)
-        self.assertIn("Reply in English", prompt)
+        self.assertIn("reply in the language the user writes in", prompt)
         self.assertRegex(
             prompt,
             r"Current local date and time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}",
+        )
+        self.assertRegex(
+            prompt.splitlines()[-1],
+            r"- Current local date and time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}",
         )
         self.assertIn(loa_config.SECURITY_DIRECTIVE, prompt)
         self.assertLess(
@@ -285,16 +286,54 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertIn("- test: Access tools provided by the test MCP server.", compact_prompt)
         self.assertIn("only when the user's request is directly related", prompt)
         self.assertIn("Installed user skills:", prompt)
-        self.assertIn("Use concise language.", prompt)
-        self.assertIn("Prefers short replies.", prompt)
+        self.assertIn("- writing.md (md; command: /writing)", prompt)
+        self.assertNotIn("Enabled Markdown skill instructions:", prompt)
+        self.assertNotIn("Prefers short replies.", prompt)
         self.assertNotIn("All currently available tools", compact_prompt)
-        self.assertIn("Prefers short replies.", compact_prompt)
-        self.assertIn("Use concise language.", compact_prompt)
-        self.assertIn("ID: " + "a" * 32, prompt)
+        self.assertNotIn("Prefers short replies.", compact_prompt)
         self.assertIn("forget_brain", compact_prompt)
-        self.assertIn("search with recall_brain for matches", compact_prompt)
+        self.assertIn("Use recall_brain or list_brain", prompt)
+        self.assertIn("Use recall_past_chat whenever earlier conversations", prompt)
+        self.assertNotIn("Saved past chats:", prompt)
         self.assertIn("Saved chat directory:", compact_prompt)
-        self.assertIn("inspect the persisted chat JSON", compact_prompt)
+        self.assertNotIn("inspect the persisted chat JSON", compact_prompt)
+
+    def test_read_file_defaults_to_and_caps_at_100_lines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "many-lines.txt"
+            path.write_text("".join(f"Line {number}\n" for number in range(1, 251)))
+
+            default_output = loa_agent.read_text_file(str(path))
+            requested_output = loa_agent.read_text_file(
+                str(path), start_line=50, end_line=250
+            )
+
+        self.assertEqual(len(default_output.splitlines()), 100)
+        self.assertEqual(default_output.splitlines()[0], "1: Line 1")
+        self.assertEqual(default_output.splitlines()[-1], "100: Line 100")
+        self.assertEqual(len(requested_output.splitlines()), 100)
+        self.assertEqual(requested_output.splitlines()[0], "50: Line 50")
+        self.assertEqual(requested_output.splitlines()[-1], "149: Line 149")
+        self.assertEqual(loa_agent.MAX_MODEL_TOOL_OUTPUT_CHARS, 5000)
+
+    def test_timestamp_changes_only_the_final_system_prompt_line(self):
+        with (
+            patch("loa_config.datetime") as clock,
+            patch("loa_storage.build_chat_catalog", return_value=""),
+            patch("loa_brain.about_me_context", return_value=""),
+            patch("loa_skills.list_user_skills", return_value=[]),
+        ):
+            clock.now.return_value.astimezone.return_value.isoformat.side_effect = [
+                "2026-12-19T14:00+01:00",
+                "2026-12-19T14:01+01:00",
+            ]
+            prompts = [
+                loa_config.build_system_prompt(mcp_servers=[])
+                for _ in range(2)
+            ]
+
+        self.assertEqual(prompts[0].splitlines()[:-1], prompts[1].splitlines()[:-1])
+        self.assertNotEqual(prompts[0].splitlines()[-1], prompts[1].splitlines()[-1])
 
     def test_mcp_schemas_activate_only_when_requested_during_the_turn(self):
         config = loa_config.default_config()
