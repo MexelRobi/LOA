@@ -652,6 +652,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "mcp_servers": state.config.get("mcp_servers", []),
                         "skill_states": state.config.get("skill_states", {}),
                         "menu_icons": state.config.get("menu_icons", False),
+                        "fenced_code_commands": state.config.get(
+                            "fenced_code_commands", False
+                        ),
                         "model_usage": state.config.get("model_usage", {}),
                         "context_compaction_threshold_tokens": state.config.get(
                             "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
@@ -1239,6 +1242,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 state.config.get("skill_states", {}),
             ),
             "menu_icons": payload.get("menu_icons", state.config.get("menu_icons", False)),
+            "fenced_code_commands": payload.get(
+                "fenced_code_commands",
+                state.config.get("fenced_code_commands", False),
+            ),
             "model_usage": payload.get("model_usage", state.config.get("model_usage", {})),
             "context_compaction_threshold_tokens": payload.get(
                 "context_compaction_threshold_tokens",
@@ -1289,6 +1296,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 ),
                 "mcp_lazy_loading": assistant_config["mcp_lazy_loading"],
                 "mcp_include_descriptions": assistant_config["mcp_include_descriptions"],
+                "fenced_code_commands": assistant_config["fenced_code_commands"],
                 "image_gen": _public_image_gen_settings(assistant_config),
                 "mcp_status": state.mcp_status,
                 "skills": list_user_skills(assistant_config["skill_states"]),

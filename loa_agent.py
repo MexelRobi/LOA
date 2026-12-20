@@ -3038,7 +3038,8 @@ def get_assistant_reply(
             tool_calls = _field(message, "tool_calls") or []
             if not tool_calls:
                 tool_calls = embedded_tool_calls
-        if not tool_calls:
+        fenced_code_commands = bool(config.get("fenced_code_commands", False))
+        if not tool_calls and fenced_code_commands:
             applescript_match = APPLESCRIPT_BLOCK.search(content)
             if applescript_match is not None:
                 script = applescript_match.group(1).strip()
@@ -3058,7 +3059,11 @@ def get_assistant_reply(
                     }
                 ]
         if not tool_calls:
-            command = extract_shell_command(content)
+            command = (
+                extract_shell_command(content)
+                if fenced_code_commands
+                else None
+            )
             if command is None:
                 if (
                     not read_file_called

@@ -686,6 +686,7 @@ def load_config() -> AssistantConfig | None:
         "mcp_servers": data.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": data.get("skill_states", {}),
         "menu_icons": data.get("menu_icons", False),
+        "fenced_code_commands": data.get("fenced_code_commands", False),
         "model_usage": _migrate_legacy_temperature(
             data.get("model_usage", {}),
             data["model"].strip(),
@@ -709,6 +710,7 @@ def load_config() -> AssistantConfig | None:
         or "fast_reasoning_effort" not in data
         or "temperature" in data
         or "skill_states" not in data
+        or "fenced_code_commands" not in data
         or "context_compaction_threshold_tokens" not in data
         or data.get("name") != DEFAULT_NAME
         or data.get("prompt") != DEFAULT_PROMPT
@@ -743,6 +745,7 @@ def save_config(config: AssistantConfig) -> None:
         "mcp_servers": config.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": config.get("skill_states", {}),
         "menu_icons": config.get("menu_icons", False),
+        "fenced_code_commands": config.get("fenced_code_commands", False),
         "model_usage": _migrate_legacy_temperature(
             config.get("model_usage", {}),
             config["model"],
@@ -794,6 +797,8 @@ def _validate_extension_config(config: AssistantConfig) -> None:
         raise ValueError("Context compaction threshold must be a non-negative integer.")
     if not isinstance(config.get("menu_icons"), bool):
         raise ValueError("Menu icons must be a boolean.")
+    if not isinstance(config.get("fenced_code_commands"), bool):
+        raise ValueError("Fenced code commands must be a boolean.")
     if not isinstance(config.get("mcp_lazy_loading"), bool):
         raise ValueError("MCP lazy loading must be a boolean.")
     if not isinstance(config.get("mcp_include_descriptions"), bool):

@@ -26,6 +26,7 @@ class AssistantConfig(TypedDict):
     mcp_servers: list[dict[str, object]]
     skill_states: dict[str, bool]
     menu_icons: bool
+    fenced_code_commands: bool
     model_usage: dict[str, dict[str, Any]]
     context_compaction_threshold_tokens: int
 
@@ -199,6 +200,7 @@ def default_config() -> AssistantConfig:
         "mcp_servers": deepcopy(DEFAULT_MCP_SERVERS),
         "skill_states": {},
         "menu_icons": False,
+        "fenced_code_commands": False,
         "model_usage": {},
         "context_compaction_threshold_tokens": DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     }

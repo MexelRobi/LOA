@@ -430,6 +430,7 @@ const elements = {
   contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true},
   mcpIncludeDescriptions: {checked: false},
+  fencedCodeCommands: {checked: false},
   mcpControls: {querySelectorAll: () => []}, skillsList: {querySelectorAll: () => []},
   ollamaHost: {value: "http://localhost"},
   menuIcons: {checked: false}, statusLine: {}, settingsToggle: {}, chatsToggle: {},
@@ -457,11 +458,14 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
   assert.equal(calls[0].context_compaction_threshold_tokens, 7500);
   assert.equal(calls[0].mcp_lazy_loading, true);
   assert.equal(calls[0].mcp_include_descriptions, false);
+  assert.equal(calls[0].fenced_code_commands, false);
   elements.mcpIncludeDescriptions.checked = true;
+  elements.fencedCodeCommands.checked = true;
   elements.contextCompactionThreshold.valueAsNumber = 0;
   await elements.submit({preventDefault() {}});
   assert.equal(calls[1].context_compaction_threshold_tokens, 0);
   assert.equal(calls[1].mcp_include_descriptions, true);
+  assert.equal(calls[1].fenced_code_commands, true);
   elements.contextCompactionThreshold.valueAsNumber = -1;
   await elements.submit({preventDefault() {}});
   assert.equal(calls.length, 2);
@@ -505,6 +509,7 @@ const elements = {
   reasoningEffort: {value: "default"}, fastReasoningEffort: {value: "off"},
   addSavedModel: {addEventListener() {}}, contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true}, mcpIncludeDescriptions: {checked: false},
+  fencedCodeCommands: {checked: false},
   mcpControls: {querySelectorAll: () => []},
   skillsList: {querySelectorAll: () => []}, ollamaHost: {value: "http://localhost"},
   menuIcons: {checked: false}, statusLine: {}, settingsToggle: {}, chatsToggle: {},
@@ -530,6 +535,7 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
 (async () => {
   await elements.submit({preventDefault() {}});
   assert.equal(calls[0].model_usage.model.temperature, 0.8);
+  assert.equal(calls[0].fenced_code_commands, false);
   assert.equal(calls[0].model_usage.model.context_limit, 32000);
   assert.deepEqual(calls[0].model_usage.model.usd_per_million,
     {prompt: 1, cached_prompt: 0.5, completion: 2});
@@ -914,6 +920,20 @@ class WebIconTests(unittest.TestCase):
         self.assertIn('id="add-file-button"', html)
         self.assertIn('id="reasoning-effort"', html)
         self.assertIn('id="fast-reasoning-effort"', html)
+        self.assertIn('id="fenced-code-commands"', html)
+        self.assertIn("Execute fenced shell/AppleScript code blocks", html)
+        self.assertIn(
+            'fencedCodeCommands: document.getElementById("fenced-code-commands")',
+            script,
+        )
+        self.assertIn(
+            "elements.fencedCodeCommands.checked = Boolean(config.fenced_code_commands)",
+            script,
+        )
+        self.assertIn(
+            "fenced_code_commands: elements.fencedCodeCommands.checked",
+            script,
+        )
         self.assertIn('"/api/reasoning-effort"', script)
         self.assertIn("aria-pressed", script)
         self.assertNotIn('id="image-gen-save"', html)
@@ -1517,6 +1537,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
 
     def test_config_endpoint_returns_compaction_threshold(self):
         self.state.config["context_compaction_threshold_tokens"] = 7000
+        self.state.config["fenced_code_commands"] = True
         self.state.config["mcp_include_descriptions"] = True
         self.state.config["fast_model"] = self.state.config["model"]
         self.state.config["brain_model"] = self.state.config["model"]
@@ -1539,6 +1560,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.assertEqual(config["reasoning_effort"], "default")
         self.assertEqual(config["default_reasoning_effort"], "default")
         self.assertEqual(config["fast_reasoning_effort"], "off")
+        self.assertTrue(config["fenced_code_commands"])
         self.assertEqual(config["model_usage"][config["model"]]["temperature"], 0.6)
 
     def test_chat_model_switch_persists_and_controls_reply_and_telemetry(self):
@@ -3567,6 +3589,7 @@ class WebSettingsTests(unittest.TestCase):
         payload["reasoning_effort"] = "high"
         payload["fast_reasoning_effort"] = "medium"
         payload["menu_icons"] = True
+        payload["fenced_code_commands"] = True
         payload["mcp_lazy_loading"] = False
         payload["mcp_include_descriptions"] = True
         payload["context_compaction_threshold_tokens"] = 7500
@@ -3591,6 +3614,10 @@ class WebSettingsTests(unittest.TestCase):
             ):
                 handler._save_settings(payload)
                 self.assertTrue(loa_storage.load_config()["menu_icons"])
+                self.assertTrue(loa_storage.load_config()["fenced_code_commands"])
+                self.assertTrue(
+                    handler._send_json.call_args.args[0]["fenced_code_commands"]
+                )
                 self.assertEqual(loa_storage.load_config()["model_usage"], payload["model_usage"])
                 self.assertEqual(loa_storage.load_config()["models"], payload["models"])
                 self.assertEqual(loa_storage.load_config()["fast_model"], "another-model")
@@ -3606,6 +3633,7 @@ class WebSettingsTests(unittest.TestCase):
         self.assertEqual(saved["prompt"], loa_web.DEFAULT_PROMPT)
         self.assertEqual(saved["image_gen"]["model"], "test-image-model")
         self.assertTrue(saved["menu_icons"])
+        self.assertTrue(saved["fenced_code_commands"])
         self.assertEqual(saved["context_compaction_threshold_tokens"], 7500)
         self.assertFalse(saved["mcp_lazy_loading"])
         self.assertTrue(saved["mcp_include_descriptions"])

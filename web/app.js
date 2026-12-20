@@ -140,6 +140,7 @@ const elements = {
   mcpLazyLoading: document.querySelector("#mcp-lazy-loading"),
   mcpIncludeDescriptions: document.querySelector("#mcp-include-descriptions"),
   menuIcons: document.querySelector("#menu-icons"),
+  fencedCodeCommands: document.getElementById("fenced-code-commands"),
   imageGenEnabled: document.querySelector("#image-gen-enabled"),
   imageGenProvider: document.querySelector("#image-gen-provider"),
   imageGenModel: document.querySelector("#image-gen-model"),
@@ -1753,6 +1754,7 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.mcpLazyLoading.checked = config.mcp_lazy_loading !== false;
   elements.mcpIncludeDescriptions.checked = config.mcp_include_descriptions === true;
   elements.menuIcons.checked = config.menu_icons === true;
+  elements.fencedCodeCommands.checked = Boolean(config.fenced_code_commands);
   setAlwaysMenuIcons(elements.menuIcons.checked);
   elements.ollamaHost.placeholder = defaultOllamaHost;
   const imageGen = config.image_gen || {};
@@ -4278,6 +4280,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       mcp_servers: mcpServers,
       skill_states: skillStates,
       menu_icons: elements.menuIcons.checked,
+      fenced_code_commands: elements.fencedCodeCommands.checked,
       model_usage: modelUsage,
       context_compaction_threshold_tokens: threshold,
       mcp_lazy_loading: elements.mcpLazyLoading.checked,

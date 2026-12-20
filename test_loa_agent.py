@@ -208,6 +208,71 @@ class ScheduledActionExecutionTests(unittest.TestCase):
                 self.assertEqual(reply["action"]["wait_seconds"], expected)
 
 
+class FencedCodeCommandTests(unittest.TestCase):
+    def test_fenced_code_commands_default_is_false_and_requires_a_boolean(self):
+        config = loa_config.default_config()
+        self.assertFalse(config["fenced_code_commands"])
+
+        for value in (None, 0, 1, "true"):
+            with self.subTest(value=value):
+                config["fenced_code_commands"] = value
+                with self.assertRaisesRegex(
+                    ValueError, "Fenced code commands must be a boolean."
+                ):
+                    loa_storage._validate_extension_config(config)
+
+    def test_legacy_config_migrates_fenced_code_commands_to_false(self):
+        config = loa_config.default_config()
+        config.pop("fenced_code_commands")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with (
+                patch.object(loa_storage, "config_file_path", return_value=path),
+                patch.object(loa_storage, "ensure_skills_directory"),
+            ):
+                loaded = loa_storage.load_config()
+            self.assertFalse(loaded["fenced_code_commands"])
+            self.assertFalse(json.loads(path.read_text())["fenced_code_commands"])
+
+    def test_fenced_shell_and_applescript_blocks_require_the_setting(self):
+        blocks = (
+            ("```bash\nprintf fenced\n```", "propose_shell_command", "command", "printf fenced"),
+            (
+                "```applescript\ntell application \"Finder\" to activate\n```",
+                "run_applescript",
+                "script",
+                'tell application "Finder" to activate',
+            ),
+        )
+        for enabled in (False, True):
+            for block, tool_name, argument, value in blocks:
+                with self.subTest(enabled=enabled, tool_name=tool_name):
+                    config = loa_config.default_config()
+                    config["fenced_code_commands"] = enabled
+                    content = f"Here is the requested snippet:\n{block}"
+                    with (
+                        patch("loa_agent.configure_runtime_tools"),
+                        patch("loa_agent.ollama.Client", return_value=Mock()),
+                        patch("loa_agent._query_brain_subagent", return_value=None),
+                        patch(
+                            "loa_agent._request_assistant_message",
+                            return_value=({"content": content}, True),
+                        ),
+                    ):
+                        reply = loa_agent.get_assistant_reply(
+                            config,
+                            [{"role": "user", "content": "Show me a snippet."}],
+                        )
+
+                    if enabled:
+                        self.assertEqual(reply["action"]["tool_name"], tool_name)
+                        self.assertEqual(reply["action"][argument], value)
+                    else:
+                        self.assertIsNone(reply["action"])
+                        self.assertEqual(reply["text"], content)
+
+
 class RuntimeContextTests(unittest.TestCase):
     def test_runtime_tools_preserve_mcp_descriptions_when_enabled(self):
         config = loa_config.default_config()
