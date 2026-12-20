@@ -621,6 +621,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "prompt": state.config["prompt"],
                         "ollama_host": state.config["ollama_host"],
                         "mcp_lazy_loading": state.config.get("mcp_lazy_loading", True),
+                        "mcp_include_descriptions": state.config.get(
+                            "mcp_include_descriptions", False
+                        ),
                         "image_gen": _public_image_gen_settings(state.config),
                         "mcp_servers": state.config.get("mcp_servers", []),
                         "skill_states": state.config.get("skill_states", {}),
@@ -1168,6 +1171,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "mcp_lazy_loading",
                 state.config.get("mcp_lazy_loading", True),
             ),
+            "mcp_include_descriptions": payload.get(
+                "mcp_include_descriptions",
+                state.config.get("mcp_include_descriptions", False),
+            ),
             "image_gen": image_gen,
             "mcp_servers": payload.get(
                 "mcp_servers",
@@ -1222,6 +1229,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     if state.session else assistant_config["model"]
                 ),
                 "mcp_lazy_loading": assistant_config["mcp_lazy_loading"],
+                "mcp_include_descriptions": assistant_config["mcp_include_descriptions"],
                 "image_gen": _public_image_gen_settings(assistant_config),
                 "mcp_status": state.mcp_status,
                 "skills": list_user_skills(assistant_config["skill_states"]),

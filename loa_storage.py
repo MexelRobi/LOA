@@ -668,6 +668,7 @@ def load_config() -> AssistantConfig | None:
         "prompt": DEFAULT_PROMPT,
         "ollama_host": ollama_host,
         "mcp_lazy_loading": data.get("mcp_lazy_loading", True),
+        "mcp_include_descriptions": data.get("mcp_include_descriptions", False),
         "image_gen": _normalize_image_gen_config(data.get("image_gen")),
         "mcp_servers": data.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": data.get("skill_states", {}),
@@ -687,6 +688,7 @@ def load_config() -> AssistantConfig | None:
         or "image_gen" not in data
         or "mcp_servers" not in data
         or "mcp_lazy_loading" not in data
+        or "mcp_include_descriptions" not in data
         or data.get("models") != config["models"]
         or "fast_model" not in data
         or "temperature" in data
@@ -713,6 +715,7 @@ def save_config(config: AssistantConfig) -> None:
         "fast_model": config.get("fast_model", ""),
         "ollama_host": host or default_ollama_host(),
         "mcp_lazy_loading": config.get("mcp_lazy_loading", True),
+        "mcp_include_descriptions": config.get("mcp_include_descriptions", False),
         "image_gen": _normalize_image_gen_config(config.get("image_gen")),
         "mcp_servers": config.get("mcp_servers", deepcopy(DEFAULT_MCP_SERVERS)),
         "skill_states": config.get("skill_states", {}),
@@ -761,6 +764,8 @@ def _validate_extension_config(config: AssistantConfig) -> None:
         raise ValueError("Menu icons must be a boolean.")
     if not isinstance(config.get("mcp_lazy_loading"), bool):
         raise ValueError("MCP lazy loading must be a boolean.")
+    if not isinstance(config.get("mcp_include_descriptions"), bool):
+        raise ValueError("MCP include descriptions must be a boolean.")
     image_gen = config.get("image_gen")
     if not isinstance(image_gen, dict):
         raise ValueError("Image generation settings must be an object.")

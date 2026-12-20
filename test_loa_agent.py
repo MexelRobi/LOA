@@ -209,6 +209,63 @@ class ScheduledActionExecutionTests(unittest.TestCase):
 
 
 class RuntimeContextTests(unittest.TestCase):
+    def test_runtime_tools_preserve_mcp_descriptions_when_enabled(self):
+        config = loa_config.default_config()
+        config["mcp_include_descriptions"] = True
+        schema = {
+            "type": "function",
+            "function": {
+                "name": "mcp_test_lookup",
+                "description": " Full tool instructions\n kept verbatim. ",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": " Full parameter instructions\n kept verbatim. ",
+                        },
+                    },
+                },
+            },
+        }
+        original_tools = loa_agent.TOOLS
+        original_supported = loa_agent.SUPPORTED_TOOL_NAMES
+        original_mcp_names = loa_agent.MCP_TOOL_NAMES
+        original_functions = loa_agent.TOOL_FUNCTIONS
+        try:
+            with (
+                patch.object(loa_agent.mcp_manager, "ensure_configured"),
+                patch.object(
+                    loa_agent.mcp_manager,
+                    "tool_schemas",
+                    return_value=[schema],
+                ) as tool_schemas,
+                patch("loa_agent.load_python_skill_tools", return_value=([], {})),
+            ):
+                loa_agent.configure_runtime_tools(config)
+                tool_schemas.assert_called_once_with(include_descriptions=True)
+                compact = loa_agent._compact_tools(
+                    loa_agent.TOOLS,
+                    include_descriptions=config["mcp_include_descriptions"],
+                )
+            tool = next(
+                item for item in compact
+                if item["function"]["name"] == "mcp_test_lookup"
+            )
+            self.assertEqual(
+                tool["function"]["description"],
+                " Full tool instructions\n kept verbatim. ",
+            )
+            self.assertEqual(
+                tool["function"]["parameters"]["properties"]["query"]["description"],
+                " Full parameter instructions\n kept verbatim. ",
+            )
+        finally:
+            loa_agent.TOOLS = original_tools
+            loa_agent.SUPPORTED_TOOL_NAMES = original_supported
+            loa_agent.MCP_TOOL_NAMES = original_mcp_names
+            loa_agent.TOOL_FUNCTIONS = original_functions
+
     def test_system_prompt_includes_catalogs_without_memory_or_chat_injection(self):
         extra_python_skill = {
             "type": "function",

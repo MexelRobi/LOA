@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import concurrent.futures
+from copy import deepcopy
 import json
 import logging
 import os
@@ -336,10 +337,23 @@ class MCPManager:
         with self._lock:
             return [dict(status) for status in self._statuses.values()]
 
-    def tool_schemas(self) -> list[dict[str, Any]]:
+    def tool_schemas(self, include_descriptions: bool = False) -> list[dict[str, Any]]:
         """Return discovered tools using Ollama's function schema format."""
         with self._lock:
-            return [dict(schema) for schema in self._schemas]
+            schemas = deepcopy(self._schemas)
+        for schema in schemas:
+            function = schema.get("function")
+            if not isinstance(function, dict):
+                continue
+            if not include_descriptions:
+                function["description"] = "MCP tool."
+            parameters = function.get("parameters")
+            if isinstance(parameters, dict):
+                function["parameters"] = _remove_untrusted_schema_text(
+                    parameters,
+                    include_descriptions=include_descriptions,
+                )
+        return schemas
 
     def tool_info(self, name: str) -> tuple[str, str] | None:
         """Resolve an Ollama-facing name to its MCP server and tool name."""
@@ -590,7 +604,6 @@ class MCPManager:
                         input_schema = getattr(tool, "inputSchema", None)
                         if not isinstance(input_schema, dict):
                             input_schema = {"type": "object", "properties": {}}
-                        input_schema = _remove_untrusted_schema_text(input_schema)
                         if model_name in mapping:
                             raise RuntimeError(
                                 f"MCP tool names collide after normalization: {tool.name}"
@@ -600,7 +613,11 @@ class MCPManager:
                                 "type": "function",
                                 "function": {
                                     "name": model_name,
-                                    "description": "MCP tool.",
+                                    "description": (
+                                        tool.description
+                                        if isinstance(getattr(tool, "description", None), str)
+                                        else "MCP tool."
+                                    ),
                                     "parameters": input_schema,
                                 },
                             }
@@ -715,13 +732,22 @@ class MCPManager:
         return "\n".join(pieces)
 
 
-def compact_parameter_schema(value: Any, *, untrusted: bool = False) -> Any:
+def compact_parameter_schema(
+    value: Any,
+    *,
+    untrusted: bool = False,
+    include_descriptions: bool = False,
+) -> Any:
     """Remove schema annotations without altering property names or literal values."""
     if not isinstance(value, dict):
         return value
     annotations = {"title", "examples", "example", "$comment", "markdowndescription"}
     if untrusted:
-        annotations |= {"description", "default"}
+        annotations.add("default")
+        if not include_descriptions:
+            annotations.add("description")
+    if include_descriptions:
+        annotations.discard("markdowndescription")
     schema_maps = {
         "properties", "patternProperties", "$defs", "definitions", "dependentSchemas",
         "dependencies",
@@ -740,43 +766,88 @@ def compact_parameter_schema(value: Any, *, untrusted: bool = False) -> Any:
             continue
         if key in schema_maps and isinstance(item, dict):
             result[key] = {
-                name: compact_parameter_schema(schema, untrusted=untrusted)
+                name: compact_parameter_schema(
+                    schema,
+                    untrusted=untrusted,
+                    include_descriptions=include_descriptions,
+                )
                 for name, schema in item.items()
             }
         elif key in schema_values:
             if isinstance(item, list):
-                result[key] = [compact_parameter_schema(schema, untrusted=untrusted) for schema in item]
+                result[key] = [
+                    compact_parameter_schema(
+                        schema,
+                        untrusted=untrusted,
+                        include_descriptions=include_descriptions,
+                    )
+                    for schema in item
+                ]
             else:
-                result[key] = compact_parameter_schema(item, untrusted=untrusted)
+                result[key] = compact_parameter_schema(
+                    item,
+                    untrusted=untrusted,
+                    include_descriptions=include_descriptions,
+                )
         elif key in schema_lists and isinstance(item, list):
-            result[key] = [compact_parameter_schema(schema, untrusted=untrusted) for schema in item]
+            result[key] = [
+                compact_parameter_schema(
+                    schema,
+                    untrusted=untrusted,
+                    include_descriptions=include_descriptions,
+                )
+                for schema in item
+            ]
         elif key == "description" and isinstance(item, str):
-            result[key] = " ".join(item.split())
+            result[key] = item if include_descriptions else " ".join(item.split())
         elif untrusted and key not in {"enum", "const", "required", "dependentRequired"}:
-            result[key] = _strip_untrusted_annotations(item)
+            result[key] = _strip_untrusted_annotations(
+                item,
+                include_descriptions=include_descriptions,
+            )
         else:
             result[key] = item
     return result
 
 
-def _strip_untrusted_annotations(value: Any) -> Any:
+def _strip_untrusted_annotations(
+    value: Any,
+    *,
+    include_descriptions: bool = False,
+) -> Any:
     if isinstance(value, dict):
         return {
-            key: _strip_untrusted_annotations(item)
+            key: _strip_untrusted_annotations(
+                item,
+                include_descriptions=include_descriptions,
+            )
             for key, item in value.items()
             if key.casefold() not in {
-                "description", "title", "examples", "example", "default",
-                "$comment", "markdowndescription",
+                "title", "examples", "example", "default", "$comment",
             }
+            and (include_descriptions or key.casefold() not in {
+                "description", "markdowndescription",
+            })
         }
     if isinstance(value, list):
-        return [_strip_untrusted_annotations(item) for item in value]
+        return [
+            _strip_untrusted_annotations(item, include_descriptions=include_descriptions)
+            for item in value
+        ]
     return value
 
 
-def _remove_untrusted_schema_text(value: Any) -> Any:
+def _remove_untrusted_schema_text(
+    value: Any,
+    *,
+    include_descriptions: bool = False,
+) -> Any:
     """Drop MCP-authored prose while preserving the schema's data keys."""
-    return compact_parameter_schema(value, untrusted=True)
+    return compact_parameter_schema(
+        value,
+        untrusted=True,
+        include_descriptions=include_descriptions,
+    )
 
 
 mcp_manager = MCPManager()

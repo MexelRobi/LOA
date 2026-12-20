@@ -18,6 +18,7 @@ class AssistantConfig(TypedDict):
     prompt: str
     ollama_host: str
     mcp_lazy_loading: bool
+    mcp_include_descriptions: bool
     image_gen: dict[str, object]
     mcp_servers: list[dict[str, object]]
     skill_states: dict[str, bool]
@@ -186,6 +187,7 @@ def default_config() -> AssistantConfig:
         "prompt": DEFAULT_PROMPT,
         "ollama_host": default_ollama_host(),
         "mcp_lazy_loading": True,
+        "mcp_include_descriptions": False,
         "image_gen": deepcopy(DEFAULT_IMAGE_GEN_CONFIG),
         "mcp_servers": deepcopy(DEFAULT_MCP_SERVERS),
         "skill_states": {},

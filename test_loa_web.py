@@ -425,6 +425,7 @@ const elements = {
   addSavedModel: {addEventListener() {}},
   contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true},
+  mcpIncludeDescriptions: {checked: false},
   mcpControls: {querySelectorAll: () => []}, skillsList: {querySelectorAll: () => []},
   ollamaHost: {value: "http://localhost"},
   menuIcons: {checked: false}, statusLine: {}, settingsToggle: {}, chatsToggle: {},
@@ -449,9 +450,12 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
   assert.deepEqual(calls[0].models, ["model"]);
   assert.equal(calls[0].context_compaction_threshold_tokens, 7500);
   assert.equal(calls[0].mcp_lazy_loading, true);
+  assert.equal(calls[0].mcp_include_descriptions, false);
+  elements.mcpIncludeDescriptions.checked = true;
   elements.contextCompactionThreshold.valueAsNumber = 0;
   await elements.submit({preventDefault() {}});
   assert.equal(calls[1].context_compaction_threshold_tokens, 0);
+  assert.equal(calls[1].mcp_include_descriptions, true);
   elements.contextCompactionThreshold.valueAsNumber = -1;
   await elements.submit({preventDefault() {}});
   assert.equal(calls.length, 2);
@@ -492,7 +496,8 @@ const elements = {
   },
   savedModelId: {value: "", addEventListener() {}}, fastModel: {value: ""},
   addSavedModel: {addEventListener() {}}, contextCompactionThreshold: {valueAsNumber: 7500},
-  mcpLazyLoading: {checked: true}, mcpControls: {querySelectorAll: () => []},
+  mcpLazyLoading: {checked: true}, mcpIncludeDescriptions: {checked: false},
+  mcpControls: {querySelectorAll: () => []},
   skillsList: {querySelectorAll: () => []}, ollamaHost: {value: "http://localhost"},
   menuIcons: {checked: false}, statusLine: {}, settingsToggle: {}, chatsToggle: {},
   settingsPanel: {}, chatsPanel: {}, chatForm: {}
@@ -1492,6 +1497,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
 
     def test_config_endpoint_returns_compaction_threshold(self):
         self.state.config["context_compaction_threshold_tokens"] = 7000
+        self.state.config["mcp_include_descriptions"] = True
         self.state.config["fast_model"] = self.state.config["model"]
         self.state.config["model_usage"] = {
             self.state.config["model"]: {"temperature": 0.6}
@@ -1505,6 +1511,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             status, config = self.request("/api/config")
         self.assertEqual(status, 200)
         self.assertEqual(config["context_compaction_threshold_tokens"], 7000)
+        self.assertTrue(config["mcp_include_descriptions"])
         self.assertEqual(config["models"], [config["model"]])
         self.assertEqual(config["fast_model"], config["model"])
         self.assertEqual(config["model_usage"][config["model"]]["temperature"], 0.6)
@@ -3469,6 +3476,7 @@ class WebSettingsTests(unittest.TestCase):
         payload["fast_model"] = "another-model"
         payload["menu_icons"] = True
         payload["mcp_lazy_loading"] = False
+        payload["mcp_include_descriptions"] = True
         payload["context_compaction_threshold_tokens"] = 7500
         payload["model_usage"] = {
             "test-model": {
@@ -3497,6 +3505,7 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loa_storage.load_config()["model_usage"]["test-model"]["temperature"], 1.4)
                 self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], 7500)
                 self.assertFalse(loa_storage.load_config()["mcp_lazy_loading"])
+                self.assertTrue(loa_storage.load_config()["mcp_include_descriptions"])
             saved = json.loads(path.read_text())
         self.assertEqual(saved["name"], loa_web.DEFAULT_NAME)
         self.assertEqual(saved["prompt"], loa_web.DEFAULT_PROMPT)
@@ -3504,6 +3513,7 @@ class WebSettingsTests(unittest.TestCase):
         self.assertTrue(saved["menu_icons"])
         self.assertEqual(saved["context_compaction_threshold_tokens"], 7500)
         self.assertFalse(saved["mcp_lazy_loading"])
+        self.assertTrue(saved["mcp_include_descriptions"])
         self.assertEqual(saved["models"], ["test-model", "another-model"])
         self.assertEqual(saved["fast_model"], "another-model")
         self.assertNotIn("temperature", saved)
@@ -3587,6 +3597,7 @@ class WebSettingsTests(unittest.TestCase):
             config = loa_web.default_config()
             del config["context_compaction_threshold_tokens"]
             del config["mcp_lazy_loading"]
+            del config["mcp_include_descriptions"]
             path.write_text(json.dumps(config))
             with (
                 patch.object(loa_storage, "config_file_path", return_value=path),
@@ -3595,8 +3606,10 @@ class WebSettingsTests(unittest.TestCase):
                 loaded = loa_storage.load_config()
                 self.assertEqual(loaded["context_compaction_threshold_tokens"], 30000)
                 self.assertTrue(loaded["mcp_lazy_loading"])
+                self.assertFalse(loaded["mcp_include_descriptions"])
                 self.assertEqual(json.loads(path.read_text())["context_compaction_threshold_tokens"], 30000)
                 self.assertTrue(json.loads(path.read_text())["mcp_lazy_loading"])
+                self.assertFalse(json.loads(path.read_text())["mcp_include_descriptions"])
                 for value in (0, 1, 90000):
                     loaded["context_compaction_threshold_tokens"] = value
                     loa_storage.save_config(loaded)
@@ -3605,6 +3618,17 @@ class WebSettingsTests(unittest.TestCase):
                     loaded["context_compaction_threshold_tokens"] = value
                     with self.assertRaisesRegex(ValueError, "non-negative integer"):
                         loa_storage.save_config(loaded)
+
+    def test_mcp_include_descriptions_requires_a_boolean(self):
+        config = loa_web.default_config()
+        self.assertFalse(config["mcp_include_descriptions"])
+        for value in (None, 0, 1, "true", [], {}):
+            invalid = deepcopy(config)
+            invalid["mcp_include_descriptions"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ValueError, "MCP include descriptions must be a boolean"
+            ):
+                loa_storage.save_config(invalid)
 
     def test_settings_reject_changes_to_fixed_identity(self):
         state = loa_web.WebChatState(loa_web.default_config())

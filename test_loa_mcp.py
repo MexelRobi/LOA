@@ -15,6 +15,56 @@ from loa_mcp import MCPManager
 
 
 class SchemaCompressionTests(unittest.TestCase):
+    def test_manager_defaults_to_stripping_descriptions_and_can_preserve_them(self):
+        manager = MCPManager()
+        manager._schemas = [{
+            "type": "function",
+            "function": {
+                "name": "mcp_test_lookup",
+                "description": " Full tool instructions\n  exactly as provided. ",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": " Full parameter instructions\n verbatim. ",
+                            "markdownDescription": "Additional full instructions.",
+                            "default": "ignored",
+                        },
+                    },
+                },
+            },
+        }]
+
+        stripped = manager.tool_schemas()
+        self.assertEqual(stripped[0]["function"]["description"], "MCP tool.")
+        self.assertNotIn(
+            "description",
+            stripped[0]["function"]["parameters"]["properties"]["query"],
+        )
+        self.assertNotIn(
+            "markdownDescription",
+            stripped[0]["function"]["parameters"]["properties"]["query"],
+        )
+
+        included = manager.tool_schemas(include_descriptions=True)
+        function = included[0]["function"]
+        self.assertEqual(
+            function["description"],
+            " Full tool instructions\n  exactly as provided. ",
+        )
+        parameter = function["parameters"]["properties"]["query"]
+        self.assertEqual(
+            parameter["description"],
+            " Full parameter instructions\n verbatim. ",
+        )
+        self.assertEqual(parameter["markdownDescription"], "Additional full instructions.")
+        self.assertNotIn("default", parameter)
+        self.assertEqual(
+            manager._schemas[0]["function"]["parameters"]["properties"]["query"]["description"],
+            " Full parameter instructions\n verbatim. ",
+        )
+
     def test_empty_annotations_are_removed_without_losing_constraints(self):
         schema = {
             "$schema": "http://json-schema.org/draft-07/schema#",
@@ -55,6 +105,30 @@ class SchemaCompressionTests(unittest.TestCase):
         self.assertNotIn("description", compact["properties"]["title"])
         self.assertEqual(compact["dependencies"]["title"], {"required": ["examples"]})
         self.assertEqual(compact["x-extra"], {"keep": 1})
+
+    def test_untrusted_schema_preserves_exact_descriptions_when_enabled(self):
+        schema = {
+            "description": "  Tool details\nkept exactly. ",
+            "properties": {
+                "query": {
+                    "description": "  Parameter details\nkept exactly. ",
+                    "markdownDescription": "More details.",
+                },
+            },
+        }
+        compact = loa_mcp._remove_untrusted_schema_text(
+            schema,
+            include_descriptions=True,
+        )
+        self.assertEqual(compact["description"], schema["description"])
+        self.assertEqual(
+            compact["properties"]["query"]["description"],
+            schema["properties"]["query"]["description"],
+        )
+        self.assertEqual(
+            compact["properties"]["query"]["markdownDescription"],
+            schema["properties"]["query"]["markdownDescription"],
+        )
 
 
 class MCPManagerShutdownTests(unittest.TestCase):

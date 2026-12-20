@@ -45,6 +45,8 @@ Start the WebUI with `./dist/loa --web`. The first visit lets you configure save
 
 The **Settings** screen lets you enable MCP servers and edit their stdio command, arguments, and environment. GitHub, Playwright, and a configurable WhatsApp server are supplied as disabled presets; configure credentials or server paths before enabling one. Playwright MCP uses `~/.cache/loa/playwright-mcp` for its working and artifact output directory, outside synced project folders. Only MCP tools clearly named as read-only (`list`, `get`, `read`, `search`, `find`, `fetch`, `snapshot`, or `screenshot`) may run without approval; all other MCP calls require explicit approval showing the server, tool, and arguments. Custom-skill calls always wait for approval. MCP environment values are stored in the private LOA settings file.
 
+In **Settings > MCP Servers**, **Include full MCP tool descriptions** is off by default and strips MCP-provided descriptions before sending schemas to the model. Enable it only for trusted MCP servers; enabled descriptions are sent in full, while MCP tool outputs remain treated as untrusted data.
+
 The web server starts while MCP servers and skills initialize in the background. Chat and tool-related actions briefly wait for initialization, then ask you to retry if it is still running; failures are logged and reported. Requests that conflict with a running operation report that LOA is busy instead of waiting indefinitely. Saving settings reuses existing MCP connections unless their configuration changed.
 
 Press Ctrl+C once to stop the web server. Shutdown cancels active chat work and signals LOA's MCP process groups; cleanup is time-limited, and LOA logs a warning if it cannot complete.

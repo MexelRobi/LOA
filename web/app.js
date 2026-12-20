@@ -133,6 +133,7 @@ const elements = {
   modelUsage: document.querySelector("#model-usage"),
   contextCompactionThreshold: document.querySelector("#context-compaction-threshold"),
   mcpLazyLoading: document.querySelector("#mcp-lazy-loading"),
+  mcpIncludeDescriptions: document.querySelector("#mcp-include-descriptions"),
   menuIcons: document.querySelector("#menu-icons"),
   imageGenEnabled: document.querySelector("#image-gen-enabled"),
   imageGenProvider: document.querySelector("#image-gen-provider"),
@@ -1679,6 +1680,7 @@ function showSettings(config, isSetup, openPanel = true) {
   renderSavedModels();
   elements.contextCompactionThreshold.value = config.context_compaction_threshold_tokens;
   elements.mcpLazyLoading.checked = config.mcp_lazy_loading !== false;
+  elements.mcpIncludeDescriptions.checked = config.mcp_include_descriptions === true;
   elements.menuIcons.checked = config.menu_icons === true;
   setAlwaysMenuIcons(elements.menuIcons.checked);
   elements.ollamaHost.placeholder = defaultOllamaHost;
@@ -4200,6 +4202,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       model_usage: modelUsage,
       context_compaction_threshold_tokens: threshold,
       mcp_lazy_loading: elements.mcpLazyLoading.checked,
+      mcp_include_descriptions: elements.mcpIncludeDescriptions.checked,
     });
     currentSkillStates = skillStates;
     configuredModels = Array.isArray(config.models) ? [...config.models] : [...settingsModelIds];

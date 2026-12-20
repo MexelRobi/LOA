@@ -1443,7 +1443,11 @@ def _request_assistant_message(
     on_thinking: Callable[[str], None] | None = None,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
-    native_tools = _compact_tools(TOOLS if tools_override is None else tools_override)
+    include_mcp_descriptions = config.get("mcp_include_descriptions", False)
+    native_tools = _compact_tools(
+        TOOLS if tools_override is None else tools_override,
+        include_descriptions=include_mcp_descriptions,
+    )
     usage_settings = config.get("model_usage", {})
     model_usage_settings = usage_settings.get(config["model"], {})
     has_configured_context_limit = (
@@ -2027,7 +2031,8 @@ def configure_runtime_tools(
         mcp_manager.reload(servers)
     elif not reuse_mcp_connections:
         mcp_manager.ensure_configured(servers)
-    mcp_schemas = mcp_manager.tool_schemas()
+    include_descriptions = config.get("mcp_include_descriptions", False)
+    mcp_schemas = mcp_manager.tool_schemas(include_descriptions=include_descriptions)
     skill_schemas, skill_functions = load_python_skill_tools(
         config.get("skill_states", {})
     )
@@ -2094,7 +2099,11 @@ def configure_runtime_tools(
     return mcp_manager.statuses()
 
 
-def _compact_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _compact_tools(
+    tools: list[dict[str, Any]],
+    *,
+    include_descriptions: bool = False,
+) -> list[dict[str, Any]]:
     compact = deepcopy(tools)
     descriptions = {
         "propose_shell_command": "Propose zsh command; persistent session retains cwd/env.",
@@ -2135,12 +2144,18 @@ def _compact_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for key in ("title", "examples", "example", "$comment"):
             function.pop(key, None)
         name = function.get("name")
+        is_mcp_tool = name in MCP_TOOL_NAMES
         if name in descriptions:
             function["description"] = descriptions[name]
-        elif isinstance(function.get("description"), str):
+        elif isinstance(function.get("description"), str) and not (
+            is_mcp_tool and include_descriptions
+        ):
             function["description"] = " ".join(function["description"].split())
         if "parameters" in function:
-            function["parameters"] = compact_parameter_schema(function["parameters"])
+            function["parameters"] = compact_parameter_schema(
+                function["parameters"],
+                include_descriptions=is_mcp_tool and include_descriptions,
+            )
             parameters = function["parameters"]
             properties = parameters.get("properties", {}) if isinstance(parameters, dict) else {}
             for property_name in redundant_properties.get(name, set()):

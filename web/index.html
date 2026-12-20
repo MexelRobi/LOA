@@ -412,6 +412,10 @@
         <section class="settings-tab-panel extension-settings" data-settings-panel="mcp" hidden>
           <h3>MCP servers</h3>
           <p>Enable servers below. Edit command, args, and env in the JSON editor; tokens are saved in your local LOA config.</p>
+          <label class="menu-icons-option">
+            <input id="mcp-include-descriptions" type="checkbox">
+            Include full MCP tool descriptions (enable only for trusted MCP servers)
+          </label>
           <div id="mcp-controls" class="extension-list"></div>
           <label for="mcp-servers">Server configurations (JSON)</label>
           <textarea id="mcp-servers" rows="10" spellcheck="false"></textarea>
