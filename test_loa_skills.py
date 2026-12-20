@@ -367,12 +367,22 @@ class SkillCommandTests(unittest.TestCase):
                 first_request = client.chat.call_args_list[0].kwargs["messages"]
                 second_request = client.chat.call_args_list[1].kwargs["messages"]
                 self.assertNotIn("Manual-only directions.", str(first_request))
-                self.assertIn("Manual-only directions.", second_request[1]["content"])
-                self.assertEqual(second_request[1]["role"], "system")
+                self.assertEqual(second_request[0]["role"], "system")
+                self.assertNotIn("Manual-only directions.", second_request[0]["content"])
+                self.assertEqual(second_request[1:len(first_request)], first_request[1:])
+                tool_index = next(
+                    index for index, message in enumerate(second_request)
+                    if message.get("tool_name") == "load_skill"
+                )
+                self.assertEqual(second_request[tool_index - 1]["role"], "assistant")
+                self.assertEqual(second_request[tool_index]["role"], "tool")
+                self.assertIn("Manual-only directions.", second_request[tool_index]["content"])
                 self.assertEqual(result["text"], "Done.")
-                self.assertTrue(any(
-                    message.get("tool_name") == "load_skill" for message in result["history"]
-                ))
+                tool_result = next(
+                    message for message in result["history"]
+                    if message.get("tool_name") == "load_skill"
+                )
+                self.assertIn("Manual-only directions.", tool_result["content"])
         self.assertIn("load_skill", loa_agent.BASE_SUPPORTED_TOOL_NAMES)
         self.assertIn(
             "load_skill", [tool["function"]["name"] for tool in loa_agent.BASE_TOOLS]

@@ -54,7 +54,6 @@ from loa_mcp import compact_parameter_schema, is_sensitive_path, mcp_manager
 from loa_usage import ollama_context_limit, record_usage
 from loa_skills import (
     SKILL_COMMAND_CONTEXT_MARKER,
-    activate_loaded_skill,
     load_markdown_skill,
     load_python_skill_tools,
 )
@@ -3050,8 +3049,10 @@ def get_assistant_reply(
                         if not isinstance(skill_name, str) or not config.get("skill_states", {}).get(skill_name, False):
                             raise ValueError("Skill is not enabled.")
                         skill = load_markdown_skill(skill_name)
-                        activate_loaded_skill(history, skill)
-                        result = f"Loaded Markdown skill {skill['name']}."
+                        result = (
+                            f"Loaded Markdown skill {skill['name']}.\n\n"
+                            f"Skill instructions:\n{skill['instructions'] or '(No additional instructions.)'}"
+                        )
                     except (OSError, RuntimeError, ValueError) as error:
                         result = f"Error: {error}"
                     _append_readonly_task(
