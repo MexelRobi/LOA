@@ -17,50 +17,20 @@
       "problemMatcher": []
     },
     {
-      "label": "Start LOA web server",
-      "type": "process",
-      "command": "${workspaceFolder}/.venv/bin/python3",
-      "args": [
-        "loa.py",
-        "--web",
-        "--port",
-        "8085"
-      ],
-      "options": {
-        "cwd": "${workspaceFolder}",
-        "statusbar": {
-          "hide": true
-        }
-      },
-      "isBackground": true,
-      "problemMatcher": {
-        "pattern": {
-          "regexp": ".*"
-        },
-        "background": {
-          "activeOnStart": true,
-          "beginsPattern": "^Loading web server dependencies\\.\\.\\.$",
-          "endsPattern": "^LOA web chat is listening on port \\d+\\.$"
-        }
-      }
-    },
-    {
-      "label": "Run LOA web server",
-      "type": "process",
-      "command": "${workspaceFolder}/.venv/bin/python3",
-      "args": [
-        "-c",
-        "import webbrowser; webbrowser.open('http://localhost:8085')"
-      ],
-      "dependsOn": "Start LOA web server",
-      "dependsOrder": "sequence",
+      "label": "Toggle LOA web server",
+      "type": "shell",
+      "command": "if pgrep -f 'loa.py --web' >/dev/null; then pkill -f 'loa.py --web'; else nohup ${workspaceFolder}/.venv/bin/python3 loa.py --web --port 8085 >/dev/null 2>&1 & while ! nc -z localhost 8085 2>/dev/null; do sleep 0.2; done; ${workspaceFolder}/.venv/bin/python3 -c \"import webbrowser; webbrowser.open('http://localhost:8085')\"; fi",
       "options": {
         "cwd": "${workspaceFolder}",
         "statusbar": {
           "label": "$(globe) Web :8085",
-          "detail": "Start the LOA web server and open it in your browser",
+          "detail": "Toggle LOA web server (Start/Stop)",
           "color": "#4EC9B0"
         }
+      },
+      "presentation": {
+        "reveal": "never",
+        "close": true
       },
       "problemMatcher": []
     }

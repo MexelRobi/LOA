@@ -1498,6 +1498,43 @@ class StreamingChatTests(unittest.TestCase):
         self.assertNotIn("think", calls[1].kwargs)
         self.assertEqual(message["content"], "Answer")
 
+    def test_string_thinking_level_retries_with_default_thinking(self):
+        client = Mock()
+        client.chat.side_effect = [
+            loa_agent.ollama.ResponseError("unsupported think level", 400),
+            {"message": {"content": "Answer"}},
+        ]
+        config = loa_config.default_config()
+        config["reasoning_effort"] = "medium"
+        with (
+            patch("loa_agent.build_system_prompt", return_value="system"),
+            self.assertLogs("loa_agent", level="WARNING"),
+        ):
+            loa_agent._request_assistant_message(
+                config, [{"role": "user", "content": "Hi"}], client, plain_chat=True,
+            )
+        self.assertEqual(
+            [call.kwargs["think"] for call in client.chat.call_args_list],
+            ["medium", True],
+        )
+
+    def test_reasoning_effort_values_map_to_ollama_think_options(self):
+        for effort, expected in (
+            ("default", True), ("off", False), ("low", "low"),
+            ("medium", "medium"), ("high", "high"),
+        ):
+            with self.subTest(effort=effort):
+                client = Mock()
+                client.chat.return_value = {"message": {"content": "Answer"}}
+                config = loa_config.default_config()
+                config["reasoning_effort"] = effort
+                with patch("loa_agent.build_system_prompt", return_value="system"):
+                    loa_agent._request_assistant_message(
+                        config, [{"role": "user", "content": "Hi"}], client,
+                        plain_chat=True,
+                    )
+                self.assertEqual(client.chat.call_args.kwargs["think"], expected)
+
     def test_non_streaming_response_preserves_thinking(self):
         client = Mock()
         client.chat.side_effect = [
@@ -1704,6 +1741,112 @@ class FileWriteModesTests(unittest.TestCase):
 
 
 class ImageGenerationTests(unittest.TestCase):
+    def test_read_file_image_is_saved_and_forwarded_as_native_vision(self):
+        image_bytes = b"\x89PNG\r\n\x1a\nimage"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "diagram.png"
+            source.write_bytes(image_bytes)
+            attachments_dir = root / "attachments"
+            config = loa_config.default_config()
+            tool_call = {
+                "function": {
+                    "name": "read_file",
+                    "arguments": {"path": str(source)},
+                }
+            }
+            with (
+                patch("loa_agent.configure_runtime_tools"),
+                patch("loa_agent.ollama.Client", return_value=Mock()),
+                patch("loa_agent.build_system_prompt", return_value="system"),
+                patch("loa_agent.chat_attachments_directory_path", return_value=attachments_dir),
+                patch("loa_projects.project_context_for_chat", return_value=None),
+                patch("loa_agent._request_assistant_message", side_effect=[
+                    ({"content": "", "tool_calls": [tool_call]}, True),
+                    ({"content": "I can see the diagram."}, True),
+                ]) as request,
+            ):
+                reply = loa_agent.get_assistant_reply(
+                    config, [{"role": "user", "content": "Read the image."}],
+                )
+
+            tool_message = next(
+                message for message in reply["history"]
+                if message.get("role") == "tool" and message.get("tool_name") == "read_file"
+            )
+            attachment = tool_message["attachments"][0]
+            self.assertRegex(attachment["id"], r"^[a-f0-9]{32}$")
+            stored = attachments_dir / attachment["id"]
+            self.assertEqual(stored.read_bytes(), image_bytes)
+            self.assertEqual(stored.stat().st_mode & 0o777, 0o600)
+            with patch(
+                "loa_agent.chat_attachments_directory_path",
+                return_value=attachments_dir,
+            ):
+                model_history = loa_agent._model_history(
+                    request.call_args_list[1].args[1], compact=False,
+                )
+
+        vision_message = next(message for message in model_history if message.get("images"))
+        self.assertEqual(vision_message["role"], "user")
+        self.assertEqual(vision_message["images"], [str(stored)])
+        self.assertNotIn("attachments", vision_message)
+
+    def test_mcp_image_block_is_persisted_without_base64_tool_text(self):
+        image_bytes = b"\x89PNG\r\n\x1a\nscreenshot"
+        encoded = base64.b64encode(image_bytes).decode("ascii")
+        output = json.dumps({
+            "content": [
+                {"type": "text", "text": "Screenshot captured."},
+                {"type": "image", "data": encoded, "mimeType": "image/png"},
+            ],
+        })
+        with tempfile.TemporaryDirectory() as directory:
+            attachments_dir = Path(directory)
+            with patch(
+                "loa_agent.chat_attachments_directory_path",
+                return_value=attachments_dir,
+            ):
+                text, attachments = loa_agent._persist_mcp_tool_images(output)
+                history = []
+                loa_agent._append_readonly_task(
+                    history, [], "mcp_playwright_screenshot", {}, "Screenshot",
+                    text, attachments=attachments,
+                )
+                model_history = loa_agent._model_history(history, compact=False)
+
+            self.assertIn("Screenshot captured.", text)
+            self.assertNotIn(encoded, text)
+            self.assertEqual((attachments_dir / attachments[0]["id"]).read_bytes(), image_bytes)
+        vision_message = next(message for message in model_history if message.get("images"))
+        self.assertEqual(vision_message["images"], [
+            str(attachments_dir / attachments[0]["id"])
+        ])
+
+    def test_nested_mcp_image_data_is_extracted(self):
+        image_bytes = b"\x89PNG\r\n\x1a\nnested"
+        encoded = base64.b64encode(image_bytes).decode("ascii")
+        output = json.dumps({
+            "structuredContent": {
+                "result": {
+                    "type": "image",
+                    "data": encoded,
+                    "mimeType": "image/png",
+                },
+            },
+        })
+        with tempfile.TemporaryDirectory() as directory:
+            attachments_dir = Path(directory)
+            with patch(
+                "loa_agent.chat_attachments_directory_path",
+                return_value=attachments_dir,
+            ):
+                text, attachments = loa_agent._persist_mcp_tool_images(output)
+            self.assertNotIn(encoded, text)
+            self.assertEqual(
+                (attachments_dir / attachments[0]["id"]).read_bytes(), image_bytes,
+            )
+
     def test_model_message_sends_images_and_extracted_text_without_model_filtering(self):
         config = loa_config.default_config()
         config["model"] = "text-only-model"

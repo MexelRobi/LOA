@@ -15,6 +15,8 @@ class AssistantConfig(TypedDict):
     model: str
     models: list[str]
     fast_model: str
+    reasoning_effort: str
+    fast_reasoning_effort: str
     prompt: str
     ollama_host: str
     mcp_lazy_loading: bool
@@ -30,6 +32,7 @@ class AssistantConfig(TypedDict):
 DEFAULT_NAME = "LOA"
 DEFAULT_MODEL = "qwen2.5-coder:7b"
 DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS = 30000
+REASONING_EFFORTS = frozenset({"default", "off", "low", "medium", "high"})
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 DEFAULT_COREML_SD_MODEL = "apple/coreml-stable-diffusion-2-1-base"
 DEFAULT_COREML_SD_REVISION = "3ec13022f07ad48b6dbc0a6fd77fcf96a106ca1b"
@@ -184,6 +187,8 @@ def default_config() -> AssistantConfig:
         "model": DEFAULT_MODEL,
         "models": [DEFAULT_MODEL],
         "fast_model": "",
+        "reasoning_effort": "default",
+        "fast_reasoning_effort": "off",
         "prompt": DEFAULT_PROMPT,
         "ollama_host": default_ollama_host(),
         "mcp_lazy_loading": True,
@@ -228,3 +233,12 @@ def normalize_temperature(value: object) -> float | None:
     ):
         raise ValueError("Temperature must be empty or a number between 0.0 and 2.0.")
     return float(value)
+
+
+def normalize_reasoning_effort(value: object) -> str:
+    """Validate a supported Ollama reasoning-effort setting."""
+    if not isinstance(value, str) or value not in REASONING_EFFORTS:
+        raise ValueError(
+            "Reasoning effort must be default, off, low, medium, or high."
+        )
+    return value

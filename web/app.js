@@ -75,7 +75,9 @@ const elements = {
   usageBreakdown: document.querySelector("#usage-breakdown"),
   composerMenuToggle: document.querySelector("#composer-menu-toggle"),
   composerMenu: document.querySelector("#composer-menu"),
-  allowAllToggle: document.querySelector("#allow-all-toggle"),
+  allowAllButton: document.querySelector("#allow-all-button"),
+  reasoningEffortButton: document.querySelector("#reasoning-effort-button"),
+  reasoningEffortOptions: document.querySelector("#reasoning-effort-options"),
   allowAllIndicator: document.querySelector("#allow-all-indicator"),
   messages: document.querySelector("#messages"),
   chatForm: document.querySelector("#chat-form"),
@@ -129,6 +131,8 @@ const elements = {
   savedModelId: document.querySelector("#saved-model-id"),
   addSavedModel: document.querySelector("#add-saved-model"),
   fastModel: document.querySelector("#fast-model"),
+  reasoningEffort: document.querySelector("#reasoning-effort"),
+  fastReasoningEffort: document.querySelector("#fast-reasoning-effort"),
   ollamaHost: document.querySelector("#ollama-host"),
   modelUsage: document.querySelector("#model-usage"),
   contextCompactionThreshold: document.querySelector("#context-compaction-threshold"),
@@ -347,6 +351,7 @@ let selectedChatFiles = [];
 let editingProjectId = null;
 let editingCronJobId = null;
 let allowAll = false;
+let reasoningEffort = "default";
 let sessionPollGeneration = 0;
 let displayedTranscript = "";
 let displayedTranscriptStreaming = false;
@@ -383,7 +388,7 @@ const menuIcons = {
   "break-loop-button": "M6 6h12v12H6z",
   "hide-active-chat": "M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6zM9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0",
   "archive-active-chat": "M3 5h18v4H3zM5 9v10h14V9M10 13h4",
-  "add-file-button": "M12 5v14M5 12h14",
+  "add-file-button": "M8 12.5l6.2-6.2a3.2 3.2 0 0 1 4.5 4.5l-8.1 8.1a5 5 0 0 1-7.1-7.1l8.4-8.4",
   "approve-command": "M5 12l4 4L19 6",
   "cancel-command": "M5 5l14 14M19 5L5 19",
   "brain-add": "M12 5v14M5 12h14",
@@ -1375,13 +1380,29 @@ function clearChatFileSelection() {
 
 function updateAllowAll(enabled) {
   allowAll = enabled;
-  elements.allowAllToggle.checked = enabled;
+  elements.allowAllButton.setAttribute("aria-pressed", String(enabled));
   elements.allowAllIndicator.hidden = !enabled;
+}
+
+function updateReasoningEffort(effort) {
+  const choices = ["default", "off", "low", "medium", "high"];
+  if (!choices.includes(effort)) return;
+  reasoningEffort = effort;
+  const label = effort === "default"
+    ? "Default"
+    : effort[0].toUpperCase() + effort.slice(1);
+  elements.reasoningEffortButton.textContent = `Effort: ${label}`;
+  elements.reasoningEffortButton.setAttribute("aria-label", `Reasoning Effort: ${label}`);
+  for (const choice of elements.reasoningEffortOptions.querySelectorAll("[data-reasoning-effort]")) {
+    choice.setAttribute("aria-pressed", String(choice.dataset.reasoningEffort === effort));
+  }
 }
 
 function closeComposerMenu() {
   elements.composerMenu.hidden = true;
   elements.composerMenuToggle.setAttribute("aria-expanded", "false");
+  elements.reasoningEffortOptions.hidden = true;
+  elements.reasoningEffortButton.setAttribute("aria-expanded", "false");
 }
 
 elements.composerMenuToggle.addEventListener("click", () => {
@@ -1407,9 +1428,9 @@ document.addEventListener("keydown", (event) => {
     }
   }
 });
-elements.allowAllToggle.addEventListener("change", async () => {
-  const enabled = elements.allowAllToggle.checked;
-  elements.allowAllToggle.disabled = true;
+elements.allowAllButton.addEventListener("click", async () => {
+  const enabled = !allowAll;
+  elements.allowAllButton.disabled = true;
   try {
     const result = await api("/api/allow-all", { allow_all: enabled });
     updateAllowAll(result.allow_all);
@@ -1423,16 +1444,46 @@ elements.allowAllToggle.addEventListener("change", async () => {
     updateAllowAll(allowAll);
     setStatus(elements.connectionStatus, error.message);
   } finally {
-    elements.allowAllToggle.disabled = false;
+    elements.allowAllButton.disabled = false;
   }
 });
+elements.reasoningEffortButton.addEventListener("click", () => {
+  const opening = elements.reasoningEffortOptions.hidden;
+  elements.reasoningEffortOptions.hidden = !opening;
+  elements.reasoningEffortButton.setAttribute("aria-expanded", String(opening));
+});
+for (const choice of elements.reasoningEffortOptions.querySelectorAll("[data-reasoning-effort]")) {
+  choice.addEventListener("click", async () => {
+    const effort = choice.dataset.reasoningEffort;
+    elements.reasoningEffortButton.disabled = true;
+    try {
+      const result = await api("/api/reasoning-effort", { reasoning_effort: effort });
+      updateReasoningEffort(result.reasoning_effort);
+      elements.reasoningEffortOptions.hidden = true;
+      elements.reasoningEffortButton.setAttribute("aria-expanded", "false");
+    } catch (error) {
+      setStatus(elements.connectionStatus, error.message);
+    } finally {
+      elements.reasoningEffortButton.disabled = false;
+    }
+  });
+}
 setInterval(async () => {
-  if (!configured || !activeChatId || elements.allowAllToggle.disabled) return;
+  if (
+    !configured
+    || !activeChatId
+    || elements.allowAllButton.disabled
+    || elements.reasoningEffortButton.disabled
+  ) return;
   try {
-    const result = await api("/api/allow-all");
-    if (elements.allowAllToggle.disabled) return;
-    const changed = allowAll !== result.allow_all;
-    updateAllowAll(result.allow_all);
+    const [allowResult, effortResult] = await Promise.all([
+      api("/api/allow-all"),
+      api("/api/reasoning-effort"),
+    ]);
+    if (elements.allowAllButton.disabled || elements.reasoningEffortButton.disabled) return;
+    const changed = allowAll !== allowResult.allow_all;
+    updateAllowAll(allowResult.allow_all);
+    updateReasoningEffort(effortResult.reasoning_effort);
     if (changed && allowAll && commandPending) {
       commandPending = false;
       elements.commandControls.hidden = true;
@@ -1440,7 +1491,7 @@ setInterval(async () => {
       void pollSession(activeChatId);
     }
   } catch (error) {
-    setStatus(elements.connectionStatus, `Could not refresh Allow All: ${error.message}`);
+    setStatus(elements.connectionStatus, `Could not refresh composer settings: ${error.message}`);
   }
 }, 3000);
 elements.addFileButton.addEventListener("click", () => {
@@ -1674,6 +1725,9 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.settingsHeading.textContent = isSetup ? "Set up your assistant" : "Assistant settings";
   elements.settingsClose.hidden = isSetup;
   elements.fastModel.value = config.fast_model || "";
+  elements.reasoningEffort.value =
+    config.default_reasoning_effort || config.reasoning_effort || "default";
+  elements.fastReasoningEffort.value = config.fast_reasoning_effort || "off";
   elements.ollamaHost.value = config.ollama_host || defaultOllamaHost;
   elements.modelUsage.value = JSON.stringify(config.model_usage || {}, null, 2);
   settingsModelUsage = JSON.parse(elements.modelUsage.value);
@@ -2947,6 +3001,7 @@ async function loadAuthenticatedApplication() {
   try {
     const config = await api("/api/config");
     updateAllowAll(config.allow_all);
+    updateReasoningEffort(config.reasoning_effort);
     configured = config.configured;
     elements.statusLine.textContent = `${config.name} | ${config.model}`;
     elements.modelPill.textContent = config.model || "";
@@ -2956,6 +3011,7 @@ async function loadAuthenticatedApplication() {
       elements.settingsToggle.hidden = false;
       elements.chatsToggle.hidden = false;
       const bootstrap = await api("/api/bootstrap");
+      updateReasoningEffort(bootstrap.reasoning_effort);
       if (bootstrap.active_chat_id && (bootstrap.running || bootstrap.pending_approval)) {
         const session = await api(`/api/sessions/${encodeURIComponent(bootstrap.active_chat_id)}`);
         showChatTranscript({ ...session, active_chat_id: bootstrap.active_chat_id });
@@ -3153,7 +3209,10 @@ async function pollSession(chatId) {
       syncPolledModel(result.model, modelRevision);
       renderQueue(result.queue, result.queue_revision);
       if (result.running) pollInterval = 120;
-      if (!elements.allowAllToggle.disabled) updateAllowAll(result.allow_all);
+      if (!elements.allowAllButton.disabled) updateAllowAll(result.allow_all);
+      if (!elements.reasoningEffortButton.disabled) {
+        updateReasoningEffort(result.reasoning_effort);
+      }
       const transcript = result.transcript || [];
       const snapshot = JSON.stringify(transcript);
       const lastMessage = transcript[transcript.length - 1];
@@ -4194,6 +4253,8 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       model: settingsDefaultModel,
       models: settingsModelIds,
       fast_model: elements.fastModel.value,
+      reasoning_effort: elements.reasoningEffort.value,
+      fast_reasoning_effort: elements.fastReasoningEffort.value,
       ollama_host: elements.ollamaHost.value,
       image_gen: imageGenSettingsPayload(),
       mcp_servers: mcpServers,
@@ -4209,6 +4270,10 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     settingsModelIds = [...configuredModels];
     settingsDefaultModel = config.model || settingsDefaultModel;
     elements.fastModel.value = config.fast_model || "";
+    elements.reasoningEffort.value =
+      config.default_reasoning_effort || config.reasoning_effort || "default";
+    elements.fastReasoningEffort.value = config.fast_reasoning_effort || "off";
+    updateReasoningEffort(config.reasoning_effort || elements.reasoningEffort.value);
     settingsModelUsage = config.model_usage || modelUsage;
     elements.modelUsage.value = JSON.stringify(settingsModelUsage, null, 2);
     renderSavedModels();

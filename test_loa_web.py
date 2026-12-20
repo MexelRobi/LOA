@@ -222,6 +222,7 @@ class ChatTelemetryTests(unittest.TestCase):
         ):
             loa_agent.get_steering_reply(config, [{"role": "user", "content": "Why?"}])
         self.assertEqual(request.call_args.args[0]["model"], "fast-model")
+        self.assertEqual(request.call_args.args[0]["reasoning_effort"], "off")
         self.assertTrue(request.call_args.kwargs["track_usage"])
         self.assertEqual(config["model"], "chat-model")
 
@@ -422,6 +423,8 @@ const elements = {
   savedModelsList: {addEventListener() {}, querySelectorAll: () => []},
   savedModelId: {value: "", addEventListener() {}},
   fastModel: {value: ""},
+  reasoningEffort: {value: "default"},
+  fastReasoningEffort: {value: "off"},
   addSavedModel: {addEventListener() {}},
   contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true},
@@ -439,6 +442,7 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
   let configuredModels = ["model"], activeChatModel = "", chatBusy = false;
   let elementsModelPill = {};
   function setActiveChatModel(model) { activeChatModel = model; }
+  function updateReasoningEffort() {}
   function renderSavedModels() {}
   ${helper}
   ${handler}
@@ -495,6 +499,7 @@ const elements = {
     querySelectorAll: () => [temperatureInput]
   },
   savedModelId: {value: "", addEventListener() {}}, fastModel: {value: ""},
+  reasoningEffort: {value: "default"}, fastReasoningEffort: {value: "off"},
   addSavedModel: {addEventListener() {}}, contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true}, mcpIncludeDescriptions: {checked: false},
   mcpControls: {querySelectorAll: () => []},
@@ -510,6 +515,7 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
   let configuredModels = ["model"], activeChatModel = "", chatBusy = false;
   let elementsModelPill = {};
   function setActiveChatModel(model) { activeChatModel = model; }
+  function updateReasoningEffort() {}
   function renderSavedModels() {}
   ${helper}
   ${handler}
@@ -896,6 +902,14 @@ class WebIconTests(unittest.TestCase):
         self.assertNotIn('action: "activate"', script)
         self.assertIn("project_id: projectComposer ? activeWorkspaceProjectId : null", script)
         self.assertIn('form="settings-form">Save settings</button>', html)
+        self.assertIn('id="allow-all-button"', html)
+        self.assertIn('id="reasoning-effort-button"', html)
+        self.assertIn('id="reasoning-effort-options"', html)
+        self.assertIn('id="add-file-button"', html)
+        self.assertIn('id="reasoning-effort"', html)
+        self.assertIn('id="fast-reasoning-effort"', html)
+        self.assertIn('"/api/reasoning-effort"', script)
+        self.assertIn("aria-pressed", script)
         self.assertNotIn('id="image-gen-save"', html)
         self.assertIn('class="settings-panel theme-settings"', html)
         self.assertIn('class="archived-chats-dialog theme-archived"', html)
@@ -1514,6 +1528,9 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.assertTrue(config["mcp_include_descriptions"])
         self.assertEqual(config["models"], [config["model"]])
         self.assertEqual(config["fast_model"], config["model"])
+        self.assertEqual(config["reasoning_effort"], "default")
+        self.assertEqual(config["default_reasoning_effort"], "default")
+        self.assertEqual(config["fast_reasoning_effort"], "off")
         self.assertEqual(config["model_usage"][config["model"]]["temperature"], 0.6)
 
     def test_chat_model_switch_persists_and_controls_reply_and_telemetry(self):
@@ -2418,6 +2435,38 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
                                       session="second", tab="another-tab")[0], 200)
         self.assertFalse(self.request("/api/bootstrap")[1]["allow_all"])
         self.assertFalse(self.request("/api/bootstrap", session="second")[1]["allow_all"])
+
+    def test_reasoning_effort_is_server_session_state_and_requires_a_supported_value(self):
+        self.assertEqual(self.request("/api/reasoning-effort")[1]["reasoning_effort"], "default")
+        self.assertEqual(self.request("/api/reasoning-effort", {"reasoning_effort": "invalid"})[0], 400)
+        status, result = self.request(
+            "/api/reasoning-effort", {"reasoning_effort": "high"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["reasoning_effort"], "high")
+        self.assertEqual(
+            self.request("/api/reasoning-effort", tab="another-tab")[1]["reasoning_effort"],
+            "high",
+        )
+        self.assertEqual(
+            self.request("/api/bootstrap", tab="another-tab")[1]["reasoning_effort"],
+            "high",
+        )
+        self.assertEqual(self.state.config["reasoning_effort"], "default")
+        self.assertEqual(self.state.reasoning_effort, "high")
+
+    def test_config_exposes_active_reasoning_without_changing_saved_default(self):
+        self.state.reasoning_effort = "low"
+        with (
+            patch.object(loa_web, "list_user_skills", return_value=[]),
+            patch.object(loa_web, "load_about_me", return_value={}),
+            patch.object(loa_web, "list_brain_entries", return_value=[]),
+            patch.object(loa_web, "list_cron_jobs", return_value=[]),
+        ):
+            status, config = self.request("/api/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(config["reasoning_effort"], "low")
+        self.assertEqual(config["default_reasoning_effort"], "default")
 
     def test_open_chat_response_contains_persistent_usage(self):
         from loa_usage import record_usage
@@ -3418,6 +3467,8 @@ class WebSettingsTests(unittest.TestCase):
         config.update(name="Old assistant", prompt="Old prompt", model="custom-model")
         del config["models"]
         del config["fast_model"]
+        del config["reasoning_effort"]
+        del config["fast_reasoning_effort"]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             path.write_text(json.dumps(config))
@@ -3432,6 +3483,8 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loaded["model"], "custom-model")
                 self.assertEqual(loaded["models"], ["custom-model"])
                 self.assertEqual(loaded["fast_model"], "")
+                self.assertEqual(loaded["reasoning_effort"], "default")
+                self.assertEqual(loaded["fast_reasoning_effort"], "off")
                 self.assertEqual(saved, loaded)
                 config["name"] = "Changed again"
                 config["prompt"] = "Changed again"
@@ -3474,6 +3527,8 @@ class WebSettingsTests(unittest.TestCase):
         payload["model"] = "test-model"
         payload["models"] = ["test-model", "another-model"]
         payload["fast_model"] = "another-model"
+        payload["reasoning_effort"] = "high"
+        payload["fast_reasoning_effort"] = "medium"
         payload["menu_icons"] = True
         payload["mcp_lazy_loading"] = False
         payload["mcp_include_descriptions"] = True
@@ -3502,6 +3557,8 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loa_storage.load_config()["model_usage"], payload["model_usage"])
                 self.assertEqual(loa_storage.load_config()["models"], payload["models"])
                 self.assertEqual(loa_storage.load_config()["fast_model"], "another-model")
+                self.assertEqual(loa_storage.load_config()["reasoning_effort"], "high")
+                self.assertEqual(loa_storage.load_config()["fast_reasoning_effort"], "medium")
                 self.assertEqual(loa_storage.load_config()["model_usage"]["test-model"]["temperature"], 1.4)
                 self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], 7500)
                 self.assertFalse(loa_storage.load_config()["mcp_lazy_loading"])
@@ -3516,7 +3573,23 @@ class WebSettingsTests(unittest.TestCase):
         self.assertTrue(saved["mcp_include_descriptions"])
         self.assertEqual(saved["models"], ["test-model", "another-model"])
         self.assertEqual(saved["fast_model"], "another-model")
+        self.assertEqual(saved["reasoning_effort"], "high")
+        self.assertEqual(saved["fast_reasoning_effort"], "medium")
+        self.assertEqual(state.reasoning_effort, "high")
         self.assertNotIn("temperature", saved)
+
+    def test_settings_reject_unsupported_reasoning_effort_values(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        handler._send_json = Mock()
+        for field in ("reasoning_effort", "fast_reasoning_effort"):
+            payload = deepcopy(state.config)
+            payload[field] = "extreme"
+            with self.subTest(field=field), patch.object(loa_web, "save_config") as save:
+                with self.assertRaisesRegex(ValueError, "Reasoning effort"):
+                    handler._save_settings(payload)
+                save.assert_not_called()
 
     def test_per_model_temperature_defaults_round_trips_and_rejects_invalid_values(self):
         state = loa_web.WebChatState(loa_web.default_config())

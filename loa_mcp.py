@@ -715,20 +715,67 @@ class MCPManager:
     @staticmethod
     def _format_result(result: object) -> str:
         structured = getattr(result, "structuredContent", None)
-        if structured is not None:
-            return json.dumps(structured, ensure_ascii=False, default=str)
+        if isinstance(result, dict):
+            structured = result.get("structuredContent", structured)
+        content = (
+            result.get("content", [])
+            if isinstance(result, dict)
+            else getattr(result, "content", [])
+        )
         pieces: list[str] = []
-        for item in getattr(result, "content", []) or []:
-            text = getattr(item, "text", None)
+        preserved: list[dict[str, Any]] = []
+        has_images = False
+        for item in content or []:
+            if isinstance(item, dict):
+                item_type = item.get("type")
+                text = item.get("text")
+            else:
+                item_type = getattr(item, "type", None)
+                text = getattr(item, "text", None)
+            if item_type == "image":
+                if isinstance(item, dict):
+                    image = {
+                        key: item[key]
+                        for key in ("type", "data", "mimeType")
+                        if key in item
+                    }
+                else:
+                    dump = getattr(item, "model_dump", None)
+                    dumped = dump(mode="json") if callable(dump) else {}
+                    image = {
+                        key: dumped[key]
+                        for key in ("type", "data", "mimeType")
+                        if key in dumped
+                    }
+                    image.setdefault("type", "image")
+                    for key in ("data", "mimeType"):
+                        value = getattr(item, key, None)
+                        if key not in image and value is not None:
+                            image[key] = value
+                preserved.append(image)
+                has_images = True
+                continue
             if isinstance(text, str):
                 pieces.append(text)
-            else:
-                dump = getattr(item, "model_dump", None)
-                pieces.append(
-                    json.dumps(dump(mode="json"), ensure_ascii=False)
-                    if callable(dump)
-                    else str(item)
+                preserved.append({"type": "text", "text": text})
+                continue
+            dump = getattr(item, "model_dump", None)
+            rendered = (
+                json.dumps(dump(mode="json"), ensure_ascii=False)
+                if callable(dump)
+                else str(item)
+            )
+            pieces.append(rendered)
+            preserved.append({"type": "text", "text": rendered})
+        if has_images:
+            if structured is not None:
+                structured_text = json.dumps(
+                    structured, ensure_ascii=False, default=str
                 )
+                preserved.insert(0, {"type": "text", "text": structured_text})
+            return json.dumps({"content": preserved}, ensure_ascii=False, default=str)
+        if structured is not None:
+            return json.dumps(structured, ensure_ascii=False, default=str)
         return "\n".join(pieces)
 
 

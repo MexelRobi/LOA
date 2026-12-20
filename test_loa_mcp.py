@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import select
 import signal
@@ -15,6 +16,18 @@ from loa_mcp import MCPManager
 
 
 class SchemaCompressionTests(unittest.TestCase):
+    def test_format_result_preserves_image_blocks_for_native_vision(self):
+        image = {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}
+        formatted = loa_mcp.MCPManager._format_result({
+            "content": [
+                {"type": "text", "text": "Screenshot captured."},
+                image,
+            ],
+        })
+        result = json.loads(formatted)
+        self.assertEqual(result["content"][0]["text"], "Screenshot captured.")
+        self.assertEqual(result["content"][1], image)
+
     def test_manager_defaults_to_stripping_descriptions_and_can_preserve_them(self):
         manager = MCPManager()
         manager._schemas = [{

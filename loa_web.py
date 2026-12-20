@@ -83,6 +83,7 @@ from loa_config import (
     default_config,
     default_ollama_host,
     normalize_models,
+    normalize_reasoning_effort,
 )
 from loa_storage import (
     ChatSession,
@@ -324,9 +325,20 @@ class WebChatConflictError(RuntimeError):
 class WebChatState:
     """Shared settings and conversation state for the single-user web server."""
 
-    def __init__(self, config: AssistantConfig | None, *, allow_all: bool | None = None) -> None:
+    def __init__(
+        self,
+        config: AssistantConfig | None,
+        *,
+        allow_all: bool | None = None,
+        reasoning_effort: str | None = None,
+    ) -> None:
         self.config = {**(config or default_config()), "name": DEFAULT_NAME, "prompt": DEFAULT_PROMPT}
         self.allow_all = allow_all is True
+        self.reasoning_effort = normalize_reasoning_effort(
+            reasoning_effort
+            if reasoning_effort is not None
+            else self.config.get("reasoning_effort", "default")
+        )
         self.configured = config is not None
         self.mcp_status: list[dict[str, Any]] = []
         self._runtime_ready = threading.Event()
@@ -594,6 +606,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(self._session_snapshot(session))
             elif path == "/api/allow-all":
                 self._send_json({"allow_all": self.server.state.allow_all})
+            elif path == "/api/reasoning-effort":
+                self._send_json({
+                    "reasoning_effort": self.server.state.reasoning_effort,
+                })
             elif path.startswith("/api/sessions/"):
                 match = re.fullmatch(r"/api/sessions/([a-fA-F0-9-]{32,36})", path)
                 if match is None:
@@ -618,6 +634,13 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "model": state.config["model"],
                         "models": state.config["models"],
                         "fast_model": state.config.get("fast_model", ""),
+                        "reasoning_effort": state.reasoning_effort,
+                        "default_reasoning_effort": state.config.get(
+                            "reasoning_effort", "default"
+                        ),
+                        "fast_reasoning_effort": state.config.get(
+                            "fast_reasoning_effort", "off"
+                        ),
                         "prompt": state.config["prompt"],
                         "ollama_host": state.config["ollama_host"],
                         "mcp_lazy_loading": state.config.get("mcp_lazy_loading", True),
@@ -841,7 +864,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 if (self._hidden_active_locked()
                         and path not in {"/api/chats", "/auth/logout"}
                         and not (path == "/api/allow-all"
-                                 and payload.get("allow_all") is False)):
+                                 and payload.get("allow_all") is False)
+                        and path != "/api/reasoning-effort"):
                     self._send_json({"error": "Unlock hidden chats first."}, status=403)
                     return
                 if path == "/auth/logout":
@@ -852,6 +876,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._save_settings(payload)
                 elif path == "/api/allow-all":
                     self._set_allow_all(payload)
+                elif path == "/api/reasoning-effort":
+                    self._set_reasoning_effort(payload)
                 elif path == "/api/skills":
                     self._handle_skills(payload)
                 elif path == "/api/mcp":
@@ -974,6 +1000,12 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"allow_all": state.allow_all})
         else:
             self._send_json({"allow_all": state.allow_all, **self._chat_status()})
+
+    def _set_reasoning_effort(self, payload: dict[str, Any]) -> None:
+        effort = normalize_reasoning_effort(payload.get("reasoning_effort"))
+        state = self.server.state
+        state.reasoning_effort = effort
+        self._send_json({"reasoning_effort": state.reasoning_effort})
 
     def _login(self, payload: dict[str, Any]) -> None:
         password = payload.get("password")
@@ -1165,6 +1197,18 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "model": model.strip(),
             "models": models,
             "fast_model": fast_model,
+            "reasoning_effort": normalize_reasoning_effort(
+                payload.get(
+                    "reasoning_effort",
+                    state.config.get("reasoning_effort", "default"),
+                )
+            ),
+            "fast_reasoning_effort": normalize_reasoning_effort(
+                payload.get(
+                    "fast_reasoning_effort",
+                    state.config.get("fast_reasoning_effort", "off"),
+                )
+            ),
             "prompt": DEFAULT_PROMPT,
             "ollama_host": ollama_host,
             "mcp_lazy_loading": payload.get(
@@ -1205,6 +1249,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             reuse_mcp_connections=not mcp_changed,
         )
         state.config = assistant_config
+        state.reasoning_effort = assistant_config["reasoning_effort"]
         state.configured = True
         if state.session is not None and state.messages:
             state.messages[0] = {
@@ -1223,6 +1268,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "model": assistant_config["model"],
                 "models": assistant_config["models"],
                 "fast_model": assistant_config["fast_model"],
+                "reasoning_effort": state.reasoning_effort,
+                "default_reasoning_effort": assistant_config["reasoning_effort"],
+                "fast_reasoning_effort": assistant_config["fast_reasoning_effort"],
                 "model_usage": assistant_config["model_usage"],
                 "active_chat_model": (
                     state.session.get("model") or assistant_config["model"]
@@ -1936,6 +1984,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         pending = public_action(action) if action else None
         return {
             "allow_all": self.server.state.allow_all,
+            "reasoning_effort": self.server.state.reasoning_effort,
             "read_only": read_only,
             "active_chat_id": chat_id,
             "chat_id": chat_id,
@@ -2152,6 +2201,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         worker_state = WebChatState(
             deepcopy(state.config),
             allow_all=state.allow_all,
+            reasoning_effort=state.reasoning_effort,
         )
         worker_state.config["model"] = (
             state.session.get("model") or state.config["model"]

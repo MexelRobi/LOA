@@ -2,6 +2,7 @@
 
 import json
 import base64
+import binascii
 from copy import deepcopy
 from datetime import datetime
 import io
@@ -39,6 +40,7 @@ from loa_config import (
     DEFAULT_OLLAMA_HOST,
     build_system_prompt,
     is_valid_image_size,
+    normalize_reasoning_effort,
 )
 from loa_brain import (
     add_brain_entry, delete_brain_entry, get_brain_entry, list_brain_entries, search_brain,
@@ -70,6 +72,7 @@ MODEL_KEEP_ALIVE = "5m"
 MAX_TOOL_ITERATIONS = 1500
 MAX_MODEL_TOOL_OUTPUT_CHARS = 5000
 MAX_RECENT_TOOL_ROUNDS = 16
+MAX_TOOL_IMAGE_BYTES = 8_000_000
 COREML_SD_STEP_COUNTS = {"low": 20, "medium": 40, "high": 100}
 ChatMessage = dict[str, Any]
 CANCELED_ACTION_RESPONSE = (
@@ -1203,6 +1206,104 @@ def _model_message(message: ChatMessage) -> ChatMessage:
     return model_message
 
 
+def _store_tool_image(
+    image_bytes: bytes, filename: str, mime_type: str
+) -> dict[str, str]:
+    """Persist a bounded supported image as a private chat attachment."""
+    extensions = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+    }
+    if mime_type not in extensions:
+        raise ValueError(f"Unsupported image MIME type: {mime_type or '(missing)'}.")
+    if not image_bytes or len(image_bytes) > MAX_TOOL_IMAGE_BYTES:
+        raise ValueError("Tool images must be non-empty and at most 8 MB.")
+    valid_header = (
+        (mime_type == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (mime_type == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff"))
+        or (
+            mime_type == "image/webp"
+            and image_bytes.startswith(b"RIFF")
+            and image_bytes[8:12] == b"WEBP"
+        )
+        or (
+            mime_type == "image/gif"
+            and image_bytes.startswith((b"GIF87a", b"GIF89a"))
+        )
+    )
+    if not valid_header:
+        raise ValueError("Tool image data does not match its declared image type.")
+    directory = chat_attachments_directory_path()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.chmod(0o700)
+    attachment_id = uuid.uuid4().hex
+    path = directory / attachment_id
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(image_bytes)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    safe_name = Path(filename.replace("\\", "/")).name.strip() or "image"
+    if not Path(safe_name).suffix:
+        safe_name += extensions[mime_type]
+    return {"id": attachment_id, "name": safe_name, "mime_type": mime_type}
+
+
+def _persist_mcp_tool_images(output: str) -> tuple[str, list[dict[str, str]]]:
+    """Extract serialized MCP image blocks into private chat attachments."""
+    try:
+        result = json.loads(output)
+    except json.JSONDecodeError:
+        return output, []
+    text: list[str] = []
+    attachments: list[dict[str, str]] = []
+    def visit(value: object) -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+            return
+        if not isinstance(value, dict):
+            return
+        encoded = value.get("data")
+        mime_type = value.get("mimeType")
+        if value.get("type") == "image" or (
+            isinstance(encoded, str)
+            and isinstance(mime_type, str)
+            and mime_type.startswith("image/")
+        ):
+            if not isinstance(encoded, str) or not isinstance(mime_type, str):
+                raise ValueError("MCP image content is missing base64 data or a MIME type.")
+            try:
+                image_bytes = base64.b64decode(encoded, validate=True)
+            except (ValueError, binascii.Error) as error:
+                raise ValueError("MCP image content contains invalid base64 data.") from error
+            attachments.append(
+                _store_tool_image(
+                    image_bytes, f"mcp-image-{len(attachments) + 1}", mime_type,
+                )
+            )
+            return
+        if isinstance(value.get("text"), str):
+            text.append(value["text"])
+            return
+        for nested in value.values():
+            visit(nested)
+
+    visit(result)
+    if not attachments:
+        return output, []
+    if attachments:
+        text.extend(
+            f"[Image returned by MCP tool: {attachment['name']}]"
+            for attachment in attachments
+        )
+    return "\n".join(text), attachments
+
+
 def _rolling_history_summary(messages: list[ChatMessage]) -> str:
     excerpts: list[tuple[int, int, str]] = []
     calls: dict[str, dict[str, Any]] = {}
@@ -1325,8 +1426,38 @@ def _model_history(
             )
         return model_message
 
+    def render_all(message: ChatMessage) -> list[ChatMessage]:
+        attachments = message.get("attachments", [])
+        if message.get("role") != "tool" or not isinstance(attachments, list):
+            return [render(message)]
+        image_attachments = [
+            item for item in attachments
+            if isinstance(item, dict)
+            and isinstance(item.get("mime_type"), str)
+            and item["mime_type"].startswith("image/")
+        ]
+        if not image_attachments:
+            return [render(message)]
+        tool_message = {
+            key: value for key, value in message.items() if key != "attachments"
+        }
+        observation = {
+            "role": "user",
+            "content": (
+                "Visual observation from tool output "
+                f"({message.get('tool_name', 'tool')}): "
+                f"{len(image_attachments)} image(s) attached for analysis."
+            ),
+            "attachments": image_attachments,
+        }
+        return [render(tool_message), _model_message(observation)]
+
     if scheduled:
-        return [render(message) for message in messages]
+        return [
+            rendered
+            for message in messages
+            for rendered in render_all(message)
+        ]
     if not isinstance(threshold_tokens, int) or isinstance(threshold_tokens, bool) or threshold_tokens < 0:
         raise ValueError("Context compaction threshold must be a non-negative integer.")
     limit = (threshold_tokens or DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS) * 4
@@ -1336,9 +1467,15 @@ def _model_history(
 
     systems = [message for message in messages if message.get("role") == "system"]
     conversation = [message for message in messages if message.get("role") != "system"]
-    rendered_systems = [render(message) for message in systems]
+    rendered_systems = [
+        rendered for message in systems for rendered in render_all(message)
+    ]
     if not compact:
-        return rendered_systems + [render(message) for message in conversation]
+        return rendered_systems + [
+            rendered
+            for message in conversation
+            for rendered in render_all(message)
+        ]
     starts = [
         i for i, message in enumerate(conversation) if _is_task_user_message(message)
     ]
@@ -1357,7 +1494,11 @@ def _model_history(
         if tools:
             fixed_size += len(json.dumps(tools, ensure_ascii=False))
         while True:
-            rendered_current = [render(message) for message in current]
+            rendered_current = [
+                rendered
+                for message in current
+                for rendered in render_all(message)
+            ]
             current_size = sum(size(message) for message in rendered_current)
             rounds = [
                 i for i, message in enumerate(current)
@@ -1378,7 +1519,11 @@ def _model_history(
                 for message in turn
             ) > limit:
                 break
-            rendered_turn = [render(message) for message in turn]
+            rendered_turn = [
+                rendered
+                for message in turn
+                for rendered in render_all(message)
+            ]
             turn_size = sum(size(message) for message in rendered_turn)
             if fixed_size + current_size + turn_size > limit:
                 break
@@ -1522,7 +1667,16 @@ def _request_assistant_message(
         include_tools=tools_enabled and not plain_chat,
     )
     def request(parameters: dict[str, Any]) -> object:
-        parameters["think"] = True
+        reasoning_effort = normalize_reasoning_effort(
+            config.get("reasoning_effort", "default")
+        )
+        parameters["think"] = {
+            "default": True,
+            "off": False,
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+        }[reasoning_effort]
         temperature = (
             model_usage_settings.get("temperature")
             if isinstance(model_usage_settings, dict)
@@ -1654,6 +1808,7 @@ def get_steering_reply(
     steering_config = {
         **config,
         "model": config.get("fast_model") or config["model"],
+        "reasoning_effort": config.get("fast_reasoning_effort", "off"),
     }
     client = ollama.Client(
         host=steering_config.get("ollama_host") or DEFAULT_OLLAMA_HOST
@@ -1725,19 +1880,25 @@ def _request_ollama_chat(
         request_parameters = dict(parameters)
         if stream is not None:
             request_parameters["stream"] = stream
-        try:
-            return client.chat(**request_parameters)
-        except (TypeError, ollama.ResponseError) as error:
-            if not parameters.get("think") or not _thinking_compatibility_error(error):
-                raise
-            logging.getLogger(__name__).warning(
-                "Model does not support the thinking option; retrying without it."
-            )
-            fallback_parameters = dict(parameters)
-            fallback_parameters.pop("think")
-            if stream is not None:
-                fallback_parameters["stream"] = stream
-            return client.chat(**fallback_parameters)
+        while True:
+            try:
+                return client.chat(**request_parameters)
+            except (TypeError, ollama.ResponseError) as error:
+                if (
+                    "think" not in request_parameters
+                    or not _thinking_compatibility_error(error)
+                ):
+                    raise
+                if isinstance(request_parameters["think"], str):
+                    request_parameters["think"] = True
+                    retry = "with default thinking"
+                else:
+                    request_parameters.pop("think")
+                    retry = "without thinking"
+                logging.getLogger(__name__).warning(
+                    "Model does not support the requested thinking option; retrying %s.",
+                    retry,
+                )
 
     def consume(response: object) -> object:
         nonlocal tokens_emitted
@@ -1863,20 +2024,6 @@ def _request_ollama_chat(
     except (TypeError, ollama.ResponseError) as error:
         if tokens_emitted:
             raise
-        if parameters.get("think") and _thinking_compatibility_error(error):
-            fallback_parameters = dict(parameters)
-            fallback_parameters.pop("think")
-            logging.getLogger(__name__).warning(
-                "Model does not support the thinking option; retrying without it."
-            )
-            return _request_ollama_chat(
-                client,
-                fallback_parameters,
-                cancellation,
-                on_token,
-                scheduled=scheduled,
-                on_thinking=on_thinking,
-            )
         if not streaming_unsupported(error):
             raise
         _check_cancellation(cancellation)
@@ -1893,6 +2040,9 @@ def _thinking_compatibility_error(error: Exception) -> bool:
             "thinking is not supported",
             "thinking not supported",
             "unsupported think",
+            "invalid think",
+            "think level",
+            "think must be",
             "unsupported parameter 'think'",
             'unsupported parameter "think"',
             "unknown parameter 'think'",
@@ -2593,10 +2743,13 @@ def _append_tool_result(
     content: str,
     display: ChatMessage | None = None,
     *,
+    attachments: list[dict[str, str]] | None = None,
     untrusted_wrapped: bool | None = None,
     security_tainted: bool = False,
 ) -> None:
     message: ChatMessage = {"role": "tool", "tool_name": name, "content": content}
+    if attachments:
+        message["attachments"] = attachments
     if display is not None:
         message["ui"] = display
     if untrusted_wrapped is not None:
@@ -2613,6 +2766,8 @@ def _append_readonly_task(
     arguments: dict[str, Any],
     label: str,
     output: str,
+    *,
+    attachments: list[dict[str, str]] | None = None,
 ) -> None:
     output, security_tainted = wrap_untrusted_tool_output(name, output)
     details = (
@@ -2626,6 +2781,7 @@ def _append_readonly_task(
         name,
         output,
         {"type": "tool", "summary": label, "details": details},
+        attachments=attachments,
         untrusted_wrapped=True,
         security_tainted=security_tainted,
     )
@@ -3152,6 +3308,7 @@ def get_assistant_reply(
                     path = arguments.get("path")
                     start_line = arguments.get("start_line", 1)
                     end_line = arguments.get("end_line", 100)
+                    file_attachments: list[dict[str, str]] = []
                     try:
                         if (
                             not isinstance(path, str)
@@ -3163,11 +3320,43 @@ def get_assistant_reply(
                             raise ValueError(
                                 "The assistant returned invalid file-read arguments."
                             )
-                        file_contents = read_text_file(
-                            path,
-                            start_line=start_line,
-                            end_line=end_line,
-                        )
+                        target = Path(path).expanduser()
+                        image_extensions = {
+                            ".png", ".jpg", ".jpeg", ".webp", ".gif",
+                        }
+                        if target.is_file() and target.suffix.lower() in image_extensions:
+                            image_bytes = target.read_bytes()
+                            if len(image_bytes) <= MAX_TOOL_IMAGE_BYTES:
+                                mime_type = mimetypes.guess_type(target.name)[0] or ""
+                                try:
+                                    file_attachments.append(
+                                        _store_tool_image(
+                                            image_bytes, target.name, mime_type,
+                                        )
+                                    )
+                                except ValueError:
+                                    file_contents = read_text_file(
+                                        path,
+                                        start_line=start_line,
+                                        end_line=end_line,
+                                    )
+                                else:
+                                    file_contents = (
+                                        f"Image file attached for visual analysis: "
+                                        f"{target.name}"
+                                    )
+                            else:
+                                file_contents = read_text_file(
+                                    path,
+                                    start_line=start_line,
+                                    end_line=end_line,
+                                )
+                        else:
+                            file_contents = read_text_file(
+                                path,
+                                start_line=start_line,
+                                end_line=end_line,
+                            )
                     except (OSError, RuntimeError, ValueError) as error:
                         file_contents = f"Error: {error}"
                     target = Path(path).expanduser() if isinstance(path, str) else None
@@ -3183,6 +3372,7 @@ def get_assistant_reply(
                         arguments,
                         summary,
                         file_contents,
+                        attachments=file_attachments,
                     )
                 elif name == "list_directory":
                     path = arguments.get("path", "~")
@@ -3604,8 +3794,12 @@ def get_assistant_reply(
                                 }
                             )
                         else:
+                            mcp_attachments: list[dict[str, str]] = []
                             try:
                                 mcp_output = mcp_manager.call_tool(name, arguments)
+                                mcp_output, mcp_attachments = _persist_mcp_tool_images(
+                                    mcp_output
+                                )
                             except RuntimeError as error:
                                 mcp_output = f"Error: MCP tool {server_info[1]} failed: {error}"
                             _append_readonly_task(
@@ -3615,6 +3809,7 @@ def get_assistant_reply(
                                 arguments,
                                 f"Read-only MCP tool: {server_info[0]}/{server_info[1]}",
                                 mcp_output,
+                                attachments=mcp_attachments,
                             )
                     else:
                         proposed_actions.append(

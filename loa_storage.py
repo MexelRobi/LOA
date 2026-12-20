@@ -26,6 +26,7 @@ from loa_config import (
     default_ollama_host,
     is_valid_image_size,
     normalize_models,
+    normalize_reasoning_effort,
     normalize_temperature,
 )
 
@@ -665,6 +666,12 @@ def load_config() -> AssistantConfig | None:
         "model": data["model"].strip(),
         "models": normalize_models(data.get("models"), data["model"]),
         "fast_model": data.get("fast_model", ""),
+        "reasoning_effort": normalize_reasoning_effort(
+            data.get("reasoning_effort", "default")
+        ),
+        "fast_reasoning_effort": normalize_reasoning_effort(
+            data.get("fast_reasoning_effort", "off")
+        ),
         "prompt": DEFAULT_PROMPT,
         "ollama_host": ollama_host,
         "mcp_lazy_loading": data.get("mcp_lazy_loading", True),
@@ -691,6 +698,8 @@ def load_config() -> AssistantConfig | None:
         or "mcp_include_descriptions" not in data
         or data.get("models") != config["models"]
         or "fast_model" not in data
+        or "reasoning_effort" not in data
+        or "fast_reasoning_effort" not in data
         or "temperature" in data
         or "skill_states" not in data
         or "context_compaction_threshold_tokens" not in data
@@ -713,6 +722,12 @@ def save_config(config: AssistantConfig) -> None:
         "model": config["model"].strip(),
         "models": normalize_models(config.get("models"), config["model"]),
         "fast_model": config.get("fast_model", ""),
+        "reasoning_effort": normalize_reasoning_effort(
+            config.get("reasoning_effort", "default")
+        ),
+        "fast_reasoning_effort": normalize_reasoning_effort(
+            config.get("fast_reasoning_effort", "off")
+        ),
         "ollama_host": host or default_ollama_host(),
         "mcp_lazy_loading": config.get("mcp_lazy_loading", True),
         "mcp_include_descriptions": config.get("mcp_include_descriptions", False),
@@ -756,6 +771,8 @@ def _validate_extension_config(config: AssistantConfig) -> None:
         fast_model and fast_model not in models
     ):
         raise ValueError("Fast model must be empty or one of the saved models.")
+    normalize_reasoning_effort(config.get("reasoning_effort", "default"))
+    normalize_reasoning_effort(config.get("fast_reasoning_effort", "off"))
     validate_model_usage(config.get("model_usage", {}))
     threshold = config.get("context_compaction_threshold_tokens")
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 0:

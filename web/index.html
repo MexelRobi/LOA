@@ -212,6 +212,22 @@
           <label for="fast-model">Fast model (optional)</label>
           <select id="fast-model" name="fast_model"></select>
           <p>Used for quick steering responses. When unset, steering uses the active chat model.</p>
+          <label for="reasoning-effort">Default reasoning effort</label>
+          <select id="reasoning-effort" name="reasoning_effort">
+            <option value="default">Default</option>
+            <option value="off">Off</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
+          <label for="fast-reasoning-effort">Fast model reasoning effort</label>
+          <select id="fast-reasoning-effort" name="fast_reasoning_effort">
+            <option value="off">Off</option>
+            <option value="default">Default</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
           <label for="ollama-host">Ollama Host URL</label>
           <div class="host-actions">
             <input id="ollama-host" name="ollama_host" type="url"
@@ -589,10 +605,20 @@
               aria-controls="composer-menu">+</button>
             <div id="composer-menu" class="composer-popover" hidden>
               <button id="add-file-button" class="file-button" type="button">Add File</button>
-              <label class="allow-all-option" title="Automatically approve actions across the whole server until switched off or the server restarts">
-                <input id="allow-all-toggle" type="checkbox">
-                Allow All
-              </label>
+              <button id="allow-all-button" class="quiet-button" type="button"
+                aria-pressed="false"
+                title="Automatically approve actions across the whole server until switched off or the server restarts">Allow All</button>
+              <button id="reasoning-effort-button" class="quiet-button" type="button"
+                aria-haspopup="true" aria-expanded="false"
+                aria-controls="reasoning-effort-options">Effort: Default</button>
+              <div id="reasoning-effort-options" class="reasoning-effort-options"
+                role="group" aria-label="Reasoning effort" hidden>
+                <button type="button" data-reasoning-effort="default" aria-pressed="true">Default</button>
+                <button type="button" data-reasoning-effort="off" aria-pressed="false">Off</button>
+                <button type="button" data-reasoning-effort="low" aria-pressed="false">Low</button>
+                <button type="button" data-reasoning-effort="medium" aria-pressed="false">Medium</button>
+                <button type="button" data-reasoning-effort="high" aria-pressed="false">High</button>
+              </div>
             </div>
           </div>
           <span id="allow-all-indicator" class="allow-all-indicator" hidden>Allow All: On</span>
