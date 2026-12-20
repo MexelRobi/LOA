@@ -19,7 +19,7 @@
     {
       "label": "Toggle LOA web server",
       "type": "shell",
-      "command": "if pgrep -f 'loa.py --web' >/dev/null; then pkill -f 'loa.py --web'; else nohup ${workspaceFolder}/.venv/bin/python3 loa.py --web --port 8085 >/dev/null 2>&1 & while ! nc -z localhost 8085 2>/dev/null; do sleep 0.2; done; ${workspaceFolder}/.venv/bin/python3 -c \"import webbrowser; webbrowser.open('http://localhost:8085')\"; fi",
+      "command": "if pgrep -f '[l]oa.py --web' >/dev/null; then pkill -f '[l]oa.py --web'; else nohup ${workspaceFolder}/.venv/bin/python3 loa.py --web --port 8085 >/tmp/loa-web.log 2>&1 & for i in {1..50}; do nc -z 127.0.0.1 8085 2>/dev/null && break; sleep 0.2; done; open 'http://localhost:8085'; fi",
       "options": {
         "cwd": "${workspaceFolder}",
         "statusbar": {

@@ -661,12 +661,15 @@ def load_config() -> AssistantConfig | None:
         ollama_host = default_ollama_host()
         host_needs_save = True
 
+    normalized_models = normalize_models(data.get("models"), data["model"])
+    raw_fast = data.get("fast_model", "")
+    raw_brain = data.get("brain_model", "")
     config: AssistantConfig = {
         "name": DEFAULT_NAME,
         "model": data["model"].strip(),
-        "models": normalize_models(data.get("models"), data["model"]),
-        "fast_model": data.get("fast_model", ""),
-        "brain_model": data.get("brain_model", ""),
+        "models": normalized_models,
+        "fast_model": raw_fast if isinstance(raw_fast, str) and raw_fast in normalized_models else "",
+        "brain_model": raw_brain if isinstance(raw_brain, str) and raw_brain in normalized_models else "",
         "reasoning_effort": normalize_reasoning_effort(
             data.get("reasoning_effort", "default")
         ),
