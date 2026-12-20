@@ -639,7 +639,7 @@ def load_config() -> AssistantConfig | None:
     ensure_skills_directory()
     path = config_file_path()
     if "unittest" in sys.modules and path == Path.home() / "Library" / "Application Support" / "LOA" / "config.json":
-        raise RuntimeError("Refusing to overwrite real user config.json during unittest.")
+        raise RuntimeError("Refusing to access real user config.json during unittest.")
     if not path.exists():
         return None
 
@@ -753,6 +753,8 @@ def save_config(config: AssistantConfig) -> None:
         ),
     }
     _validate_extension_config(saved_config)
+    if "unittest" in sys.modules and path == Path.home() / "Library" / "Application Support" / "LOA" / "config.json":
+        raise RuntimeError("Refusing to overwrite real user config.json during unittest.")
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         path.parent.chmod(0o700)

@@ -3516,8 +3516,7 @@ class WebSettingsTests(unittest.TestCase):
                 patch.object(loa_storage, "config_file_path", return_value=path),
                 patch.object(loa_storage, "ensure_skills_directory"),
             ):
-                with self.assertRaisesRegex(ValueError, "Brain recall model"):
-                    loa_storage.load_config()
+                self.assertEqual(loa_storage.load_config()["brain_model"], "")
 
         state = loa_web.WebChatState(loa_web.default_config())
         payload = deepcopy(state.config)

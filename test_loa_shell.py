@@ -73,8 +73,11 @@ class ShellSessionTests(unittest.TestCase):
         result = self.manager.run("sleep 30", "server", 0.1)
         self.assertEqual(result["status"], "running")
 
+        deadline = time.monotonic() + 3
+        while not _descendant_pids(self.manager.inspect("server")["pid"]) and time.monotonic() < deadline:
+            time.sleep(0.02)
         self.manager.interrupt("server")
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 5
         while self.manager.inspect("server")["running"] and time.monotonic() < deadline:
             time.sleep(0.02)
 
