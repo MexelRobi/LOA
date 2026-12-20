@@ -3312,7 +3312,16 @@ def get_assistant_reply(
                                 "Cannot load a skill after suspicious external data; "
                                 "ask the user to request it again in a new turn."
                             )
-                        if not isinstance(skill_name, str) or not config.get("skill_states", {}).get(skill_name, False):
+                        skill_states = config.get("skill_states", {})
+                        if (
+                            isinstance(skill_name, str)
+                            and skill_name
+                            and not skill_name.endswith(".md")
+                            and skill_states.get(skill_name) is not True
+                            and skill_states.get(f"{skill_name}.md") is True
+                        ):
+                            skill_name = f"{skill_name}.md"
+                        if not isinstance(skill_name, str) or not skill_states.get(skill_name, False):
                             raise ValueError("Skill is not enabled.")
                         skill = load_markdown_skill(skill_name)
                         result = format_loaded_skill(skill)

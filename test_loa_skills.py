@@ -333,6 +333,36 @@ class SkillCommandTests(unittest.TestCase):
             load_skill_tool["function"]["description"],
         )
 
+    def test_load_skill_tool_normalizes_enabled_markdown_stem(self) -> None:
+        (self.skills_directory / "manual.md").write_text(
+            "Manual-only directions.", encoding="utf-8"
+        )
+        config = loa_config.default_config()
+        config["skill_states"] = {"manual.md": True}
+        client = Mock()
+        client.chat.side_effect = [
+            {"message": {"tool_calls": [
+                {"function": {"name": "load_skill", "arguments": {"name": "manual"}}}
+            ]}},
+            {"message": {"content": "Done."}},
+        ]
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=client),
+            patch("loa_storage.build_chat_catalog", return_value=""),
+            patch("loa_brain.about_me_context", return_value=""),
+        ):
+            result = loa_agent.get_assistant_reply(
+                config, [{"role": "user", "content": "Load manual"}],
+            )
+
+        tool_result = next(
+            message for message in result["history"]
+            if message.get("tool_name") == "load_skill"
+        )
+        self.assertIn("Loaded Markdown skill manual.md.", tool_result["content"])
+        self.assertIn("Manual-only directions.", tool_result["content"])
+
     def test_long_loaded_skill_reaches_model_without_truncation(self) -> None:
         instructions = "x" * (loa_agent.MAX_MODEL_TOOL_OUTPUT_CHARS + 100)
         (self.skills_directory / "long.md").write_text(instructions, encoding="utf-8")
