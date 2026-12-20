@@ -1740,8 +1740,6 @@ function showSettings(config, isSetup, openPanel = true) {
   }
   elements.settingsHeading.textContent = isSetup ? "Set up your assistant" : "Assistant settings";
   elements.settingsClose.hidden = isSetup;
-  elements.fastModel.value = config.fast_model || "";
-  elements.brainModel.value = config.brain_model || "";
   elements.reasoningEffort.value =
     config.default_reasoning_effort || config.reasoning_effort || "default";
   elements.fastReasoningEffort.value = config.fast_reasoning_effort || "off";
@@ -1749,6 +1747,8 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.modelUsage.value = JSON.stringify(config.model_usage || {}, null, 2);
   settingsModelUsage = JSON.parse(elements.modelUsage.value);
   renderSavedModels();
+  elements.fastModel.value = config.fast_model || "";
+  elements.brainModel.value = config.brain_model || "";
   elements.contextCompactionThreshold.value = config.context_compaction_threshold_tokens;
   elements.mcpLazyLoading.checked = config.mcp_lazy_loading !== false;
   elements.mcpIncludeDescriptions.checked = config.mcp_include_descriptions === true;

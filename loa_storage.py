@@ -638,6 +638,8 @@ def load_config() -> AssistantConfig | None:
     """Load saved settings, returning None when the user has not set up LOA."""
     ensure_skills_directory()
     path = config_file_path()
+    if "unittest" in sys.modules and path == Path.home() / "Library" / "Application Support" / "LOA" / "config.json":
+        raise RuntimeError("Refusing to overwrite real user config.json during unittest.")
     if not path.exists():
         return None
 
