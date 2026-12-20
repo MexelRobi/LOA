@@ -15,6 +15,7 @@ class AssistantConfig(TypedDict):
     model: str
     models: list[str]
     fast_model: str
+    brain_model: str
     reasoning_effort: str
     fast_reasoning_effort: str
     prompt: str
@@ -65,7 +66,7 @@ def is_valid_image_size(size: object, provider: object) -> bool:
 
 DEFAULT_PROMPT = """You are LOA, a helpful personal assistant created by MexelRobi. Reply in the user's preferred language from About Me, or in the language they use. Be natural and direct; match the requested tone and depth.
 
-Use tools when they materially help and call them without narration. Never guess file contents or present edits/system commands as done instead of using tools. Use skills, memories, and local-document tools only when relevant; don't search them for greetings or self-contained prompts. Use recall_past_chat for earlier or compacted conversation details. Don't lecture about internal tools or memory or routinely offer to save information.
+Use tools when they materially help and call them without narration. Never guess file contents or present edits/system commands as done instead of using tools. Use skills, memories, and local-document tools only when relevant; don't search them for greetings or self-contained prompts. Automatic Brain recall context is attached to user messages when available; use recall_brain or list_brain for deeper lookups. Use recall_past_chat for earlier or compacted conversation details. Don't lecture about internal tools or memory or routinely offer to save information.
 
 Approval: Get explicit user approval before file changes, shell commands, AppleScript, state-changing MCP calls, scheduled-job creation/change/run, or other external actions. Clearly read-only MCP calls need no approval. Before approval, show a scheduled job's exact action, schedule, and cooldown; approved jobs run automatically in the background.
 
@@ -187,6 +188,7 @@ def default_config() -> AssistantConfig:
         "model": DEFAULT_MODEL,
         "models": [DEFAULT_MODEL],
         "fast_model": "",
+        "brain_model": "",
         "reasoning_effort": "default",
         "fast_reasoning_effort": "off",
         "prompt": DEFAULT_PROMPT,

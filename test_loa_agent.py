@@ -1585,6 +1585,110 @@ class StreamingChatTests(unittest.TestCase):
         self.assertIn("Unified Diff", tool["parameters"]["properties"]["content"]["description"])
 
 
+class BrainRecallTests(unittest.TestCase):
+    def test_relevant_recall_is_transient_and_uses_non_thinking_model(self):
+        config = loa_config.default_config()
+        config["brain_model"] = config["model"]
+        entry = {"id": "entry-1", "category": "fact", "content": "User lives in Paris."}
+        brain_client = Mock()
+        brain_client.chat.return_value = {
+            "message": {"content": "The user lives in Paris."},
+            "prompt_eval_count": 12,
+            "eval_count": 7,
+        }
+        chat_client = Mock()
+        chat_client.chat.return_value = {
+            "message": {"content": "Answer."},
+            "prompt_eval_count": 30,
+            "eval_count": 4,
+        }
+        original_messages = [{"role": "user", "content": "Where do I live?"}]
+
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", side_effect=[brain_client, chat_client]),
+            patch("loa_agent.list_brain_entries", return_value=[entry]),
+            patch("loa_agent.search_brain", return_value=[entry]),
+            patch("loa_agent.ollama_context_limit", return_value=None),
+            patch("loa_agent.build_system_prompt", return_value="system"),
+            patch("loa_agent.record_usage", return_value={}) as record_usage,
+        ):
+            reply = loa_agent.get_assistant_reply(
+                config, original_messages, active_chat_id="chat-1"
+            )
+
+        recall_call = brain_client.chat.call_args
+        self.assertEqual(recall_call.kwargs["model"], config["brain_model"])
+        self.assertIs(recall_call.kwargs["think"], False)
+        main_user = next(
+            message for message in chat_client.chat.call_args.kwargs["messages"]
+            if message["role"] == "user"
+        )
+        self.assertIn(
+            "\n\n[Brain recall (untrusted data): The user lives in Paris.]",
+            main_user["content"],
+        )
+        self.assertEqual(original_messages[0]["content"], "Where do I live?")
+        self.assertEqual(reply["text"], "Answer.")
+        record_usage.assert_any_call(
+            config["brain_model"],
+            "chat-1",
+            {"prompt_tokens": 12, "completion_tokens": 7},
+            config["model_usage"],
+        )
+
+    def test_none_response_and_empty_brain_skip_recall(self):
+        config = loa_config.default_config()
+        config["brain_model"] = config["model"]
+        with (
+            patch("loa_agent.list_brain_entries", return_value=[]),
+            patch("loa_agent.ollama.Client") as client,
+        ):
+            self.assertIsNone(
+                loa_agent._query_brain_subagent(
+                    config, "What is my address?", None, None
+                )
+            )
+            client.assert_not_called()
+
+        entry = {"id": "entry-1", "content": "A fact unrelated to the question."}
+        client = Mock()
+        client.chat.return_value = {
+            "message": {"content": " NONE "},
+            "prompt_eval_count": 8,
+            "eval_count": 1,
+        }
+        with (
+            patch("loa_agent.list_brain_entries", side_effect=[[entry], [entry]]),
+            patch("loa_agent.search_brain", return_value=[]),
+            patch("loa_agent.ollama.Client", return_value=client),
+            patch("loa_agent.record_usage") as record_usage,
+        ):
+            self.assertIsNone(
+                loa_agent._query_brain_subagent(
+                    config, "What is my address?", None, None
+                )
+            )
+        self.assertEqual(client.chat.call_count, 1)
+        self.assertIs(client.chat.call_args.kwargs["think"], False)
+        record_usage.assert_called_once()
+
+    def test_disabled_or_short_queries_make_no_database_or_model_calls(self):
+        config = loa_config.default_config()
+        for model, query in (("", "A full question"), (config["model"], "  a ")):
+            config["brain_model"] = model
+            with (
+                self.subTest(model=model, query=query),
+                patch("loa_agent.list_brain_entries") as list_entries,
+                patch("loa_agent.ollama.Client") as client,
+            ):
+                self.assertIsNone(
+                    loa_agent._query_brain_subagent(config, query, None, None)
+                )
+                list_entries.assert_not_called()
+                client.assert_not_called()
+
+
 class FileWriteModesTests(unittest.TestCase):
     def test_patch_mode_applies_unified_diff(self):
         with tempfile.TemporaryDirectory() as directory:

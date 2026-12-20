@@ -133,6 +133,7 @@ const elements = {
   fastModel: document.querySelector("#fast-model"),
   reasoningEffort: document.querySelector("#reasoning-effort"),
   fastReasoningEffort: document.querySelector("#fast-reasoning-effort"),
+  brainModel: document.querySelector("#brain-model"),
   ollamaHost: document.querySelector("#ollama-host"),
   modelUsage: document.querySelector("#model-usage"),
   contextCompactionThreshold: document.querySelector("#context-compaction-threshold"),
@@ -1623,6 +1624,21 @@ function renderSavedModels() {
   elements.fastModel.value = settingsModelIds.includes(selectedFastModel)
     ? selectedFastModel
     : "";
+  const selectedBrainModel = elements.brainModel.value;
+  elements.brainModel.replaceChildren();
+  const disabledBrainModel = document.createElement("option");
+  disabledBrainModel.value = "";
+  disabledBrainModel.textContent = "Disabled";
+  elements.brainModel.append(disabledBrainModel);
+  for (const model of settingsModelIds) {
+    const option = document.createElement("option");
+    option.value = model;
+    option.textContent = model;
+    elements.brainModel.append(option);
+  }
+  elements.brainModel.value = settingsModelIds.includes(selectedBrainModel)
+    ? selectedBrainModel
+    : "";
 }
 
 function renderChatModelMenu(activeModel) {
@@ -1725,6 +1741,7 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.settingsHeading.textContent = isSetup ? "Set up your assistant" : "Assistant settings";
   elements.settingsClose.hidden = isSetup;
   elements.fastModel.value = config.fast_model || "";
+  elements.brainModel.value = config.brain_model || "";
   elements.reasoningEffort.value =
     config.default_reasoning_effort || config.reasoning_effort || "default";
   elements.fastReasoningEffort.value = config.fast_reasoning_effort || "off";
@@ -4253,6 +4270,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       model: settingsDefaultModel,
       models: settingsModelIds,
       fast_model: elements.fastModel.value,
+      brain_model: elements.brainModel.value,
       reasoning_effort: elements.reasoningEffort.value,
       fast_reasoning_effort: elements.fastReasoningEffort.value,
       ollama_host: elements.ollamaHost.value,
@@ -4270,6 +4288,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     settingsModelIds = [...configuredModels];
     settingsDefaultModel = config.model || settingsDefaultModel;
     elements.fastModel.value = config.fast_model || "";
+    elements.brainModel.value = config.brain_model || "";
     elements.reasoningEffort.value =
       config.default_reasoning_effort || config.reasoning_effort || "default";
     elements.fastReasoningEffort.value = config.fast_reasoning_effort || "off";

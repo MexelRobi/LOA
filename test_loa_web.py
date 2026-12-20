@@ -423,6 +423,7 @@ const elements = {
   savedModelsList: {addEventListener() {}, querySelectorAll: () => []},
   savedModelId: {value: "", addEventListener() {}},
   fastModel: {value: ""},
+  brainModel: {value: "model"},
   reasoningEffort: {value: "default"},
   fastReasoningEffort: {value: "off"},
   addSavedModel: {addEventListener() {}},
@@ -452,6 +453,7 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
   await elements.submit({preventDefault() {}});
   assert.equal(calls[0].model, "model");
   assert.deepEqual(calls[0].models, ["model"]);
+  assert.equal(calls[0].brain_model, "model");
   assert.equal(calls[0].context_compaction_threshold_tokens, 7500);
   assert.equal(calls[0].mcp_lazy_loading, true);
   assert.equal(calls[0].mcp_include_descriptions, false);
@@ -499,6 +501,7 @@ const elements = {
     querySelectorAll: () => [temperatureInput]
   },
   savedModelId: {value: "", addEventListener() {}}, fastModel: {value: ""},
+  brainModel: {value: ""},
   reasoningEffort: {value: "default"}, fastReasoningEffort: {value: "off"},
   addSavedModel: {addEventListener() {}}, contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true}, mcpIncludeDescriptions: {checked: false},
@@ -558,7 +561,7 @@ class Element {
 }
 const elements = {
   savedModelsList:new Element(), modelMenu:new Element(), modelPill:new Element(),
-  fastModel:new Element(),
+  fastModel:new Element(), brainModel:new Element(),
 };
 const settingsModelUsage = {
   "local:latest": {context_limit: 8192},
@@ -583,6 +586,7 @@ const ui = new Function("document", "elements", "settingsModelUsage", `
 assert(html.includes('id="saved-models-list"'));
 assert(html.includes('id="saved-model-id"'));
 assert(html.includes('id="model-menu"'));
+assert(html.includes('id="brain-model"'));
 assert.equal(ui.saved.length, 2);
 assert.equal(ui.saved[1].children[0].checked, true);
 assert.equal(ui.saved[0].children[3].disabled, false);
@@ -591,6 +595,8 @@ assert.equal(ui.saved[0].children[2].children[1].value, "");
 assert.equal(ui.saved[0].children[2].children[1].dataset.modelTemperature, "local:latest");
 assert.equal(ui.choices.length, 2);
 assert.equal(ui.choices[1].attributes["aria-checked"], "true");
+assert.equal(elements.brainModel.children.length, 3);
+assert.equal(elements.brainModel.children[0].textContent, "Disabled");
 assert.equal(ui.choices[0].attributes["aria-checked"], "false");
 assert.equal(ui.choices[1].children[1].textContent, "Current");
 assert.equal(elements.fastModel.children[0].value, "");
@@ -1513,6 +1519,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.state.config["context_compaction_threshold_tokens"] = 7000
         self.state.config["mcp_include_descriptions"] = True
         self.state.config["fast_model"] = self.state.config["model"]
+        self.state.config["brain_model"] = self.state.config["model"]
         self.state.config["model_usage"] = {
             self.state.config["model"]: {"temperature": 0.6}
         }
@@ -1528,6 +1535,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         self.assertTrue(config["mcp_include_descriptions"])
         self.assertEqual(config["models"], [config["model"]])
         self.assertEqual(config["fast_model"], config["model"])
+        self.assertEqual(config["brain_model"], config["model"])
         self.assertEqual(config["reasoning_effort"], "default")
         self.assertEqual(config["default_reasoning_effort"], "default")
         self.assertEqual(config["fast_reasoning_effort"], "off")
@@ -3467,6 +3475,7 @@ class WebSettingsTests(unittest.TestCase):
         config.update(name="Old assistant", prompt="Old prompt", model="custom-model")
         del config["models"]
         del config["fast_model"]
+        del config["brain_model"]
         del config["reasoning_effort"]
         del config["fast_reasoning_effort"]
         with tempfile.TemporaryDirectory() as directory:
@@ -3483,6 +3492,7 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loaded["model"], "custom-model")
                 self.assertEqual(loaded["models"], ["custom-model"])
                 self.assertEqual(loaded["fast_model"], "")
+                self.assertEqual(loaded["brain_model"], "")
                 self.assertEqual(loaded["reasoning_effort"], "default")
                 self.assertEqual(loaded["fast_reasoning_effort"], "off")
                 self.assertEqual(saved, loaded)
@@ -3492,6 +3502,33 @@ class WebSettingsTests(unittest.TestCase):
                 saved = json.loads(path.read_text())
                 self.assertEqual(saved["name"], loa_web.DEFAULT_NAME)
                 self.assertEqual(saved["prompt"], loa_web.DEFAULT_PROMPT)
+
+    def test_brain_recall_model_must_be_empty_or_saved(self):
+        config = loa_web.default_config()
+        config["brain_model"] = "not-saved"
+        with self.assertRaisesRegex(ValueError, "Brain recall model"):
+            loa_storage.save_config(config)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(config))
+            with (
+                patch.object(loa_storage, "config_file_path", return_value=path),
+                patch.object(loa_storage, "ensure_skills_directory"),
+            ):
+                with self.assertRaisesRegex(ValueError, "Brain recall model"):
+                    loa_storage.load_config()
+
+        state = loa_web.WebChatState(loa_web.default_config())
+        payload = deepcopy(state.config)
+        payload["brain_model"] = "not-saved"
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        handler._send_json = Mock()
+        with patch.object(loa_web, "save_config") as save:
+            with self.assertRaisesRegex(ValueError, "Brain recall model"):
+                handler._save_settings(payload)
+        save.assert_not_called()
 
     def test_saving_reuses_unchanged_mcp_connections_and_reloads_changes(self):
         for changed in (False, True):
@@ -3527,6 +3564,7 @@ class WebSettingsTests(unittest.TestCase):
         payload["model"] = "test-model"
         payload["models"] = ["test-model", "another-model"]
         payload["fast_model"] = "another-model"
+        payload["brain_model"] = "another-model"
         payload["reasoning_effort"] = "high"
         payload["fast_reasoning_effort"] = "medium"
         payload["menu_icons"] = True
@@ -3557,6 +3595,7 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loa_storage.load_config()["model_usage"], payload["model_usage"])
                 self.assertEqual(loa_storage.load_config()["models"], payload["models"])
                 self.assertEqual(loa_storage.load_config()["fast_model"], "another-model")
+                self.assertEqual(loa_storage.load_config()["brain_model"], "another-model")
                 self.assertEqual(loa_storage.load_config()["reasoning_effort"], "high")
                 self.assertEqual(loa_storage.load_config()["fast_reasoning_effort"], "medium")
                 self.assertEqual(loa_storage.load_config()["model_usage"]["test-model"]["temperature"], 1.4)
@@ -3573,6 +3612,7 @@ class WebSettingsTests(unittest.TestCase):
         self.assertTrue(saved["mcp_include_descriptions"])
         self.assertEqual(saved["models"], ["test-model", "another-model"])
         self.assertEqual(saved["fast_model"], "another-model")
+        self.assertEqual(saved["brain_model"], "another-model")
         self.assertEqual(saved["reasoning_effort"], "high")
         self.assertEqual(saved["fast_reasoning_effort"], "medium")
         self.assertEqual(state.reasoning_effort, "high")

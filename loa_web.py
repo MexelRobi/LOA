@@ -634,6 +634,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "model": state.config["model"],
                         "models": state.config["models"],
                         "fast_model": state.config.get("fast_model", ""),
+                        "brain_model": state.config.get("brain_model", ""),
                         "reasoning_effort": state.reasoning_effort,
                         "default_reasoning_effort": state.config.get(
                             "reasoning_effort", "default"
@@ -1145,6 +1146,14 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         fast_model = fast_model.strip()
         if fast_model and fast_model not in models:
             raise ValueError("Fast model must be one of the saved models.")
+        brain_model = payload.get(
+            "brain_model", state.config.get("brain_model", "")
+        )
+        if not isinstance(brain_model, str):
+            raise ValueError("Brain recall model must be text.")
+        brain_model = brain_model.strip()
+        if brain_model and brain_model not in models:
+            raise ValueError("Brain recall model must be one of the saved models.")
         host_value = payload.get("ollama_host")
         if host_value is not None and not isinstance(host_value, str):
             raise ValueError("Ollama host URL must be text.")
@@ -1197,6 +1206,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "model": model.strip(),
             "models": models,
             "fast_model": fast_model,
+            "brain_model": brain_model,
             "reasoning_effort": normalize_reasoning_effort(
                 payload.get(
                     "reasoning_effort",
@@ -1268,6 +1278,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "model": assistant_config["model"],
                 "models": assistant_config["models"],
                 "fast_model": assistant_config["fast_model"],
+                "brain_model": assistant_config["brain_model"],
                 "reasoning_effort": state.reasoning_effort,
                 "default_reasoning_effort": assistant_config["reasoning_effort"],
                 "fast_reasoning_effort": assistant_config["fast_reasoning_effort"],

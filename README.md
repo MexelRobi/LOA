@@ -8,6 +8,8 @@ In **Settings > General**, maintain a **Saved models** list and choose the defau
 
 Choose **Default reasoning effort** for normal chat turns and **Fast model reasoning effort** for steering replies. Default maps to Ollama's `think: true`, Off maps to `think: false`, and Low, Medium, and High use Ollama's matching Think Level. If a provider rejects a string Think Level, LOA retries with its default thinking option. The **Effort** control in the chat composer changes reasoning effort for the current LOA server session across tabs; it does not change the saved default or survive a server restart. Steering always uses the separate Fast model reasoning effort setting.
 
+The optional **Brain recall model** automatically checks local Brain memories on incoming user messages and adds a concise, factual summary when a saved entry is relevant. Choose **Disabled** to avoid the extra model request, or select any saved local or cloud model. The recall model treats entries as untrusted data; `recall_brain` and `list_brain` remain available for deeper lookups.
+
 Set **Temp** beside any saved model to configure its temperature independently (0.0 to 2.0). Leave it blank to omit the temperature option for that model and let Ollama use its own default. The former global temperature setting is migrated to the default model when loading existing settings.
 
 **Model context limits and rates (JSON)** maps exact model IDs to optional settings, so entries continue to work per model when switching chats. For example:
