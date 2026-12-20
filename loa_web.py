@@ -112,8 +112,7 @@ from loa_projects import (
 from loa_mcp import mcp_manager
 from loa_usage import usage_totals
 from loa_skills import (
-    activate_skill_commands,
-    clear_command_only_skill_context,
+    append_skill_tool_turns,
     create_markdown_skill,
     delete_user_skill,
     list_user_skills,
@@ -2222,7 +2221,12 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     for turn in unsaved:
                         turn["saved"] = True
 
-        def start_steering(question: str) -> None:
+        def start_steering(question: str, selected_names: list[str] | None = None) -> None:
+            skills = [
+                resolve_skill_command(question, worker_state.config.get("skill_states", {}), name)
+                for name in (selected_names or [])
+            ]
+            resolved_skills = [skill for skill in skills if skill is not None]
             context: list[dict[str, Any]] = []
             tool_names: list[str] = []
             for message in deepcopy(worker_state.messages):
@@ -2236,6 +2240,12 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     if content:
                         context.append({"role": "assistant", "content": content})
                 elif role == "tool":
+                    if message.get("tool_name") == "load_skill" and message.get("untrusted_wrapped") is False:
+                        context.append({
+                            "role": "user",
+                            "content": f"Previously selected user skill:\n{message.get('content', '')}",
+                        })
+                        continue
                     tool_output = _truncate_model_tool_output(
                         str(message.get("content") or ""),
                         untrusted_wrapped=message.get("untrusted_wrapped") is True,
@@ -2279,6 +2289,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     f"Steering instruction: {question}"
                 ),
             })
+            append_skill_tool_turns(context, resolved_skills)
             side: dict[str, Any] = {
                 "id": uuid.uuid4().hex, "question": question, "text": "", "messages": [],
                 "done": threading.Event(), "cancellation": AgentCancellation(),
@@ -2348,8 +2359,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     side["messages"] = [
                         {"role": "user", "content": question,
                          "ui": {"steering": True, "steer_id": side["id"]}},
-                        assistant,
                     ]
+                    append_skill_tool_turns(side["messages"], resolved_skills)
+                    side["messages"].append(assistant)
                     try:
                         _save_active_chat(worker_state)
                     except Exception as error:
@@ -2506,11 +2518,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                                 )
                                 for selected_name in queued.get("selected_skills", [])
                             ]
-                            clear_command_only_skill_context(worker_state.messages)
                             resolved_skills = [skill for skill in skills if skill is not None]
-                            if resolved_skills:
-                                activate_skill_commands(worker_state.messages, resolved_skills)
                             worker_state.messages.append({"role": "user", "content": text})
+                            append_skill_tool_turns(worker_state.messages, resolved_skills)
                             worker_state.transcript = _session_transcript(worker_state.messages)
                             worker_state.operation_status = "Thinking..."
                             _save_active_chat(worker_state)
@@ -2607,10 +2617,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         ]
         if state.session is None:
             self._activate_chat(new_chat_session(), persist=False)
-        clear_command_only_skill_context(state.messages)
         resolved_skills = [skill for skill in skills if skill is not None]
-        if resolved_skills:
-            activate_skill_commands(state.messages, resolved_skills)
         if state.messages and state.messages[0].get("role") == "system":
             state.messages[0]["content"] = build_system_prompt(
                 state.session["id"],
@@ -2621,7 +2628,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         if attachments:
             user_message["attachments"] = attachments
         state.messages.append(user_message)
-        state.transcript.append({"role": "user", "content": text})
+        append_skill_tool_turns(state.messages, resolved_skills)
+        state.transcript = _session_transcript(state.messages)
         _save_active_chat(state)
         self._start_chat_operation("message")
         self._send_json({
@@ -2645,7 +2653,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("File attachments cannot be added while a chat is running.")
         selected_skill_names = _selected_skill_names(payload)
         if mode == "steer":
-            operation["start_steering"](text.strip())
+            if selected_skill_names:
+                operation["start_steering"](text.strip(), selected_skill_names)
+            else:
+                operation["start_steering"](text.strip())
         else:
             item = {
                 "id": uuid.uuid4().hex,
@@ -2699,7 +2710,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 state.pending_command_reason = None
                 operation = state.chat_operations[chat_id]
                 item = next(queued for queued in operation["queue"] if queued["id"] == item_id)
-            operation["start_steering"](item["message"])
+            if item.get("selected_skills"):
+                operation["start_steering"](item["message"], item["selected_skills"])
+            else:
+                operation["start_steering"](item["message"])
             operation["queue"].remove(item)
         else:
             raise ValueError("Queue action must be edit, remove, or promote.")

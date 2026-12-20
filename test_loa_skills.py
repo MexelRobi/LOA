@@ -1,4 +1,3 @@
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -110,36 +109,7 @@ class SkillCommandTests(unittest.TestCase):
             )
         )
 
-    def test_skill_activation_replaces_previous_command_context(self) -> None:
-        messages = [
-            {"role": "system", "content": "base prompt"},
-            {
-                "role": "system",
-                "content": f"{loa_skills.SKILL_COMMAND_CONTEXT_MARKER}\nold",
-            },
-            {"role": "user", "content": "prior prompt"},
-        ]
-        skill = {
-            "name": "hardware.md",
-            "command": "/hw",
-            "arguments": "list",
-            "instructions": "List hardware.",
-        }
-
-        loa_skills.activate_skill_command(messages, skill)
-
-        contexts = [
-            message for message in messages
-            if str(message.get("content", "")).startswith(
-                loa_skills.SKILL_COMMAND_CONTEXT_MARKER
-            )
-        ]
-        self.assertEqual(len(contexts), 1)
-        self.assertIn("complete latest user message", contexts[0]["content"])
-        self.assertEqual(messages[0]["content"], "base prompt")
-        self.assertEqual(messages[1], contexts[0])
-
-    def test_multiple_explicit_skill_commands_activate_and_expire_together(self) -> None:
+    def test_multiple_explicit_skills_append_trusted_tool_turns(self) -> None:
         (self.skills_directory / "alpha.md").write_text(
             "Alpha instructions.", encoding="utf-8"
         )
@@ -153,67 +123,26 @@ class SkillCommandTests(unittest.TestCase):
             )
             for name in ("alpha.md", "beta.md")
         ]
-        messages = [{"role": "system", "content": "base"}]
-        loa_skills.activate_skill_commands(messages, skills)
-        contexts = [
-            message for message in messages
-            if str(message.get("content", "")).startswith(
-                loa_skills.SKILL_COMMAND_CONTEXT_MARKER
-            )
+        messages = [
+            {"role": "system", "content": "base"},
+            {"role": "user", "content": "Use /alpha and /beta"},
         ]
-        self.assertEqual(len(contexts), 2)
-        self.assertIn("Alpha instructions.", contexts[0]["content"])
-        self.assertIn("Beta instructions.", contexts[1]["content"])
-        loa_skills.clear_command_only_skill_context(messages)
-        self.assertEqual(messages, [{"role": "system", "content": "base"}])
-
-    def test_command_only_context_expires_at_new_turn_for_slash_and_load(self) -> None:
-        (self.skills_directory / "manual.md").write_text(
-            "One-turn instructions.", encoding="utf-8"
-        )
-        for activate, skill in (
-            (
-                loa_skills.activate_skill_command,
-                loa_skills.resolve_skill_command(
-                    "/manual now", {"manual.md": True}, "manual.md"
-                ),
-            ),
-            (loa_skills.activate_loaded_skill, loa_skills.load_markdown_skill("manual.md")),
+        loa_skills.append_skill_tool_turns(messages, skills)
+        for index, name, instructions in (
+            (2, "alpha.md", "Alpha instructions."),
+            (4, "beta.md", "Beta instructions."),
         ):
-            with self.subTest(activation=activate.__name__):
-                messages = [{"role": "system", "content": "base"}]
-                activate(messages, skill)
-                self.assertIn(loa_skills.SKILL_COMMAND_ONLY_MARKER, messages[1]["content"])
-                messages = json.loads(json.dumps(messages))
-                loa_skills.clear_command_only_skill_context(messages)
-                self.assertEqual(messages, [{"role": "system", "content": "base"}])
-
-        self.assertTrue(loa_skills.list_user_skills({"manual.md": True})[0]["command_only"])
-
-    def test_legacy_command_only_contexts_expire(self) -> None:
-        (self.skills_directory / "manual.md").write_text(
-            "One-turn instructions.", encoding="utf-8"
-        )
-        for description in (
-            "The user explicitly invoked the manual.md skill using /manual.",
-            "The manual.md skill was explicitly loaded using load_skill.",
-        ):
-            messages = [{"role": "system", "content":
-                f"{loa_skills.SKILL_COMMAND_CONTEXT_MARKER}\n{description}\nInstructions"}]
-            loa_skills.clear_command_only_skill_context(messages)
-            self.assertEqual(messages, [])
-
-    def test_missing_legacy_skill_context_fails_closed_and_logs(self) -> None:
-        for description in (
-            "The user explicitly invoked the missing.md skill using /missing.",
-            "The missing.md skill was explicitly loaded using load_skill.",
-        ):
-            messages = [{"role": "system", "content":
-                f"{loa_skills.SKILL_COMMAND_CONTEXT_MARKER}\n{description}\nInstructions"}]
-            with self.assertLogs("loa_skills", level="WARNING") as logs:
-                loa_skills.clear_command_only_skill_context(messages)
-            self.assertEqual(messages, [])
-            self.assertIn("missing.md", logs.output[0])
+            self.assertEqual(messages[index], {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"function": {"name": "load_skill", "arguments": {"name": name}}}],
+            })
+            result = messages[index + 1]
+            self.assertEqual(result["content"], f"Loaded Markdown skill {name}.\n\nSkill instructions:\n{instructions}")
+            self.assertEqual(result["tool_name"], "load_skill")
+            self.assertIs(result["untrusted_wrapped"], False)
+            self.assertIn(instructions, result["ui"]["details"])
+        loa_agent._normalize_tool_history(messages)
+        self.assertNotIn("UNTRUSTED_TOOL_OUTPUT", str(messages))
 
     def test_disabled_python_skill_requires_enabling(self) -> None:
         (self.skills_directory / "local_tool.py").write_text(
@@ -239,7 +168,6 @@ class SkillCommandTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Enable the skill"):
             loa_skills.resolve_skill_command("/disabled", states, "disabled.md")
         messages = [{"role": "system", "content": "base"}]
-        loa_skills.activate_loaded_skill(messages, loa_skills.load_markdown_skill("disabled.md"))
         config = loa_config.default_config()
         config["skill_states"] = states
         client = Mock()
@@ -323,17 +251,19 @@ class SkillCommandTests(unittest.TestCase):
             self.assertIn("manual.md (md; command: /manual)", automatic_messages[0]["content"])
             self.assertIn("automatic.md (md; command: /automatic)", automatic_messages[0]["content"])
 
-            loa_skills.activate_skill_command(
-                messages,
-                loa_skills.resolve_skill_command(
-                    "/manual now", config["skill_states"], "manual.md"
-                ),
-            )
             messages.append({"role": "user", "content": "/manual now"})
+            loa_skills.append_skill_tool_turns(
+                messages,
+                [loa_skills.resolve_skill_command(
+                    "/manual now", config["skill_states"], "manual.md"
+                )],
+            )
             loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
             explicit_messages = client.chat.call_args.kwargs["messages"]
             self.assertNotIn("Manual-only directions.", explicit_messages[0]["content"])
-            self.assertIn("Manual-only directions.", explicit_messages[1]["content"])
+            self.assertEqual(explicit_messages[-1]["role"], "tool")
+            self.assertIn("Manual-only directions.", explicit_messages[-1]["content"])
+            self.assertNotIn("UNTRUSTED_TOOL_OUTPUT", explicit_messages[-1]["content"])
 
     def test_load_skill_tool_explicitly_activates_named_markdown(self) -> None:
         (self.skills_directory / "manual.md").write_text(
@@ -360,10 +290,12 @@ class SkillCommandTests(unittest.TestCase):
                     patch("loa_agent.ollama.Client", return_value=client),
                     patch("loa_storage.build_chat_catalog", return_value=""),
                     patch("loa_brain.about_me_context", return_value=""),
+                    patch("loa_agent.wrap_untrusted_tool_output") as wrap,
                 ):
                     result = loa_agent.get_assistant_reply(
                         config, [{"role": "user", "content": f"Load {name}"}],
                     )
+                wrap.assert_not_called()
                 first_request = client.chat.call_args_list[0].kwargs["messages"]
                 second_request = client.chat.call_args_list[1].kwargs["messages"]
                 self.assertNotIn("Manual-only directions.", str(first_request))
@@ -377,12 +309,16 @@ class SkillCommandTests(unittest.TestCase):
                 self.assertEqual(second_request[tool_index - 1]["role"], "assistant")
                 self.assertEqual(second_request[tool_index]["role"], "tool")
                 self.assertIn("Manual-only directions.", second_request[tool_index]["content"])
+                self.assertNotIn("UNTRUSTED_TOOL_OUTPUT", second_request[tool_index]["content"])
                 self.assertEqual(result["text"], "Done.")
                 tool_result = next(
                     message for message in result["history"]
                     if message.get("tool_name") == "load_skill"
                 )
                 self.assertIn("Manual-only directions.", tool_result["content"])
+                self.assertIs(tool_result["untrusted_wrapped"], False)
+                loa_agent._normalize_tool_history(result["history"])
+                self.assertEqual(tool_result["content"], second_request[tool_index]["content"])
         self.assertIn("load_skill", loa_agent.BASE_SUPPORTED_TOOL_NAMES)
         self.assertIn(
             "load_skill", [tool["function"]["name"] for tool in loa_agent.BASE_TOOLS]
@@ -396,6 +332,15 @@ class SkillCommandTests(unittest.TestCase):
             "relevant enabled Markdown skill",
             load_skill_tool["function"]["description"],
         )
+
+    def test_long_loaded_skill_reaches_model_without_truncation(self) -> None:
+        instructions = "x" * (loa_agent.MAX_MODEL_TOOL_OUTPUT_CHARS + 100)
+        (self.skills_directory / "long.md").write_text(instructions, encoding="utf-8")
+        messages = [{"role": "user", "content": "Use the skill"}]
+        loa_skills.append_skill_tool_turns(
+            messages, [loa_skills.load_markdown_skill("long.md")]
+        )
+        self.assertEqual(loa_agent._model_history(messages)[-1]["content"], messages[-1]["content"])
 
     def test_load_skill_rejects_paths_python_missing_and_symlinks(self) -> None:
         (self.skills_directory / "unsafe.py").write_text(
@@ -426,10 +371,7 @@ class SkillCommandTests(unittest.TestCase):
                  {"role": "tool", "content": "suspicious", "untrusted_wrapped": True,
                   "security_tainted": True}],
             )
-        self.assertFalse(any(
-            str(message.get("content", "")).startswith(loa_skills.SKILL_COMMAND_CONTEXT_MARKER)
-            for message in result["history"]
-        ))
+        self.assertNotIn("Manual-only directions.", str(result["history"]))
         tool_result = next(item for item in result["history"] if item.get("tool_name") == "load_skill")
         self.assertIn("Cannot load a skill after suspicious external data", tool_result["content"])
 

@@ -3,6 +3,7 @@
 import json
 import base64
 from copy import deepcopy
+from datetime import datetime
 import io
 from itertools import count
 import logging
@@ -53,9 +54,10 @@ from loa_cron import (
 from loa_mcp import compact_parameter_schema, is_sensitive_path, mcp_manager
 from loa_usage import ollama_context_limit, record_usage
 from loa_skills import (
-    SKILL_COMMAND_CONTEXT_MARKER,
+    format_loaded_skill,
     load_markdown_skill,
     load_python_skill_tools,
+    skill_tool_display,
 )
 from loa_storage import (
     chat_attachments_directory_path,
@@ -814,6 +816,7 @@ def _normalize_tool_history(history: list[ChatMessage]) -> None:
     for message in history:
         if (
             message.get("role") != "tool"
+            or message.get("tool_name") == "load_skill"
             or message.get("untrusted_wrapped") is True
             or str(message.get("content") or "").startswith(
                 "This action has not been run."
@@ -1301,21 +1304,32 @@ def _model_history(
     compact: bool = True,
 ) -> list[ChatMessage]:
     """Prepare model history, applying normal chat bounds outside scheduled jobs."""
-    if scheduled:
-        return [_model_message(message) for message in messages]
-    if not isinstance(threshold_tokens, int) or isinstance(threshold_tokens, bool) or threshold_tokens < 0:
-        raise ValueError("Context compaction threshold must be a non-negative integer.")
-    limit = (threshold_tokens or DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS) * 4
+    last_user = next(
+        (message for message in reversed(messages) if message.get("role") == "user"),
+        None,
+    )
+    timestamp = datetime.now().astimezone().isoformat(timespec="minutes")
 
     def render(message: ChatMessage) -> ChatMessage:
         model_message = _model_message(message)
-        if message.get("role") == "tool":
+        if message is last_user:
+            model_message["content"] = (
+                f"{model_message.get('content') or ''}\n\n"
+                f"[Current local date and time: {timestamp}]"
+            )
+        if not scheduled and message.get("role") == "tool" and message.get("tool_name") != "load_skill":
             content = str(model_message.get("content") or "")
             model_message["content"] = _truncate_model_tool_output(
                 content,
                 untrusted_wrapped=message.get("untrusted_wrapped") is True,
             )
         return model_message
+
+    if scheduled:
+        return [render(message) for message in messages]
+    if not isinstance(threshold_tokens, int) or isinstance(threshold_tokens, bool) or threshold_tokens < 0:
+        raise ValueError("Context compaction threshold must be a non-negative integer.")
+    limit = (threshold_tokens or DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS) * 4
 
     def size(message: ChatMessage) -> int:
         return len(json.dumps(message, ensure_ascii=False)) + 2
@@ -1359,7 +1373,7 @@ def _model_history(
             turn = conversation[starts[index]:starts[index + 1]]
             if fixed_size + current_size + sum(
                 min(len(str(message.get("content") or "")), MAX_MODEL_TOOL_OUTPUT_CHARS)
-                if message.get("role") == "tool"
+                if message.get("role") == "tool" and message.get("tool_name") != "load_skill"
                 else len(str(message.get("content") or ""))
                 for message in turn
             ) > limit:
@@ -1429,12 +1443,6 @@ def _request_assistant_message(
     on_thinking: Callable[[str], None] | None = None,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
-    from loa_skills import enabled_skill_context
-
-    filtered_messages = [
-        message for message in messages
-        if enabled_skill_context(message, config.get("skill_states", {}))
-    ]
     native_tools = _compact_tools(TOOLS if tools_override is None else tools_override)
     usage_settings = config.get("model_usage", {})
     model_usage_settings = usage_settings.get(config["model"], {})
@@ -1473,7 +1481,7 @@ def _request_assistant_message(
     def prepare_messages(
         *, compact_tools: bool, fallback: bool, include_tools: bool,
     ) -> list[ChatMessage]:
-        history = list(filtered_messages)
+        history = list(messages)
         system_message = {
             "role": "system",
             "content": build_system_prompt(
@@ -1487,7 +1495,6 @@ def _request_assistant_message(
             (
                 index for index, message in enumerate(history)
                 if message.get("role") == "system"
-                and not str(message.get("content", "")).startswith(SKILL_COMMAND_CONTEXT_MARKER)
             ),
             None,
         )
@@ -2571,14 +2578,14 @@ def _append_tool_result(
     content: str,
     display: ChatMessage | None = None,
     *,
-    untrusted_wrapped: bool = False,
+    untrusted_wrapped: bool | None = None,
     security_tainted: bool = False,
 ) -> None:
     message: ChatMessage = {"role": "tool", "tool_name": name, "content": content}
     if display is not None:
         message["ui"] = display
-    if untrusted_wrapped:
-        message["untrusted_wrapped"] = True
+    if untrusted_wrapped is not None:
+        message["untrusted_wrapped"] = untrusted_wrapped
     if security_tainted:
         message["security_tainted"] = True
     history.append(message)
@@ -3049,20 +3056,17 @@ def get_assistant_reply(
                         if not isinstance(skill_name, str) or not config.get("skill_states", {}).get(skill_name, False):
                             raise ValueError("Skill is not enabled.")
                         skill = load_markdown_skill(skill_name)
-                        result = (
-                            f"Loaded Markdown skill {skill['name']}.\n\n"
-                            f"Skill instructions:\n{skill['instructions'] or '(No additional instructions.)'}"
+                        result = format_loaded_skill(skill)
+                        display = skill_tool_display(skill_name, result)
+                        tasks.append({"label": display["summary"], "details": display["details"]})
+                        _append_tool_result(
+                            history, name, result, display, untrusted_wrapped=False,
                         )
                     except (OSError, RuntimeError, ValueError) as error:
                         result = f"Error: {error}"
-                    _append_readonly_task(
-                        history,
-                        tasks,
-                        name,
-                        arguments,
-                        f"Load skill: {skill_name}",
-                        result,
-                    )
+                        _append_readonly_task(
+                            history, tasks, name, arguments, f"Load skill: {skill_name}", result,
+                        )
                 elif name == "inspect_shell_session":
                     from loa_shell import inspect_shell_session
 

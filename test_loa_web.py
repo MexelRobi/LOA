@@ -1790,6 +1790,64 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         )
         self.assertEqual(finished["transcript"][-1]["content"], "Queued task complete.")
 
+    def test_selected_skills_are_tool_turns_for_queued_and_steered_messages(self):
+        started = threading.Event()
+        observed = []
+        steering_context = []
+        calls = 0
+
+        def resolve(_text, _states, name):
+            return {"name": name, "instructions": f"Instructions for {name}."}
+
+        def reply(_config, messages, **kwargs):
+            nonlocal calls
+            calls += 1
+            history = deepcopy(messages)
+            if calls == 1:
+                started.set()
+                self.assertTrue(self.release.wait(3))
+                kwargs["on_step_boundary"](history, "before_llm")
+            observed.append(deepcopy(history))
+            history.append({"role": "assistant", "content": "Done."})
+            return {
+                "history": history, "text": "Done.", "sources": [], "action": None,
+                "command": None, "command_reason": None, "tasks": [],
+            }
+
+        def steer(_config, context, **_kwargs):
+            steering_context.extend(deepcopy(context))
+            return {"content": "Understood."}
+
+        with (
+            patch.object(loa_web, "resolve_skill_command", side_effect=resolve),
+            patch.object(loa_web, "get_assistant_reply", side_effect=reply),
+            patch.object(loa_web, "get_steering_reply", side_effect=steer),
+        ):
+            chat_id = self.request("/api/chat", {"message": "Start"})[1]["chat_id"]
+            self.assertTrue(started.wait(2))
+            self.assertEqual(self.request("/api/chat", {
+                "chat_id": chat_id, "message": "/steer", "mode": "steer",
+                "selected_skills": ["steer.md"],
+            })[0], 200)
+            self.assertTrue(self.state.chat_operations[chat_id]["steering_turns"][-1]["done"].wait(2))
+            self.assertEqual(self.request("/api/chat", {
+                "chat_id": chat_id, "message": "/queued", "mode": "queue",
+                "selected_skills": ["queued.md"],
+            })[0], 200)
+            self.release.set()
+            self.wait_finished(chat_id)
+
+        self.assertEqual([m["role"] for m in steering_context[-3:]], ["user", "assistant", "tool"])
+        self.assertIn("Instructions for steer.md.", steering_context[-1]["content"])
+        self.assertIs(steering_context[-1]["untrusted_wrapped"], False)
+        history = observed[-1]
+        for text, name in (("/steer", "steer.md"), ("/queued", "queued.md")):
+            index = next(i for i, message in enumerate(history) if message.get("content") == text)
+            self.assertEqual([m["role"] for m in history[index:index + 3]], ["user", "assistant", "tool"])
+            self.assertEqual(history[index + 1]["tool_calls"][0]["function"]["arguments"], {"name": name})
+            self.assertIn(f"Instructions for {name}.", history[index + 2]["content"])
+            self.assertIs(history[index + 2]["untrusted_wrapped"], False)
+
     def test_queue_can_be_edited_and_removed_while_approval_is_pending(self):
         started = threading.Event()
         action = {"type": "shell_command", "tool_name": "propose_shell_command",

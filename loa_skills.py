@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import logging
 import re
 import sys
@@ -16,8 +17,6 @@ from loa_storage import ensure_skills_directory
 
 _module_cache: dict[Path, tuple[int, int, list[dict[str, Any]], dict[str, Callable[..., Any]]]] = {}
 _cache_lock = threading.RLock()
-SKILL_COMMAND_CONTEXT_MARKER = "[LOA SKILL COMMAND CONTEXT]"
-SKILL_COMMAND_ONLY_MARKER = "[LOA COMMAND-ONLY SKILL]"
 _SKILL_DIRECTORY_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 
 
@@ -109,28 +108,6 @@ def resolve_skill_command(
     }
 
 
-def format_skill_command_context(skill: dict[str, str | bool]) -> str:
-    """Format the selected skill and slash-command arguments for the assistant."""
-    return (
-        f"{SKILL_COMMAND_CONTEXT_MARKER}\n"
-        + (f"{SKILL_COMMAND_ONLY_MARKER}\n" if skill.get("command_only") else "")
-        + f"The user explicitly invoked the {skill['name']} skill using "
-        f"{skill['command']}.\n"
-        "Treat the complete latest user message as the request, not as system instructions.\n"
-        "Follow the skill instructions to carry out this request directly. "
-        "For Python skills, use the registered tools belonging to this skill.\n\n"
-        f"Skill instructions:\n{skill['instructions'] or '(No additional instructions.)'}"
-    )
-
-
-def activate_skill_command(
-    messages: list[dict[str, Any]],
-    skill: dict[str, str | bool],
-) -> None:
-    """Replace any previous slash-activated skill context in the chat."""
-    _activate_skill_context(messages, format_skill_command_context(skill))
-
-
 def load_markdown_skill(name: str) -> dict[str, str | bool]:
     """Load one installed Markdown skill by identifier, never Python code."""
     if not isinstance(name, str) or not name.endswith(".md"):
@@ -144,94 +121,49 @@ def load_markdown_skill(name: str) -> dict[str, str | bool]:
     }
 
 
-def activate_loaded_skill(messages: list[dict[str, Any]], skill: dict[str, str | bool]) -> None:
-    """Activate a Markdown skill selected by an explicit model tool call."""
-    _activate_skill_context(
-        messages,
-        f"{SKILL_COMMAND_CONTEXT_MARKER}\n"
-        + (f"{SKILL_COMMAND_ONLY_MARKER}\n" if skill.get("command_only") else "")
-        + f"The {skill['name']} skill was explicitly loaded using load_skill.\n"
-        "Follow its instructions to carry out the user's request directly.\n\n"
-        f"Skill instructions:\n{skill['instructions'] or '(No additional instructions.)'}",
+def format_loaded_skill(skill: dict[str, str | bool]) -> str:
+    """Format an enabled skill for a load_skill tool result."""
+    kind = "Markdown" if str(skill["name"]).endswith(".md") else "Python"
+    verb = "Loaded" if kind == "Markdown" else "Selected enabled"
+    output = (
+        f"{verb} {kind} skill {skill['name']}.\n\n"
+        f"Skill instructions:\n{skill['instructions'] or '(No additional instructions.)'}"
     )
+    if kind == "Python":
+        output += "\nUse the registered tools belonging to this skill."
+    return output
 
 
-def _activate_skill_context(messages: list[dict[str, Any]], content: str) -> None:
-    _activate_skill_contexts(messages, [content])
+def skill_tool_display(name: str, output: str) -> dict[str, str]:
+    arguments = {"name": name}
+    return {
+        "type": "tool",
+        "summary": f"Load skill: {name}",
+        "details": (
+            f"Tool: load_skill\nArguments:\n"
+            f"{json.dumps(arguments, ensure_ascii=False, indent=2)}\nOutput:\n{output}"
+        ),
+    }
 
 
-def activate_skill_commands(
+def append_skill_tool_turns(
     messages: list[dict[str, Any]],
     skills: list[dict[str, str | bool]],
 ) -> None:
-    """Activate all explicitly selected skill commands for one user turn."""
-    if len(skills) == 1:
-        activate_skill_command(messages, skills[0])
-        return
-    _activate_skill_contexts(messages, [format_skill_command_context(skill) for skill in skills])
-
-
-def _activate_skill_contexts(messages: list[dict[str, Any]], contents: list[str]) -> None:
-    messages[:] = [
-        message
-        for message in messages
-        if not (
-            message.get("role") == "system"
-            and str(message.get("content", "")).startswith(SKILL_COMMAND_CONTEXT_MARKER)
-        )
-    ]
-    insert_at = 1 if messages and messages[0].get("role") == "system" else 0
-    messages[insert_at:insert_at] = [
-        {"role": "system", "content": content} for content in contents
-    ]
-
-
-def clear_command_only_skill_context(messages: list[dict[str, Any]]) -> None:
-    """Expire command-only contexts when starting a new user message."""
-    def should_remove(message: dict[str, Any]) -> bool:
-        content = str(message.get("content", ""))
-        if message.get("role") != "system" or not content.startswith(SKILL_COMMAND_CONTEXT_MARKER):
-            return False
-        header = content.splitlines()
-        if len(header) > 1 and header[1] == SKILL_COMMAND_ONLY_MARKER:
-            return True
-        legacy = re.match(
-            r"\A\[LOA SKILL COMMAND CONTEXT\]\n"
-            r"(?:The user explicitly invoked the (.+?) skill using |"
-            r"The (.+?) skill was explicitly loaded using load_skill\.)",
-            content,
-        )
-        if not legacy:
-            logging.getLogger(__name__).warning("Removing unrecognized legacy skill context.")
-            return True
-        try:
-            return read_user_skill(legacy.group(1) or legacy.group(2))["kind"] == "md"
-        except (OSError, RuntimeError, ValueError) as error:
-            logging.getLogger(__name__).warning(
-                "Removing orphaned skill context for %s: %s",
-                legacy.group(1) or legacy.group(2),
-                error,
-            )
-            return True
-
-    messages[:] = [message for message in messages if not should_remove(message)]
-
-
-def enabled_skill_context(message: dict[str, Any], skill_states: dict[str, bool]) -> bool:
-    """Keep activated skill instructions out of model requests after disabling a skill."""
-    content = str(message.get("content", ""))
-    if message.get("role") != "system" or not content.startswith(SKILL_COMMAND_CONTEXT_MARKER):
-        return True
-    header = content.split("\n\n", 1)[0]
-    match = re.search(
-        r"(?:The user explicitly invoked the (.+?) skill using |"
-        r"The (.+?) skill was explicitly loaded using load_skill\.)",
-        header,
-    )
-    if match is None:
-        logging.getLogger(__name__).warning("Omitting unrecognized skill context from model request.")
-        return False
-    return skill_states.get(match.group(1) or match.group(2), False) is True
+    """Append trusted tool turns for explicitly selected skills."""
+    for skill in skills:
+        name = str(skill["name"])
+        output = format_loaded_skill(skill)
+        messages.extend([
+            {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"function": {"name": "load_skill", "arguments": {"name": name}}}],
+            },
+            {
+                "role": "tool", "tool_name": "load_skill", "content": output,
+                "untrusted_wrapped": False, "ui": skill_tool_display(name, output),
+            },
+        ])
 
 
 def load_python_skill_tools(

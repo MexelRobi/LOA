@@ -5,13 +5,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import loa_agent
-import loa_skills
 import loa_storage
 import loa_web
 
 
 class WebSkillTurnTests(unittest.TestCase):
-    def test_new_messages_clear_command_only_but_approval_keeps_it(self):
+    def test_explicit_selection_adds_trusted_tool_turn_and_preserves_history(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "manual.md"
             path.write_text(
@@ -49,24 +48,32 @@ class WebSkillTurnTests(unittest.TestCase):
                     "message": "Please do this /manual go",
                     "selected_skills": ["manual.md"],
                 })
-                self.assertIn("One-turn instructions.", state.messages[1]["content"])
+                self.assertEqual([message["role"] for message in state.messages[-3:]],
+                                 ["user", "assistant", "tool"])
+                skill_turn = state.messages[-1]
+                self.assertEqual(state.messages[-2]["tool_calls"][0]["function"], {
+                    "name": "load_skill", "arguments": {"name": "manual.md"},
+                })
+                self.assertEqual(
+                    skill_turn["content"],
+                    "Loaded Markdown skill manual.md.\n\nSkill instructions:\nOne-turn instructions.",
+                )
+                self.assertIs(skill_turn["untrusted_wrapped"], False)
+                self.assertEqual(skill_turn["ui"]["summary"], "Load skill: manual.md")
+                self.assertNotIn("UNTRUSTED_TOOL_OUTPUT", skill_turn["content"])
                 handler._run_approved_action(
                     {"type": "shell_command", "tool_name": "propose_shell_command"},
                     loa_agent.AgentCancellation(),
                 )
-                self.assertIn("One-turn instructions.", state.messages[1]["content"])
+                self.assertIn(skill_turn, state.messages)
                 handler._send_message({
                     "message": "test /manual again",
                     "selected_skills": ["manual.md"],
                 })
-                self.assertIn("One-turn instructions.", state.messages[1]["content"])
+                self.assertEqual(state.messages[-1]["content"], skill_turn["content"])
                 handler._send_message({"message": "Ordinary follow-up"})
-                self.assertNotIn("One-turn instructions.", str(state.messages))
-                loa_skills.activate_loaded_skill(
-                    state.messages, loa_skills.load_markdown_skill("manual.md")
-                )
-                handler._send_message({"message": "Another ordinary follow-up"})
-                self.assertNotIn("One-turn instructions.", str(state.messages))
+                self.assertEqual(state.messages[-1]["content"], "Ordinary follow-up")
+                self.assertEqual(sum(m.get("tool_name") == "load_skill" for m in state.messages), 2)
 
 
 if __name__ == "__main__":
