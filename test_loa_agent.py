@@ -387,7 +387,11 @@ class RuntimeContextTests(unittest.TestCase):
             "state-changing MCP calls, scheduled-job creation/change/run, or other external actions.",
             prompt,
         )
-        self.assertIn("overwrite (default) replaces the whole file; append adds to the end.", prompt)
+        self.assertIn(
+            "create (default) creates a new file and never replaces an existing one; "
+            "append adds to the end.",
+            prompt,
+        )
         self.assertIn("replace with exact old_text/new_text or patch with a Unified Diff.", prompt)
         self.assertIn("chat vectorization is user-initiated.", prompt)
         self.assertIn("Never use shell, SQL, or echo commands to change Brain data.", prompt)
@@ -1314,8 +1318,8 @@ class StreamingChatTests(unittest.TestCase):
             {"role": "user", "content": "Use the blue theme."},
             {"role": "assistant", "content": "I chose the blue theme."},
             {"role": "user", "content": "Create the file."},
-            {"role": "tool", "content": "File overwrite completed: /tmp/example.txt",
-             "ui": {"type": "action", "summary": "Updated file: overwrite /tmp/example.txt"}},
+            {"role": "tool", "content": "File create completed: /tmp/example.txt",
+             "ui": {"type": "action", "summary": "Created file: create /tmp/example.txt"}},
             {"role": "assistant", "content": "Created /tmp/example.txt."},
             {"role": "user", "content": "x" * (loa_config.DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS * 4)},
             {"role": "user", "content": "What did you create?"},
@@ -1323,7 +1327,7 @@ class StreamingChatTests(unittest.TestCase):
         result = loa_agent._model_history(messages)
         summary = result[0]["content"]
         self.assertIn("blue theme", summary)
-        self.assertIn("Updated file: overwrite /tmp/example.txt", summary)
+        self.assertIn("Created file: create /tmp/example.txt", summary)
         self.assertIn("Created /tmp/example.txt", summary)
         self.assertGreaterEqual(summary.count("\n- "), 3)
         self.assertLessEqual(summary.count("\n- "), 5)
@@ -1338,7 +1342,7 @@ class StreamingChatTests(unittest.TestCase):
             {"role": "user", "content": "What happened earlier?"},
         ]
         later_summary = loa_agent._model_history(later)[0]["content"]
-        self.assertIn("Updated file: overwrite /tmp/example.txt", later_summary)
+        self.assertIn("Created file: create /tmp/example.txt", later_summary)
         self.assertIn("saved the configuration", later_summary)
 
     def test_request_uses_configured_threshold_and_default_for_zero(self):
@@ -1633,19 +1637,24 @@ class StreamingChatTests(unittest.TestCase):
         self.assertEqual([m["ui"]["thinking"] for m in assistants], ["Search first", "Summarize"])
         self.assertNotIn("ui", loa_agent._model_message(assistants[0]))
 
-    def test_compact_file_tool_explains_complete_overwrite_and_append(self):
+    def test_compact_file_tool_explains_create_without_replacing_and_append(self):
         tool = next(
             item["function"] for item in loa_agent._compact_tools(loa_agent.BASE_TOOLS)
             if item["function"]["name"] == "edit_or_write_file"
         )
-        self.assertIn("replaces the entire file", tool["description"])
+        tool_names = {
+            item["function"]["name"] for item in loa_agent.BASE_TOOLS
+        }
+        self.assertTrue({"rename_file", "delete_file"}.issubset(tool_names))
+        self.assertIn("without replacing", tool["description"])
+        self.assertNotIn("overwrite", tool["description"])
         self.assertIn("Unified Diff", tool["description"])
         self.assertIn("unique", tool["description"])
-        self.assertIn("default", tool["parameters"]["properties"]["mode"]["description"])
+        self.assertIn("create default", tool["parameters"]["properties"]["mode"]["description"])
         self.assertEqual(tool["parameters"]["required"], ["path"])
         self.assertEqual(
             tool["parameters"]["properties"]["mode"]["enum"],
-            ["overwrite", "append", "patch", "replace"],
+            ["create", "append", "patch", "replace"],
         )
         self.assertIn("Unified Diff", tool["parameters"]["properties"]["content"]["description"])
 
@@ -1755,6 +1764,203 @@ class BrainRecallTests(unittest.TestCase):
 
 
 class FileWriteModesTests(unittest.TestCase):
+    def test_create_mode_creates_new_file_without_overwriting_existing_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "nested" / "example.txt"
+            action = loa_agent._file_write_action({
+                "path": str(path),
+                "content": "created\n",
+            })
+
+            result = loa_agent.execute_approved_action(action)
+
+            self.assertEqual(path.read_text(encoding="utf-8"), "created\n")
+            self.assertIn("File create completed", result)
+
+    def test_create_mode_rejects_existing_file_and_late_conflict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("keep\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                loa_agent._file_write_action({
+                    "path": str(path),
+                    "content": "replace\n",
+                })
+
+            path.unlink()
+            action = loa_agent._file_write_action({
+                "path": str(path),
+                "content": "proposed\n",
+            })
+            path.write_text("keep\n", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                loa_agent.execute_approved_action(action)
+            self.assertEqual(path.read_text(encoding="utf-8"), "keep\n")
+
+    def test_overwrite_mode_is_rejected_by_proposal_and_executor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "example.txt"
+            path.write_text("keep\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "File mode"):
+                loa_agent._file_write_action({
+                    "path": str(path),
+                    "mode": "overwrite",
+                    "content": "replace\n",
+                })
+            with self.assertRaisesRegex(ValueError, "File mode"):
+                loa_agent.execute_approved_action({
+                    "type": "file_write",
+                    "path": str(path),
+                    "mode": "overwrite",
+                    "content": "replace\n",
+                })
+            self.assertEqual(path.read_text(encoding="utf-8"), "keep\n")
+
+    def test_rename_file_moves_regular_file_and_preserves_existing_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "before.txt"
+            destination = Path(directory) / "after.txt"
+            source.write_text("original\n", encoding="utf-8")
+            action = loa_agent._rename_file_action({
+                "path": str(source),
+                "new_path": str(destination),
+                "reason": "Use the requested filename.",
+            })
+
+            public = loa_agent.public_action(action)
+            self.assertNotIn("file_identity", public)
+            self.assertIn(str(destination), loa_agent.action_details(action))
+            result = loa_agent.execute_approved_action(action)
+
+            self.assertFalse(source.exists())
+            self.assertEqual(destination.read_text(encoding="utf-8"), "original\n")
+            self.assertIn("File renamed", result)
+
+    def test_rename_file_pending_action_can_be_restored_for_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "before.txt"
+            source.write_text("original\n", encoding="utf-8")
+            arguments = {
+                "path": str(source),
+                "new_path": str(Path(directory) / "after.txt"),
+                "reason": "Use the requested filename.",
+            }
+            restored = loa_agent.restore_pending_action([{
+                "role": "assistant",
+                "tool_calls": [{
+                    "function": {"name": "rename_file", "arguments": arguments},
+                }],
+            }])
+
+            self.assertEqual(restored["type"], "file_rename")
+            self.assertEqual(restored["new_path"], arguments["new_path"])
+
+    def test_rename_and_delete_tool_calls_return_approval_actions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "file.txt"
+            path.write_text("content\n", encoding="utf-8")
+            for name, arguments, expected_type in (
+                (
+                    "rename_file",
+                    {
+                        "path": str(path),
+                        "new_path": str(Path(directory) / "renamed.txt"),
+                        "reason": "Use the requested filename.",
+                    },
+                    "file_rename",
+                ),
+                (
+                    "delete_file",
+                    {
+                        "path": str(path),
+                        "reason": "The user requested deletion.",
+                    },
+                    "file_delete",
+                ),
+            ):
+                with self.subTest(name=name):
+                    call = {"function": {"name": name, "arguments": arguments}}
+                    with (
+                        patch("loa_agent.configure_runtime_tools"),
+                        patch("loa_agent.ollama.Client", return_value=Mock()),
+                        patch("loa_agent.build_system_prompt", return_value="system"),
+                        patch(
+                            "loa_agent._request_assistant_message",
+                            return_value=(
+                                {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [call],
+                                },
+                                True,
+                            ),
+                        ),
+                    ):
+                        reply = loa_agent.get_assistant_reply(
+                            loa_config.default_config(),
+                            [{"role": "user", "content": f"Use {name}."}],
+                        )
+
+                    self.assertEqual(reply["action"]["type"], expected_type)
+
+    def test_rename_file_rejects_existing_destination_and_approval_race(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "before.txt"
+            destination = Path(directory) / "after.txt"
+            source.write_text("source\n", encoding="utf-8")
+            destination.write_text("keep\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "destination already exists"):
+                loa_agent._rename_file_action({
+                    "path": str(source),
+                    "new_path": str(destination),
+                    "reason": "Move the file.",
+                })
+
+            destination.unlink()
+            action = loa_agent._rename_file_action({
+                "path": str(source),
+                "new_path": str(destination),
+                "reason": "Move the file.",
+            })
+            destination.write_text("keep\n", encoding="utf-8")
+            with self.assertRaisesRegex(FileExistsError, "destination already exists"):
+                loa_agent.execute_approved_action(action)
+            self.assertEqual(source.read_text(encoding="utf-8"), "source\n")
+            self.assertEqual(destination.read_text(encoding="utf-8"), "keep\n")
+
+    def test_delete_file_requires_approval_and_deletes_only_regular_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "remove.txt"
+            path.write_text("remove me\n", encoding="utf-8")
+            action = loa_agent._delete_file_action({
+                "path": str(path),
+                "reason": "The user requested deletion.",
+            })
+
+            self.assertEqual(action["type"], "file_delete")
+            self.assertIn(str(path), loa_agent.public_action(action)["preview"])
+            self.assertIn("Delete file:", loa_agent.action_details(action))
+            path.write_text("changed while awaiting approval\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "changed after approval"):
+                loa_agent.execute_approved_action(action)
+
+            action = loa_agent._delete_file_action({
+                "path": str(path),
+                "reason": "The user requested deletion.",
+            })
+            result = loa_agent.execute_approved_action(action)
+
+            self.assertFalse(path.exists())
+            self.assertIn("File deleted", result)
+
+            directory_path = Path(directory) / "folder"
+            directory_path.mkdir()
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                loa_agent._delete_file_action({
+                    "path": str(directory_path),
+                    "reason": "Test directory rejection.",
+                })
+
     def test_patch_mode_applies_unified_diff(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "example.txt"

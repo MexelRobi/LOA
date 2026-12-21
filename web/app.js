@@ -853,16 +853,22 @@ function toolActivity(message) {
   } else if (/\b(search|find|web)\b/.test(name)) {
     verb = "Searched";
     category = "search";
+  } else if (/\b(rename|renamed)\b/.test(name)) {
+    verb = "Renamed";
+    category = "file";
+  } else if (/\b(delete|deleted)\b/.test(name)) {
+    verb = "Deleted";
+    category = "file";
+  } else if (/\b(edit|write|create|append|patch|replace|update)\b/.test(name)) {
+    verb = "Wrote";
+    category = "file";
   } else if (/\b(read|file|open)\b/.test(name)) {
     verb = "Read";
-    category = "file";
-  } else if (/\b(edit|write|create|update|delete)\b/.test(name)) {
-    verb = "Edited";
     category = "file";
   } else if (/\bactivate|load skill\b/.test(name)) {
     verb = "Activated";
   }
-  const summaryMatch = summary.match(/^(Ran|Read|Searched|Inspected|Edited|Activated)\b(?:\s*[:,-]?\s*)?/i);
+  const summaryMatch = summary.match(/^(Ran|Read|Searched|Inspected|Edited|Wrote|Created|Appended|Patched|Replaced|Renamed|Deleted|Activated)\b(?:\s*[:,-]?\s*)?/i);
   if (summaryMatch) verb = summaryMatch[1][0].toUpperCase() + summaryMatch[1].slice(1).toLowerCase();
   const detail = summaryMatch
     ? summary.slice(summaryMatch[0].length).trim() || toolName || category
@@ -1226,6 +1232,14 @@ function pendingActionText(action) {
   } else if (action.type === "file_write") {
     sections.push(
       `File: ${action.path || ""}\nMode: ${action.mode || ""}\nPreview:\n${action.preview || ""}`,
+    );
+  } else if (action.type === "file_rename") {
+    sections.push(
+      `From: ${action.path || ""}\nTo: ${action.new_path || ""}\nPreview:\n${action.preview || ""}`,
+    );
+  } else if (action.type === "file_delete") {
+    sections.push(
+      `File: ${action.path || ""}\nPreview:\n${action.preview || ""}`,
     );
   } else if (action.type === "mcp_tool" || action.type === "skill_tool") {
     sections.push(

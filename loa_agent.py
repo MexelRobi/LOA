@@ -12,6 +12,7 @@ import os
 import re
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -153,6 +154,8 @@ SUPPORTED_TOOL_NAMES = {
     "read_file",
     "list_directory",
     "edit_or_write_file",
+    "rename_file",
+    "delete_file",
     "recall_past_chat",
     "recall_brain",
     "list_brain",
@@ -218,7 +221,9 @@ TOOL_FALLBACK_INSTRUCTION = (
     "Markdown skill by exact catalog name; use generate_image with prompt and optional "
     "size/quality when available. Memory requests use remember_brain(content) or "
     "forget_brain(entry_id); use cron_job for scheduled-job requests. For other "
-    "system-control actions, emit exactly one fenced "
+    "file changes, use edit_or_write_file; use rename_file to move a regular file and "
+    "delete_file to delete a regular file. These actions require explicit approval. "
+    "For other system-control actions, emit exactly one fenced "
     "zsh block with the complete command. Use shell_session for persistent sessions "
     "when native tools are available. Do not repeat tool JSON as prose."
 )
@@ -444,9 +449,10 @@ TOOLS = [
         "function": {
             "name": "edit_or_write_file",
             "description": (
-                "Propose a text-file edit; approval required. overwrite (default) replaces "
-                "the file, append adds to it, patch applies a Unified Diff, and replace "
-                "changes one exact old_text occurrence to new_text."
+                "Propose a text-file change; approval required. create (default) creates "
+                "a new file without replacing an existing one, append adds to a file, "
+                "patch applies a Unified Diff, and replace changes one exact old_text "
+                "occurrence to new_text."
             ),
             "parameters": {
                 "type": "object",
@@ -458,8 +464,8 @@ TOOLS = [
                     },
                     "mode": {
                         "type": "string",
-                        "enum": ["overwrite", "append", "patch", "replace"],
-                        "description": "overwrite is default; replace uses old_text/new_text.",
+                        "enum": ["create", "append", "patch", "replace"],
+                        "description": "create is default and never replaces an existing file.",
                     },
                     "old_text": {
                         "type": "string",
@@ -472,6 +478,47 @@ TOOLS = [
                     "reason": {"type": "string"},
                 },
                 "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "rename_file",
+            "description": (
+                "Propose moving a regular file to a new path; approval required. "
+                "The destination must not already exist, and both paths must be on "
+                "the same filesystem."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Existing file path."},
+                    "new_path": {
+                        "type": "string",
+                        "description": "New file path; must not already exist.",
+                    },
+                    "reason": {"type": "string"},
+                },
+                "required": ["path", "new_path", "reason"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_file",
+            "description": (
+                "Propose deleting an existing regular file; approval required. "
+                "Directories and symbolic links are not deleted."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Existing file path."},
+                    "reason": {"type": "string"},
+                },
+                "required": ["path", "reason"],
             },
         },
     },
@@ -2341,7 +2388,9 @@ def _compact_tools(
         "read_file": "Read up to 100 lines; directories list 200.",
         "load_skill": "Proactively load relevant enabled Markdown skills by exact name; no Python.",
         "list_directory": "List 200 local entries incl. hidden; default home path; optional case-insensitive substring.",
-        "edit_or_write_file": "Propose edit: overwrite (default) replaces the entire file; append adds; patch applies a Unified Diff; replace changes one exact unique old_text occurrence to new_text.",
+        "edit_or_write_file": "Propose file change: create (default) makes a new file without replacing; append adds; patch applies a Unified Diff; replace changes one exact unique old_text occurrence to new_text.",
+        "rename_file": "Propose moving a regular file; approval required; destination must not exist and must be on the same filesystem.",
+        "delete_file": "Propose deleting an existing regular file; approval required; directories and symbolic links are not deleted.",
         "recall_past_chat": "Recall current, ID/title, latest, oldest/first, or partial title. Omit ID to search visible chats by query, or query for latest.",
         "recall_brain": "Search Brain by nonempty keywords for relevant factual questions.",
         "list_brain": "List recent Brain memories/IDs on request.",
@@ -2393,7 +2442,7 @@ def _compact_tools(
             elif name == "edit_or_write_file":
                 properties["content"]["description"] = "Text or Unified Diff."
                 properties["mode"]["description"] = (
-                    "overwrite default; replace uses old_text/new_text."
+                    "create default; never replaces an existing file."
                 )
             elif name == "cron_job":
                 if "trigger_config" in properties:
@@ -2579,6 +2628,8 @@ def _file_write_preview(
         return f"Append preview:\n{preview[:1200]}"
 
     old_lines: list[str] = []
+    if mode == "create" and path.exists():
+        raise ValueError(f"Create target already exists: {path}")
     if path.exists():
         if not path.is_file():
             raise ValueError(f"Not a regular file: {path}")
@@ -2610,7 +2661,7 @@ def _file_write_preview(
 def _file_write_action(arguments: dict[str, Any]) -> ChatMessage:
     path_value = arguments.get("path")
     content = arguments.get("content", "")
-    mode = arguments.get("mode", "overwrite")
+    mode = arguments.get("mode", "create")
     reason = arguments.get("reason", "")
     if not isinstance(path_value, str) or not path_value.strip():
         raise ValueError("The assistant proposed an empty file path.")
@@ -2619,9 +2670,9 @@ def _file_write_action(arguments: dict[str, Any]) -> ChatMessage:
     if not isinstance(content, str):
         raise ValueError("The assistant proposed invalid file content.")
     if not isinstance(mode, str) or mode not in {
-        "overwrite", "append", "patch", "replace"
+        "create", "append", "patch", "replace"
     }:
-        raise ValueError("File mode must be overwrite, append, patch, or replace.")
+        raise ValueError("File mode must be create, append, patch, or replace.")
     if not isinstance(reason, str):
         raise ValueError("The assistant returned an invalid file-write reason.")
     path = Path(path_value).expanduser().resolve()
@@ -2665,6 +2716,69 @@ def _file_write_action(arguments: dict[str, Any]) -> ChatMessage:
     return action
 
 
+def _file_operation_path(value: Any, label: str) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"The assistant proposed an empty {label} path.")
+    if _is_placeholder_path(value):
+        raise ValueError(INVALID_PLACEHOLDER_PATH_ERROR)
+    return Path(os.path.abspath(os.path.expanduser(value)))
+
+
+def _regular_file_identity(path: Path, operation: str) -> dict[str, int]:
+    try:
+        info = path.lstat()
+    except FileNotFoundError as error:
+        raise ValueError(f"{operation} target is not an existing regular file: {path}") from error
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{operation} target is not a regular file: {path}")
+    return {
+        "device": info.st_dev,
+        "inode": info.st_ino,
+        "size": info.st_size,
+        "modified_ns": info.st_mtime_ns,
+    }
+
+
+def _rename_file_action(arguments: dict[str, Any]) -> ChatMessage:
+    source = _file_operation_path(arguments.get("path"), "source")
+    destination = _file_operation_path(arguments.get("new_path"), "destination")
+    reason = arguments.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("The assistant did not explain the proposed file rename.")
+    if source == destination:
+        raise ValueError("The source and destination paths are identical.")
+    identity = _regular_file_identity(source, "Rename")
+    if os.path.lexists(destination):
+        raise ValueError(f"Rename destination already exists: {destination}")
+    if not destination.parent.is_dir():
+        raise ValueError(f"Rename destination directory does not exist: {destination.parent}")
+    return {
+        "type": "file_rename",
+        "tool_name": "rename_file",
+        "path": str(source),
+        "new_path": str(destination),
+        "file_identity": identity,
+        "reason": reason.strip(),
+        "preview": f"From: {source}\nTo: {destination}",
+    }
+
+
+def _delete_file_action(arguments: dict[str, Any]) -> ChatMessage:
+    path = _file_operation_path(arguments.get("path"), "delete")
+    reason = arguments.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("The assistant did not explain the proposed file deletion.")
+    identity = _regular_file_identity(path, "Delete")
+    return {
+        "type": "file_delete",
+        "tool_name": "delete_file",
+        "path": str(path),
+        "file_identity": identity,
+        "reason": reason.strip(),
+        "preview": f"Delete file: {path}",
+    }
+
+
 def _forget_brain_action(arguments: dict[str, Any]) -> ChatMessage:
     entry_id = arguments.get("entry_id")
     if not isinstance(entry_id, str):
@@ -2699,7 +2813,12 @@ def restore_pending_action(
         pending: list[ChatMessage] = []
         for call in message["tool_calls"]:
             name, arguments = _tool_function(call)
-            if name in {"propose_shell_command", "run_applescript"} or (
+            if name in {
+                "propose_shell_command",
+                "run_applescript",
+                "rename_file",
+                "delete_file",
+            } or (
                 name == "edit_or_write_file" and arguments.get("mode") != "read"
             ):
                 if any(
@@ -2737,6 +2856,10 @@ def restore_pending_action(
                                 "reason": reason,
                             }
                         )
+                elif name == "rename_file":
+                    pending.append(_rename_file_action(arguments))
+                elif name == "delete_file":
+                    pending.append(_delete_file_action(arguments))
                 else:
                     path = arguments.get("path")
                     if isinstance(path, str) and _is_placeholder_path(path):
@@ -3879,6 +4002,10 @@ def get_assistant_reply(
                             )
                             continue
                         proposed_actions.append(_file_write_action(arguments))
+                elif name == "rename_file":
+                    proposed_actions.append(_rename_file_action(arguments))
+                elif name == "delete_file":
+                    proposed_actions.append(_delete_file_action(arguments))
                 elif name in TOOL_FUNCTIONS:
                     server_info = mcp_manager.tool_info(name)
                     if server_info:
@@ -5075,9 +5202,9 @@ def execute_approved_action(
         if not isinstance(path_value, str):
             raise ValueError("The approved file write is invalid.")
         if not isinstance(mode, str) or mode not in {
-            "overwrite", "append", "patch", "replace"
+            "create", "append", "patch", "replace"
         }:
-            raise ValueError("File mode must be overwrite, append, patch, or replace.")
+            raise ValueError("File mode must be create, append, patch, or replace.")
         path = Path(path_value).expanduser()
         if mode == "patch":
             if not isinstance(content, str) or not content:
@@ -5124,6 +5251,12 @@ def execute_approved_action(
                     "Replace old_text must occur exactly once in the target file."
                 )
             path.write_text(current_text.replace(old_text, new_text, 1), encoding="utf-8")
+        elif mode == "create":
+            if not isinstance(content, str):
+                raise ValueError("The approved file creation is invalid.")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8") as file:
+                file.write(content)
         else:
             if not isinstance(content, str):
                 raise ValueError("The approved file write is invalid.")
@@ -5131,12 +5264,56 @@ def execute_approved_action(
             if mode == "append":
                 with path.open("a", encoding="utf-8") as file:
                     file.write(content)
-            else:
-                path.write_text(content, encoding="utf-8")
         return wrap_untrusted_tool_output(
             tool_name,
             f"File {mode} completed: {path}",
         )[0]
+    if action_type in {"file_rename", "file_delete"}:
+        path_value = action.get("path")
+        identity = action.get("file_identity")
+        if not isinstance(path_value, str) or not isinstance(identity, dict):
+            raise ValueError("The approved file operation is invalid.")
+        path = Path(path_value)
+        expected_identity = {
+            key: identity.get(key)
+            for key in ("device", "inode", "size", "modified_ns")
+        }
+        if any(type(value) is not int for value in expected_identity.values()):
+            raise ValueError("The approved file identity is invalid.")
+        current_identity = _regular_file_identity(
+            path,
+            "Rename" if action_type == "file_rename" else "Delete",
+        )
+        if current_identity != expected_identity:
+            raise ValueError(f"File changed after approval was requested: {path}")
+        if action_type == "file_delete":
+            path.unlink()
+            message = f"File deleted: {path}"
+        else:
+            destination_value = action.get("new_path")
+            if not isinstance(destination_value, str) or not destination_value:
+                raise ValueError("The approved rename destination is invalid.")
+            destination = Path(destination_value)
+            if os.path.lexists(destination):
+                raise FileExistsError(f"Rename destination already exists: {destination}")
+            if not destination.parent.is_dir():
+                raise FileNotFoundError(
+                    f"Rename destination directory does not exist: {destination.parent}"
+                )
+            os.link(path, destination, follow_symlinks=False)
+            if (
+                _regular_file_identity(path, "Rename") != expected_identity
+                or _regular_file_identity(destination, "Rename") != expected_identity
+            ):
+                destination.unlink()
+                raise ValueError(f"File changed while it was being renamed: {path}")
+            try:
+                path.unlink()
+            except OSError:
+                destination.unlink()
+                raise
+            message = f"File renamed: {path} -> {destination}"
+        return wrap_untrusted_tool_output(tool_name, message)[0]
     raise ValueError(f"Unsupported approved action: {action_type}")
 
 
@@ -5157,6 +5334,7 @@ def public_action(action: ChatMessage) -> ChatMessage:
         "wait_seconds",
         "script",
         "path",
+        "new_path",
         "mode",
         "reason",
         "preview",
@@ -5181,7 +5359,18 @@ def action_summary(action: ChatMessage, result: str) -> str:
         label = "Ran AppleScript"
     elif action_type == "file_write":
         detail = f"{action.get('mode')} {action.get('path')}"
-        label = "Updated file"
+        label = {
+            "create": "Created file",
+            "append": "Appended to file",
+            "patch": "Patched file",
+            "replace": "Replaced text in file",
+        }.get(action.get("mode"), "Wrote file")
+    elif action_type == "file_rename":
+        detail = f"{action.get('path')} -> {action.get('new_path')}"
+        label = "Renamed file"
+    elif action_type == "file_delete":
+        detail = str(action.get("path") or "file")
+        label = "Deleted file"
     elif action_type in {"mcp_tool", "skill_tool"}:
         detail = str(action.get("tool_name") or "extension tool")
         label = "Ran MCP tool" if action_type == "mcp_tool" else "Ran skill tool"
@@ -5239,6 +5428,19 @@ def action_task(action: ChatMessage, result: str) -> dict[str, str]:
         for key in ("old_text", "new_text"):
             if key in action:
                 arguments[key] = action[key]
+    elif action_type == "file_rename":
+        name = "rename_file"
+        arguments = {
+            "path": action.get("path", ""),
+            "new_path": action.get("new_path", ""),
+            "reason": action.get("reason", ""),
+        }
+    elif action_type == "file_delete":
+        name = "delete_file"
+        arguments = {
+            "path": action.get("path", ""),
+            "reason": action.get("reason", ""),
+        }
     elif action_type in {"mcp_tool", "skill_tool", "tool_call", "brain_forget"}:
         name = str(action.get("tool_name", "unknown"))
         arguments = action.get("arguments", {})
@@ -5279,6 +5481,17 @@ def action_details(action: ChatMessage, result: str = "") -> str:
             f"Mode: {action.get('mode', '')}\n"
             f"Reason: {action.get('reason', '')}\n"
             f"Preview:\n{action.get('preview', '')}"
+        )
+    elif action_type == "file_rename":
+        details = (
+            f"Rename file:\nFrom: {action.get('path', '')}\n"
+            f"To: {action.get('new_path', '')}\n"
+            f"Reason: {action.get('reason', '')}"
+        )
+    elif action_type == "file_delete":
+        details = (
+            f"Delete file: {action.get('path', '')}\n"
+            f"Reason: {action.get('reason', '')}"
         )
     elif action_type in {"mcp_tool", "skill_tool"}:
         displayed_tool_name = (
