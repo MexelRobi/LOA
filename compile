@@ -106,6 +106,10 @@ set -- \
     --include-package-data=ddgs \
     --include-package=huggingface_hub \
     --include-package-data=huggingface_hub \
+    --include-package=PIL \
+    --include-package-data=PIL \
+    --include-package=pypdf \
+    --include-package-data=pypdf \
     --include-data-dir=web=web
 if [ "$PLATFORM" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
     set -- "$@" \

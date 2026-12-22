@@ -350,8 +350,6 @@ class WebChatState:
         self.auth_lock = threading.RLock()
         self.image_progress_lock = threading.Lock()
         self.image_progress: dict[str, Any] | None = None
-        self.cancellation_lock = threading.Lock()
-        self.active_cancellation: AgentCancellation | None = None
         self.sessions: dict[str, float] = {}
         self.failed_logins: dict[str, list[float]] = {}
         self.hidden_sessions: set[str] = set()
@@ -430,12 +428,18 @@ class WebChatState:
         with self.image_progress_lock:
             self.image_progress = None
 
+    def prune_auth_attempts(self, now: float) -> None:
+        for failures in (self.failed_logins, self.failed_pins):
+            for client_ip, timestamps in list(failures.items()):
+                recent = [timestamp for timestamp in timestamps if now - timestamp < 900]
+                if recent:
+                    failures[client_ip] = recent
+                else:
+                    del failures[client_ip]
+
     def stop_runtime(self) -> None:
         with self._runtime_lifecycle_lock:
             self._runtime_stopping = True
-        with self.cancellation_lock:
-            if self.active_cancellation is not None:
-                self.active_cancellation.event.set()
         with self.lock:
             cancellations = [
                 operation["cancellation"] for operation in self.chat_operations.values()
@@ -559,15 +563,16 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/image-progress":
-            if self._hidden_active_locked():
-                self._send_json({"error": "Unlock hidden chats first."}, status=403)
-                return
             state = self.server.state
-            session = state.session
-            chat_id = session["id"] if session else None
-            operation = state.chat_operations.get(chat_id, {})
-            progress_state = operation.get("state", state)
-            self._send_json(progress_state.get_image_progress())
+            with state.request_lock():
+                if self._hidden_active_locked():
+                    self._send_json({"error": "Unlock hidden chats first."}, status=403)
+                    return
+                session = state.session
+                chat_id = session["id"] if session else None
+                operation = state.chat_operations.get(chat_id, {})
+                progress = operation.get("state", state).get_image_progress()
+            self._send_json(progress)
             return
 
         if path.startswith("/api/images/"):
@@ -1033,28 +1038,24 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             return
         client_ip = self.client_address[0]
         now = time.monotonic()
-        attempts = [
-            attempt
-            for attempt in self.server.state.failed_logins.get(client_ip, [])
-            if now - attempt < 900
-        ]
-        if len(attempts) >= 5:
-            self.server.state.failed_logins[client_ip] = attempts
-            self._send_json(
-                {"error": "Too many failed attempts. Wait 15 minutes and try again."},
-                status=429,
-            )
+        state = self.server.state
+        with state.auth_lock:
+            state.prune_auth_attempts(now)
+            attempts = state.failed_logins.get(client_ip, [])
+            if len(attempts) >= 5:
+                error = ("Too many failed attempts. Wait 15 minutes and try again.", 429)
+            elif not verify_web_password(password):
+                attempts.append(now)
+                state.failed_logins[client_ip] = attempts
+                error = ("Incorrect password.", 401)
+            else:
+                error = None
+                session = secrets.token_urlsafe(32)
+                state.sessions[session] = now + 12 * 60 * 60
+                state.failed_logins.pop(client_ip, None)
+        if error is not None:
+            self._send_json({"error": error[0]}, status=error[1])
             return
-        if not verify_web_password(password):
-            attempts.append(now)
-            self.server.state.failed_logins[client_ip] = attempts
-            self._send_json({"error": "Incorrect password."}, status=401)
-            return
-
-        session = secrets.token_urlsafe(32)
-        with self.server.state.auth_lock:
-            self.server.state.sessions[session] = now + 12 * 60 * 60
-        self.server.state.failed_logins.pop(client_ip, None)
         self._send_json({"ok": True}, cookie=session)
 
     def _logout(self) -> None:
@@ -1719,17 +1720,22 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Hide a chat first to set up a PIN.")
             client_ip = self.client_address[0]
             now = time.monotonic()
-            attempts = [t for t in state.failed_pins.get(client_ip, []) if now - t < 900]
-            if len(attempts) >= 5:
-                self._send_json({"error": "Too many failed attempts. Wait 15 minutes and try again."}, status=429)
+            with state.auth_lock:
+                state.prune_auth_attempts(now)
+                attempts = state.failed_pins.get(client_ip, [])
+                if len(attempts) >= 5:
+                    error = ("Too many failed attempts. Wait 15 minutes and try again.", 429)
+                elif not verify_hidden_chat_pin(payload.get("pin")):
+                    attempts.append(now)
+                    state.failed_pins[client_ip] = attempts
+                    error = ("Incorrect PIN.", 401)
+                else:
+                    error = None
+                    state.failed_pins.pop(client_ip, None)
+                    state.hidden_sessions.add(self._session_cookie())
+            if error is not None:
+                self._send_json({"error": error[0]}, status=error[1])
                 return
-            if not verify_hidden_chat_pin(payload.get("pin")):
-                attempts.append(now)
-                state.failed_pins[client_ip] = attempts
-                self._send_json({"error": "Incorrect PIN."}, status=401)
-                return
-            state.failed_pins.pop(client_ip, None)
-            state.hidden_sessions.add(self._session_cookie())
             self._send_json({"ok": True})
             return
         if operation == "home":
@@ -2086,18 +2092,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         self._deactivate_chat()
         delete_chat_session(chat_id)
 
-    def _begin_operation(self) -> AgentCancellation:
-        cancellation = AgentCancellation()
-        with self.server.state.cancellation_lock:
-            self.server.state.active_cancellation = cancellation
-        return cancellation
-
-    def _finish_operation(self, cancellation: AgentCancellation) -> bool:
-        with self.server.state.cancellation_lock:
-            if self.server.state.active_cancellation is cancellation:
-                self.server.state.active_cancellation = None
-            return not cancellation.event.is_set()
-
     def _record_canceled_action(
         self,
         action: dict[str, Any],
@@ -2209,6 +2203,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         action: dict[str, Any] | None = None,
     ) -> None:
         state = self.server.state
+        if state._runtime_stopping:
+            raise RuntimeError("The web server is stopping.")
         chat_id = state.session["id"]
         if state.chat_operations.get(chat_id, {}).get("running"):
             raise ValueError("This chat is already running.")
@@ -2236,7 +2232,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "Thinking..." if kind == "message" else "Running action..."
         )
         cancellation = AgentCancellation()
-        worker_state.active_cancellation = cancellation
         state.queue_revision += 1
         operation: dict[str, Any] = {
             "running": True, "cancellation": cancellation, "state": worker_state,
@@ -2496,6 +2491,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         worker._send_json = capture
 
         def run() -> None:
+            nonlocal cancellation
             next_action = action
             first_message = kind == "message"
             check_approval_steering = kind == "approval"
@@ -2553,6 +2549,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         _save_active_chat(worker_state)
                         first_message = True
                         next_action = None
+                        cancellation = AgentCancellation()
+                        operation["cancellation"] = cancellation
                         continue
                     if pending_turns:
                         for turn in pending_turns:
@@ -2569,7 +2567,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         next_action = worker_state.pending_action
                         operation["active_action"] = next_action
                         operation["active_action_id"] = uuid.uuid4().hex
-                        cancellation.clear_foreground_command()
+                        cancellation = AgentCancellation()
+                        operation["cancellation"] = cancellation
                         worker_state.pending_action = None
                         worker_state.pending_command = None
                         worker_state.pending_command_reason = None
@@ -2603,8 +2602,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                             _save_active_chat(worker_state)
                             first_message = True
                             next_action = None
-                            with state.cancellation_lock:
-                                state.active_cancellation = cancellation
+                            cancellation = AgentCancellation()
+                            operation["cancellation"] = cancellation
                             continue
                     if (cancellation.event.is_set()
                             and operation["result"] is not None
@@ -2829,8 +2828,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 on_history=state.on_history,
                 on_step_boundary=state.on_step_boundary,
             )
-            if not self._finish_operation(cancellation):
-                raise AgentCancelled()
+            cancellation.check()
         except AgentCancelled:
             self._record_loop_break()
             self._send_json(
@@ -2868,7 +2866,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             )
             return
         finally:
-            self._finish_operation(cancellation)
             state.clear_image_progress()
 
         state.messages = answer["history"]
@@ -3017,8 +3014,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 on_history=state.on_history,
                 on_step_boundary=state.on_step_boundary,
             )
-            if not self._finish_operation(cancellation):
-                raise AgentCancelled()
+            cancellation.check()
         except AgentCancelled:
             self._record_loop_break()
             self._send_json(
@@ -3054,7 +3050,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             )
             return
         finally:
-            self._finish_operation(cancellation)
             state.clear_image_progress()
 
         state.messages = answer["history"]
@@ -3208,7 +3203,7 @@ def run_web_server(
         state.start_runtime()
 
         def run_scheduled_job(job: dict[str, Any]) -> str:
-            state.wait_for_runtime()
+            state.wait_for_runtime(timeout=30.0)
             return run_scheduled_prompt(state.config, job)
 
         cron_scheduler.start(run_scheduled_job)

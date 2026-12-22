@@ -51,8 +51,68 @@ class ChatActivationPersistenceTests(unittest.TestCase):
             self.assertEqual(chat["messages"][0]["content"], "Current system prompt")
 
 
+class AuthenticationLockTests(unittest.TestCase):
+    def test_concurrent_failed_attempts_are_limited_and_expired_entries_pruned(self):
+        for kind in ("login", "pin"):
+            with self.subTest(kind=kind):
+                state = loa_web.WebChatState(None)
+                now = time.monotonic()
+                state.failed_logins["expired"] = [now - 901]
+                state.failed_pins["expired"] = [now - 901]
+
+                def attempt(_index):
+                    handler = object.__new__(loa_web.LoaRequestHandler)
+                    handler.server = SimpleNamespace(state=state, secure=False)
+                    handler.client_address = ("127.0.0.1", 1)
+                    handler._send_json = Mock()
+                    if kind == "login":
+                        handler._login({"password": "wrong"})
+                    else:
+                        handler._handle_chats({"action": "unlock", "pin": "wrong"})
+                    return handler._send_json.call_args.kwargs.get("status", 200)
+
+                with patch.object(loa_web, "verify_web_password", return_value=False), \
+                     patch.object(loa_web, "has_hidden_chat_pin", return_value=True), \
+                     patch.object(loa_web, "verify_hidden_chat_pin", return_value=False), \
+                     concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+                    statuses = list(executor.map(attempt, range(8)))
+                self.assertEqual(statuses.count(401), 5)
+                self.assertEqual(statuses.count(429), 3)
+                self.assertNotIn("expired", state.failed_logins)
+                self.assertNotIn("expired", state.failed_pins)
+
+
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for the focus-mode DOM test.")
 class FocusModeDomTests(unittest.TestCase):
+    def test_background_pollers_skip_signed_out_users(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const first = source.slice(source.indexOf("setInterval(async () => {"),
+  source.indexOf("}, 3000);", source.indexOf("setInterval(async () => {")) + 9);
+const start = source.indexOf("setInterval(() => {\n  if (authenticated) void refreshShellSessions()");
+assert(start >= 0);
+const second = source.slice(start, source.indexOf("}, 3000);", start) + 9);
+let callbacks = [], calls = 0, authenticated = false;
+let configured = true, activeChatId = "chat", allowAll = false, commandPending = false;
+const elements = {allowAllButton:{disabled:false}, reasoningEffortButton:{disabled:false}};
+const api = async () => { calls++; return {allow_all:false}; };
+const refreshShellSessions = () => { calls++; };
+const updateAllowAll = () => {}, updateReasoningEffort = () => {};
+const setInterval = cb => callbacks.push(cb);
+eval(first); eval(second);
+(async () => {
+  await callbacks[0](); callbacks[1](); assert.equal(calls, 0);
+  authenticated = true;
+  await callbacks[0](); callbacks[1](); assert.equal(calls, 3);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_thought_block_is_open_while_thinking_and_collapsed_afterwards(self):
         script = r"""
 const fs = require("fs"), assert = require("assert");
@@ -1428,7 +1488,7 @@ class BrainRoutesTests(unittest.TestCase):
 
 
 class ImageProgressTests(unittest.TestCase):
-    def test_progress_endpoint_bypasses_the_chat_request_lock(self):
+    def test_progress_endpoint_reads_session_under_chat_lock(self):
         state = loa_web.WebChatState(loa_web.default_config())
         state.set_image_progress(
             {
@@ -1448,23 +1508,15 @@ class ImageProgressTests(unittest.TestCase):
             "127.0.0.1", server.server_address[1], timeout=2
         )
         try:
-            with (
-                patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True),
-                state.lock,
-            ):
-                connection.request("GET", "/api/image-progress")
+            with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True):
+                with state.lock:
+                    connection.request("GET", "/api/image-progress")
+                    self.assertFalse(select.select([connection.sock], [], [], 0.1)[0])
+                    state.session = loa_storage.new_chat_session()
+                    state.chat_operations[state.session["id"]] = {"state": state}
                 response = connection.getresponse()
                 self.assertEqual(response.status, 200)
-                self.assertEqual(
-                    json.loads(response.read()),
-                    {
-                        "active": True,
-                        "step": 3,
-                        "step_count": 50,
-                        "filename": "a" * 32 + ".png",
-                        "status": "Denoising",
-                    },
-                )
+                self.assertEqual(json.loads(response.read())["step"], 3)
         finally:
             connection.close()
             server.shutdown()
@@ -1534,6 +1586,33 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def test_stopping_one_chat_does_not_cancel_another(self):
+        started = [threading.Event(), threading.Event()]
+        calls = []
+
+        def reply(_config, messages, *, cancellation, **_kwargs):
+            index = len(calls)
+            calls.append(cancellation)
+            started[index].set()
+            self.assertTrue(self.release.wait(3))
+            cancellation.check()
+            return {"history": messages, "text": "done", "sources": [], "action": None,
+                    "command": None, "command_reason": None, "tasks": []}
+
+        with patch.object(loa_web, "get_assistant_reply", side_effect=reply):
+            first = self.request("/api/chat", {"message": "first"})[1]["chat_id"]
+            self.assertTrue(started[0].wait(2))
+            self.request("/api/chats", {"action": "new"})
+            second = self.request("/api/chat", {"message": "second"})[1]["chat_id"]
+            self.assertTrue(started[1].wait(2))
+            self.request("/api/chats", {"action": "open", "chat_id": first})
+            self.assertEqual(self.request("/api/break-loop", {"chat_id": first})[0], 200)
+            self.assertTrue(calls[0].event.is_set())
+            self.assertFalse(calls[1].event.is_set())
+            self.release.set()
+            self.assertTrue(self.wait_finished(first)["result"]["canceled"])
+            self.assertFalse(self.wait_finished(second)["result"].get("canceled", False))
 
     def test_config_endpoint_returns_compaction_threshold(self):
         self.state.config["context_compaction_threshold_tokens"] = 7000
@@ -1770,11 +1849,13 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
     def test_running_chat_queues_edits_removes_promotes_and_steers_messages(self):
         started = threading.Event()
         observed = []
+        cancellations = []
         call_count = 0
 
         def reply(_config, messages, **kwargs):
             nonlocal call_count
             call_count += 1
+            cancellations.append(kwargs["cancellation"])
             history = deepcopy(messages)
             if call_count == 1:
                 started.set()
@@ -1843,6 +1924,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             [message.get("content") for message in observed[1][2]],
         )
         self.assertEqual(finished["transcript"][-1]["content"], "Queued task complete.")
+        self.assertIsNot(cancellations[0], cancellations[1])
 
     def test_selected_skills_are_tool_turns_for_queued_and_steered_messages(self):
         started = threading.Event()
@@ -2518,10 +2600,12 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         action = {"type": "shell_command", "tool_name": "propose_shell_command",
                   "command": "echo ok", "reason": "test"}
         calls = 0
+        cancellations = []
 
         def reply(_config, messages, **_kwargs):
             nonlocal calls
             calls += 1
+            cancellations.append(_kwargs["cancellation"])
             if calls == 1:
                 started.set()
                 self.assertTrue(self.release.wait(3))
@@ -2540,6 +2624,7 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             finished = self.wait_finished(chat_id)
             self.assertIsNone(finished["pending_approval"])
             self.assertEqual(execute.call_count, 2)
+            self.assertEqual(len({id(item) for item in cancellations}), 3)
 
             self.request("/api/allow-all", {"allow_all": False})
             calls = 0
@@ -3080,13 +3165,33 @@ raise SystemExit(loa.main())
 
 
 class WebStartupTests(unittest.TestCase):
-    def test_shutdown_cancels_active_agent(self):
+    def test_cron_executor_bounds_runtime_wait(self):
+        server = Mock(server_address=("127.0.0.1", 8765))
+        with patch.object(loa_web, "has_web_password", return_value=True), \
+             patch.object(loa_web, "WebChatState") as state_class, \
+             patch.object(loa_web, "LoaHTTPServer", return_value=server), \
+             patch.object(loa_web.cron_scheduler, "start") as start, \
+             patch.object(loa_web.cron_scheduler, "stop"), \
+             patch.object(loa_web, "run_scheduled_prompt") as run:
+            loa_web.run_web_server(None, host="127.0.0.1")
+            state_class.return_value.wait_for_runtime.side_effect = loa_web.WebBusyError("starting")
+            with self.assertRaises(loa_web.WebBusyError):
+                start.call_args.args[0]({"payload": "test"})
+            state_class.return_value.wait_for_runtime.assert_called_once_with(timeout=30.0)
+            run.assert_not_called()
+
+    def test_shutdown_cancels_all_active_agents_and_steering(self):
         state = loa_web.WebChatState(None)
-        cancellation = loa_web.AgentCancellation()
-        state.active_cancellation = cancellation
+        cancellations = [loa_web.AgentCancellation() for _ in range(3)]
+        state.chat_operations = {
+            "first": {"running": True, "cancellation": cancellations[0], "steering_turns": [
+                {"cancellation": cancellations[2], "done": threading.Event()},
+            ]},
+            "second": {"running": True, "cancellation": cancellations[1]},
+        }
         with patch.object(loa_web.mcp_manager, "close") as close:
             state.stop_runtime()
-        self.assertTrue(cancellation.event.is_set())
+        self.assertTrue(all(c.event.is_set() for c in cancellations))
         close.assert_called_once_with(
             timeout=loa_web.WEB_SHUTDOWN_TIMEOUT, permanent=True
         )

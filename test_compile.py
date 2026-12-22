@@ -91,6 +91,9 @@ class CompileTests(unittest.TestCase):
         self.assertNotIn("--remove-output", commands[compiler])
         self.assertIn("python -m pip install -r requirements.txt", commands)
         self.assertIn("--nofollow-import-to=torch", commands[compiler])
+        for package in ("PIL", "pypdf"):
+            self.assertIn(f"--include-package={package}", commands[compiler])
+            self.assertIn(f"--include-package-data={package}", commands[compiler])
         self.assertIn("--include-data-dir=web=web", commands[compiler])
         self.assertIn(
             "--include-data-files=loa_sd_runner/.build/release/loa-sd-runner=loa-sd-runner",

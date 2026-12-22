@@ -307,6 +307,7 @@ function closeMobileSidebar() {
 updateSidebarToggleLabel();
 
 let configured = false;
+let authenticated = false;
 let shellSessionRefreshInFlight = false;
 let shellSessionRefreshPending = false;
 let shellSessionRefreshWaiters = [];
@@ -705,6 +706,7 @@ async function api(path, payload) {
   });
   const result = await response.json();
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/auth/")) authenticated = false;
     const error = new Error(result.error || `Request failed with status ${response.status}.`);
     error.status = response.status;
     throw error;
@@ -1104,8 +1106,6 @@ function updateChatUsage(usage, telemetry) {
   const limit = chat.context_limit;
   const fill = Number.isInteger(prompt) && Number.isInteger(limit) && limit > 0
     ? prompt / limit * 100 : null;
-  const formattedFill = fill !== null && fill > 0 && fill < 0.05
-    ? "<0.1" : fill !== null && fill > 0 && fill < 1 ? fill.toFixed(1) : Math.round(fill);
   const cached = Number.isInteger(chat.cached_tokens) ? chat.cached_tokens : null;
   elements.chatUsage.textContent = `Latest prompt: ${count(prompt)} / ${count(limit)}${cached === null ? "" : ` · Cache ${count(cached)}`}`;
   elements.chatUsage.classList.toggle("usage-warning", fill !== null && fill > 80);
@@ -1486,7 +1486,8 @@ for (const choice of elements.reasoningEffortOptions.querySelectorAll("[data-rea
 }
 setInterval(async () => {
   if (
-    !configured
+    !authenticated
+    || !configured
     || !activeChatId
     || elements.allowAllButton.disabled
     || elements.reasoningEffortButton.disabled
@@ -2766,7 +2767,7 @@ async function changeShellSession(action) {
 elements.shellSessionTerminate.addEventListener("click", () => { void changeShellSession("terminate"); });
 elements.shellSessionDelete.addEventListener("click", () => { void changeShellSession("delete"); });
 setInterval(() => {
-  void refreshShellSessions();
+  if (authenticated) void refreshShellSessions();
 }, 3000);
 
 function applyChatSearch() {
@@ -3313,6 +3314,7 @@ async function loadApplication() {
     if (auth.password_configured) {
       const session = await api("/auth/session");
       if (session.authenticated) {
+        authenticated = true;
         await loadAuthenticatedApplication();
         return;
       }
@@ -3362,6 +3364,7 @@ async function signIn(password, fromFragment = false, allowHttpAutoLogin = false
   setStatus(elements.loginStatus, "Signing in...");
   try {
     await api("/auth/login", { password, auto_login: fromFragment });
+    authenticated = true;
     elements.webPassword.value = "";
     elements.loginPanel.hidden = true;
     await loadAuthenticatedApplication();
@@ -4861,6 +4864,7 @@ elements.logoutButton.addEventListener("click", async () => {
   } catch (error) {
     setStatus(elements.connectionStatus, `Sign out failed: ${error.message}`);
   } finally {
+    authenticated = false;
     configured = false;
     commandPending = false;
     activeChatId = null;

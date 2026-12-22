@@ -9,10 +9,35 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import loa_mcp
 from loa_mcp import MCPManager
+
+
+class SensitivePathTests(unittest.TestCase):
+    def test_application_data_and_symlinks_require_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "LOA"
+            data.mkdir()
+            alias = root / "alias"
+            alias.symlink_to(data, target_is_directory=True)
+            with patch("loa_storage.config_file_path", return_value=data / "config.json"):
+                for path in (data, data / "chats" / "chat.json", alias / "brain.sqlite3"):
+                    with self.subTest(path=path):
+                        self.assertTrue(loa_mcp.is_sensitive_path(str(path)))
+                self.assertFalse(loa_mcp.is_sensitive_path(str(root / "LOA-other" / "file")))
+                manager = MCPManager()
+                manager._tool_map["mcp_read"] = ("files", "read_files")
+                for arguments in (
+                    {"path": str(data / "config.json")},
+                    {"paths": [str(root / "normal"), str(alias / "brain.sqlite3")]},
+                    {"request": {"file_path": str(data / "chats" / "one.json")}},
+                ):
+                    self.assertTrue(manager.requires_approval("mcp_read", arguments))
+                self.assertFalse(manager.requires_approval("mcp_read", {"path": str(root / "normal")}))
 
 
 class SchemaCompressionTests(unittest.TestCase):

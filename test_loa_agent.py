@@ -3,6 +3,7 @@ import io
 import json
 import os
 import stat
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,81 @@ from unittest.mock import Mock, patch
 import loa_agent
 import loa_config
 import loa_storage
+
+
+class FetchUrlSecurityTests(unittest.TestCase):
+    def addresses(self, *addresses):
+        return [(socket.AF_INET6 if ":" in address else socket.AF_INET,
+                 socket.SOCK_STREAM, 6, "", (address, 443)) for address in addresses]
+
+    def test_blocks_nonpublic_or_mixed_dns_answers(self):
+        for address in ("127.0.0.1", "::1", "10.1.2.3", "172.16.0.1",
+                        "192.168.1.1", "169.254.1.1", "fe80::1",
+                        "224.0.0.1", "240.0.0.1", "ff0e::1", "4000::1",
+                        "::ffff:127.0.0.1"):
+            with self.subTest(address=address), \
+                 patch("loa_agent.socket.getaddrinfo", return_value=self.addresses("8.8.8.8", address)), \
+                 patch("loa_agent.httpx.Client") as client:
+                with self.assertRaisesRegex(ValueError, "non-public"):
+                    loa_agent.fetch_url("https://example.com/")
+                client.assert_not_called()
+        with patch("loa_agent.socket.getaddrinfo") as resolver:
+            with self.assertRaisesRegex(ValueError, "not public"):
+                loa_agent.fetch_url("http://localhost/")
+            resolver.assert_not_called()
+
+    def test_pins_public_address_and_disables_redirects_and_proxies(self):
+        response = Mock(text="<html><body>Hello</body></html>", headers={"content-type": "text/html"})
+        with patch("loa_agent.socket.getaddrinfo", return_value=self.addresses("8.8.8.8")), \
+             patch("loa_agent.httpx.Client") as client:
+            client.return_value.__enter__.return_value.get.return_value = response
+            self.assertEqual(loa_agent.fetch_url("https://example.com:8443/path"), "Hello")
+            client.assert_called_once_with(timeout=10, follow_redirects=False, trust_env=False)
+            args, kwargs = client.return_value.__enter__.return_value.get.call_args
+            self.assertEqual(str(args[0]), "https://8.8.8.8:8443/path")
+            self.assertEqual(kwargs["headers"]["Host"], "example.com:8443")
+            self.assertEqual(kwargs["extensions"]["sni_hostname"], "example.com")
+
+    def test_redirect_is_not_followed(self):
+        response = loa_agent.httpx.Response(
+            302, headers={"location": "http://127.0.0.1/"},
+            request=loa_agent.httpx.Request("GET", "https://8.8.8.8/"),
+        )
+        with patch("loa_agent.socket.getaddrinfo", return_value=self.addresses("8.8.8.8")), \
+             patch("loa_agent.httpx.Client") as client:
+            client.return_value.__enter__.return_value.get.return_value = response
+            with self.assertRaises(loa_agent.httpx.HTTPStatusError):
+                loa_agent.fetch_url("https://example.com/")
+            client.return_value.__enter__.return_value.get.assert_called_once()
+
+    def test_retries_only_validated_public_addresses(self):
+        response = Mock(text="ok", headers={})
+        with patch("loa_agent.socket.getaddrinfo", return_value=self.addresses("8.8.8.8", "1.1.1.1")), \
+             patch("loa_agent.httpx.Client") as client:
+            get = client.return_value.__enter__.return_value.get
+            get.side_effect = [loa_agent.httpx.ConnectError("unreachable"), response]
+            self.assertEqual(loa_agent.fetch_url("https://example.com/"), "ok")
+            self.assertEqual([str(call.args[0]) for call in get.call_args_list], [
+                "https://8.8.8.8/", "https://1.1.1.1/",
+            ])
+
+    def test_read_file_requires_approval_for_loa_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            call = {"function": {"name": "read_file", "arguments": {"path": str(path)}}}
+            with patch.object(loa_storage, "config_file_path", return_value=path), \
+                 patch("loa_agent.configure_runtime_tools"), \
+                 patch("loa_agent.ollama.Client", return_value=Mock()), \
+                 patch("loa_agent.build_system_prompt", return_value="system"), \
+                 patch("loa_projects.project_context_for_chat", return_value=None), \
+                 patch("loa_agent._request_assistant_message", return_value=(
+                     {"content": "", "tool_calls": [call]}, True
+                 )):
+                reply = loa_agent.get_assistant_reply(
+                    loa_config.default_config(), [{"role": "user", "content": "Read settings"}],
+                )
+            self.assertEqual(reply["action"]["type"], "tool_call")
+            self.assertEqual(reply["action"]["arguments"]["path"], str(path))
 
 
 class ScheduledActionExecutionTests(unittest.TestCase):
@@ -1764,6 +1840,21 @@ class BrainRecallTests(unittest.TestCase):
 
 
 class FileWriteModesTests(unittest.TestCase):
+    def test_patch_and_replace_reject_changes_after_proposal(self):
+        for mode in ("patch", "replace"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "example.txt"
+                path.write_text("before\n")
+                action = loa_agent._file_write_action({
+                    "path": str(path), "mode": mode,
+                    "content": "--- a\n+++ b\n@@ -1 +1 @@\n-before\n+after\n",
+                    "old_text": "before", "new_text": "after",
+                })
+                path.write_text("before\nother\n")
+                with self.assertRaisesRegex(ValueError, "changed after approval"):
+                    loa_agent.execute_approved_action(action)
+                self.assertEqual(path.read_text(), "before\nother\n")
+
     def test_create_mode_creates_new_file_without_overwriting_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "nested" / "example.txt"

@@ -68,7 +68,11 @@ _SENSITIVE_PATH_PARTS = frozenset(
     {".ssh", ".aws", ".gnupg", ".env", "tokens", "credentials", "whatsapp.db", "messages.db"}
 )
 _PATH_ARGUMENT_NAMES = frozenset(
-    {"path", "file", "file_path", "filepath", "filename"}
+    {
+        "path", "paths", "file", "files", "file_path", "file_paths",
+        "filepath", "filepaths", "filename", "filenames", "directory",
+        "directories", "directory_path", "directory_paths",
+    }
 )
 _PLAYWRIGHT_PACKAGE = "@playwright/mcp"
 _MCP_SHUTDOWN_TIMEOUT = 5.0
@@ -170,6 +174,11 @@ def is_sensitive_path(path_value: str) -> bool:
     unresolved = Path(expanded)
     try:
         resolved = unresolved.resolve(strict=False)
+        from loa_storage import config_file_path
+
+        data_dir = config_file_path().parent.resolve(strict=False)
+        if resolved.is_relative_to(data_dir):
+            return True
     except (OSError, RuntimeError):
         return True
     for candidate in (unresolved, resolved):
@@ -182,6 +191,23 @@ def is_sensitive_path(path_value: str) -> bool:
                 or "credential" in normalized
             ):
                 return True
+    return False
+
+
+def _contains_sensitive_path(value: Any, *, path_argument: bool = False) -> bool:
+    if isinstance(value, str):
+        return path_argument and is_sensitive_path(value)
+    if isinstance(value, list):
+        return any(_contains_sensitive_path(item, path_argument=path_argument) for item in value)
+    if isinstance(value, dict):
+        return any(
+            _contains_sensitive_path(
+                item, path_argument=path_argument or (
+                    isinstance(key, str) and key.casefold() in _PATH_ARGUMENT_NAMES
+                )
+            )
+            for key, item in value.items()
+        )
     return False
 
 
@@ -369,11 +395,7 @@ class MCPManager:
         info = self.tool_info(name)
         if info is None or not is_read_only_tool(info[1]):
             return True
-        return any(
-            isinstance(value, str) and is_sensitive_path(value)
-            for key, value in (arguments or {}).items()
-            if isinstance(key, str) and key.casefold() in _PATH_ARGUMENT_NAMES
-        )
+        return _contains_sensitive_path(arguments or {})
 
     def call_tool(
         self,

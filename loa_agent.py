@@ -6,12 +6,14 @@ import binascii
 from copy import deepcopy
 from datetime import datetime
 import io
+import ipaddress
 from itertools import count
 import logging
 import os
 import re
 import signal
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -1109,7 +1111,41 @@ def fetch_url(url: str) -> str:
     """Fetch a public HTTP(S) URL and return concise plain text."""
     if not _is_http_url(url):
         raise ValueError("URL must use http:// or https://.")
-    response = httpx.get(url, timeout=10, follow_redirects=True)
+    target = httpx.URL(url)
+    if target.username or target.password or not target.host:
+        raise ValueError("URL must have a hostname and no credentials.")
+    hostname = target.raw_host.decode("ascii")
+    if hostname.rstrip(".").casefold() == "localhost":
+        raise ValueError("URL hostname is not public.")
+    addresses = socket.getaddrinfo(
+        hostname, target.port or (443 if target.scheme == "https" else 80),
+        type=socket.SOCK_STREAM,
+    )
+    if not addresses:
+        raise ValueError("URL hostname did not resolve.")
+    resolved = []
+    for address in addresses:
+        ip = ipaddress.ip_address(address[4][0])
+        effective = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) else None
+        if not ip.is_global or ip.is_multicast or ip.is_reserved or (
+            effective is not None and (
+                not effective.is_global or effective.is_multicast or effective.is_reserved
+            )
+        ):
+            raise ValueError("URL hostname resolves to a non-public address.")
+        resolved.append(ip)
+    with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
+        for index, address in enumerate(resolved):
+            try:
+                response = client.get(
+                    target.copy_with(host=str(address)),
+                    headers={"Host": target.netloc.decode("ascii")},
+                    extensions={"sni_hostname": hostname},
+                )
+                break
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if index == len(resolved) - 1:
+                    raise
     response.raise_for_status()
     body = response.text
     content_type = response.headers.get("content-type", "").casefold()
@@ -2706,6 +2742,8 @@ def _file_write_action(arguments: dict[str, Any]) -> ChatMessage:
             raise ValueError("Replace old_text must occur exactly once in the target file.")
         action["old_text"] = old_text
         action["new_text"] = new_text
+    if mode in {"patch", "replace"}:
+        action["file_identity"] = _regular_file_identity(path, "Write")
     action["preview"] = _file_write_preview(
         path,
         content,
@@ -2713,6 +2751,10 @@ def _file_write_action(arguments: dict[str, Any]) -> ChatMessage:
         action.get("old_text"),
         action.get("new_text"),
     )
+    if mode in {"patch", "replace"} and (
+        _regular_file_identity(path, "Write") != action["file_identity"]
+    ):
+        raise ValueError(f"File changed while approval was requested: {path}")
     return action
 
 
@@ -5206,6 +5248,15 @@ def execute_approved_action(
         }:
             raise ValueError("File mode must be create, append, patch, or replace.")
         path = Path(path_value).expanduser()
+        if mode in {"patch", "replace"}:
+            identity = action.get("file_identity")
+            keys = ("device", "inode", "size", "modified_ns")
+            if not isinstance(identity, dict) or any(
+                type(identity.get(key)) is not int for key in keys
+            ):
+                raise ValueError("The approved file identity is invalid.")
+            if _regular_file_identity(path, "Write") != {key: identity[key] for key in keys}:
+                raise ValueError(f"File changed after approval was requested: {path}")
         if mode == "patch":
             if not isinstance(content, str) or not content:
                 raise ValueError("The approved patch is invalid.")

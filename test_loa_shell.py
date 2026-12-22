@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from loa_shell import (
@@ -24,6 +25,16 @@ class ShellSessionTests(unittest.TestCase):
 
     def tearDown(self):
         self.manager.close_all()
+
+    def test_split_utf8_sequence_and_incomplete_final_sequence(self):
+        output = []
+        session = SimpleNamespace(
+            process=SimpleNamespace(stdout=SimpleNamespace(fileno=lambda: 7)),
+            append=output.append, changed=threading.Condition(),
+        )
+        with patch("loa_shell.os.read", side_effect=[b"A\xe2", b"\x82", b"\xacB\xf0", b""]):
+            self.manager._read_output(session)
+        self.assertEqual("".join(output), "A\u20acB\ufffd")
 
     def assert_process_stopped(self, pid):
         deadline = time.monotonic() + 2

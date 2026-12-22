@@ -87,7 +87,7 @@ Create interval jobs such as `@every 15m` or five-field cron expressions in eith
 
 ## Web search
 
-Ask LOA to search for something online in ordinary language, for example, "Search the web for the latest Python release." LOA searches DuckDuckGo, uses the result snippets to prepare an answer, and shows the source links. Web pages, search results, files, MCP results, and other tool output are sandboxed as untrusted data. Suspected prompt injection triggers a security alert and requires approval for every later tool call in that turn. Credential and messaging database paths require approval before being read; shell commands always require approval.
+Ask LOA to search for something online in ordinary language, for example, "Search the web for the latest Python release." LOA searches DuckDuckGo, uses the result snippets to prepare an answer, and shows the source links. Page fetching connects only to public IP addresses and does not follow redirects. Web pages, search results, files, MCP results, and other tool output are sandboxed as untrusted data. Suspected prompt injection triggers a security alert and requires approval for every later tool call in that turn. Credential and messaging database paths and LOA's application data directory require approval before being read; shell commands always require approval.
 
 ## macOS shell actions
 
@@ -95,7 +95,7 @@ When a request needs a local action, LOA proposes a shell command with a reason 
 
 ## Files and macOS apps
 
-LOA can inspect text files with `read_file`, create files without replacing existing files, and propose targeted edits with a preview. It can also propose moving a regular file with `rename_file` or deleting one with `delete_file`; rename fails if the destination already exists and both tools refuse directories and symbolic links. File changes, renames, deletions, and AppleScript app automation always wait for your approval. Completed actions and tool results are collapsed in the transcript; click a summary to inspect the details and output.
+LOA can inspect text files with `read_file`, create files without replacing existing files, and propose targeted edits with a preview. Patch and replace actions are rejected if the target changes after the proposal. It can also propose moving a regular file with `rename_file` or deleting one with `delete_file`; rename fails if the destination already exists and both tools refuse directories and symbolic links. File changes, renames, deletions, and AppleScript app automation always wait for your approval. Completed actions and tool results are collapsed in the transcript; click a summary to inspect the details and output.
 
 ## Saved chats
 

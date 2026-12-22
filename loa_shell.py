@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import codecs
 import math
 import os
 import re
@@ -319,6 +320,7 @@ class ShellSessionManager:
         if session.process.stdout is None:
             return
         pending = ""
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         marker_pattern = re.compile(
             r"\n" + re.escape(_SENTINEL_PREFIX)
             + r"([a-f0-9]{32})__(-?\d+)\t([^\r\n]*)\r?\n"
@@ -330,7 +332,7 @@ class ShellSessionManager:
                 break
             if not chunk:
                 break
-            text = chunk.decode("utf-8", errors="replace")
+            text = decoder.decode(chunk)
             pending += text
             while True:
                 match = marker_pattern.search(pending)
@@ -358,6 +360,7 @@ class ShellSessionManager:
                         session.last_activity = time.monotonic()
                     session.changed.notify_all()
                 pending = pending[match.end():]
+        pending += decoder.decode(b"", final=True)
         if pending:
             session.append(pending)
         with session.changed:
