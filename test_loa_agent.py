@@ -1078,8 +1078,31 @@ class StreamingChatTests(unittest.TestCase):
         self.assertNotIn("examples", parameters["properties"]["title"])
         self.assertIn("examples", schema["function"]["parameters"]["properties"]["title"])
         original_size = len(json.dumps(loa_agent.BASE_TOOLS)) + len(loa_agent.runtime_tool_catalog())
-        compact_size = len(json.dumps(loa_agent._compact_tools(loa_agent.BASE_TOOLS)))
-        self.assertLess(compact_size, original_size * 0.65)
+        compact_tools = loa_agent._compact_tools(loa_agent.BASE_TOOLS)
+        compact_size = len(json.dumps(compact_tools))
+        self.assertLess(compact_size, original_size * 0.63)
+        compact_by_name = {tool["function"]["name"]: tool["function"] for tool in compact_tools}
+        for tool in loa_agent.BASE_TOOLS:
+            original = tool["function"]
+            if original["name"] not in {
+                "rename_file", "delete_file", "run_applescript", "cron_job", "generate_image",
+            }:
+                continue
+            with self.subTest(tool=original["name"]):
+                source = original["parameters"]
+                result = compact_by_name[original["name"]]["parameters"]
+                self.assertEqual(source["type"], result["type"])
+                self.assertEqual(source["required"], result["required"])
+                self.assertEqual(set(source["properties"]), set(result["properties"]))
+                for name, property_schema in source["properties"].items():
+                    for constraint in ("type", "enum", "required"):
+                        self.assertEqual(
+                            property_schema.get(constraint),
+                            result["properties"][name].get(constraint),
+                        )
+        self.assertNotIn(
+            "description", compact_by_name["rename_file"]["parameters"]["properties"]["new_path"]
+        )
 
     def test_usage_detection_is_used_only_without_configured_limit(self):
         config = loa_config.default_config()

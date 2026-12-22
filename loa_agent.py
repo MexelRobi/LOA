@@ -2419,20 +2419,21 @@ def _compact_tools(
         "propose_shell_command": "Propose zsh command; persistent session retains cwd/env.",
         "inspect_shell_session": "Read status/output or list sessions, even exited; read-only. Name defaults to default.",
         "web_search": "Search DuckDuckGo.",
-        "fetch_url": "Fetch public HTTP(S) page/text API; return up to 3,000 plain-text chars.",
-        "run_applescript": "Propose AppleScript to control macOS apps.",
+        "fetch_url": "Fetch public HTTP(S) text, up to 3,000 chars.",
+        "run_applescript": "Propose AppleScript; approval required.",
         "read_file": "Read up to 100 lines; directories list 200.",
-        "load_skill": "Proactively load relevant enabled Markdown skills by exact name; no Python.",
+        "load_skill": "Proactively load relevant enabled Markdown skill by exact name; no Python.",
         "list_directory": "List 200 local entries incl. hidden; default home path; optional case-insensitive substring.",
-        "edit_or_write_file": "Propose file change: create (default) makes a new file without replacing; append adds; patch applies a Unified Diff; replace changes one exact unique old_text occurrence to new_text.",
-        "rename_file": "Propose moving a regular file; approval required; destination must not exist and must be on the same filesystem.",
-        "delete_file": "Propose deleting an existing regular file; approval required; directories and symbolic links are not deleted.",
+        "edit_or_write_file": "Propose file change: create (default) without replacing; append adds; patch uses Unified Diff; replace changes unique old_text to new_text.",
+        "rename_file": "Propose file move; approval required. Regular file; destination must not exist; same filesystem.",
+        "delete_file": "Propose regular file deletion; approval required; no symlinks.",
         "recall_past_chat": "Recall current, ID/title, latest, oldest/first, or partial title. Omit ID to search visible chats by query, or query for latest.",
         "recall_brain": "Search Brain by nonempty keywords for relevant factual questions.",
         "list_brain": "List recent Brain memories/IDs on request.",
         "remember_brain": "Save a Brain fact only when explicitly requested.",
         "forget_brain": "Propose deleting one exact Brain entry ID; user approval required.",
-        "cron_job": "List jobs or propose create/update/toggle/delete/run.",
+        "cron_job": "List or propose jobs; approval required; enabled jobs run automatically; shell uses zsh.",
+        "generate_image": "Generate image with configured provider; prompt: scene, lighting, camera, exact text.",
         "activate_mcp_tools": "Expose listed enabled-server schemas for this turn; no call or approval.",
     }
     redundant_properties = {
@@ -2440,6 +2441,10 @@ def _compact_tools(
         "web_search": {"query"},
         "fetch_url": {"url"},
         "load_skill": {"name"},
+        "rename_file": {"path", "new_path"},
+        "delete_file": {"path"},
+        "cron_job": {"action_type", "run_once"},
+        "generate_image": {"prompt"},
         "list_directory": {"path", "filter"},
         "edit_or_write_file": {"content", "mode", "old_text", "new_text"},
         "activate_mcp_tools": {"servers"},
@@ -2483,16 +2488,12 @@ def _compact_tools(
             elif name == "cron_job":
                 if "trigger_config" in properties:
                     properties["trigger_config"]["description"] = (
-                        "folder_change: path/pattern/operations [create/modify/delete/rename]; "
+                        "folder_change: path/pattern/operations (create/modify/delete/rename); "
                         "folder_new_file: create-only; device_connected: match; webhook: event_name."
                     )
-                if "action_type" in properties:
-                    properties["action_type"]["description"] = "Prompt or zsh script."
                 if "one_time" in properties:
-                    properties["one_time"]["description"] = "Run once, then disable/complete."
-                if "run_once" in properties:
-                    properties["run_once"]["description"] = (
-                        "Alias; must match one_time if both set."
+                    properties["one_time"]["description"] = (
+                        "Run once then disable/complete; run_once alias must match if both set."
                     )
     return sorted(
         compact,
