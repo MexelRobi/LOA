@@ -3450,7 +3450,15 @@ elements.settingsToggle.addEventListener("click", async () => {
   }
 });
 
+let sidebarAnimTimer = null;
 elements.sidebarCollapse.addEventListener("click", () => {
+  if (!document.body.classList.contains("chat-responding")) {
+    clearTimeout(sidebarAnimTimer);
+    document.body.classList.add("sidebar-animating");
+    sidebarAnimTimer = setTimeout(() => {
+      document.body.classList.remove("sidebar-animating");
+    }, 220);
+  }
   document.body.classList.toggle("sidebar-collapsed");
   updateSidebarToggleLabel();
 });

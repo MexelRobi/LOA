@@ -2369,3 +2369,11 @@ html.loa-light-theme video {
 .cryptex-spotlight-item-title { overflow: hidden; font-size: .83rem; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
 .cryptex-spotlight-item-sub { overflow: hidden; color: var(--muted); font-size: .71rem; text-overflow: ellipsis; white-space: nowrap; }
 .cryptex-spotlight-badge { flex: 0 0 auto; padding: 2px 7px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--accent); font-size: .67rem; }
+
+/* Animated Manual Sidebar Toggle (disabled during chat-responding) */
+body.sidebar-animating:not(.chat-responding) .app-shell {
+  transition: grid-template-columns 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+body.sidebar-animating:not(.chat-responding) .workspace-sidebar {
+  transition: width 200ms cubic-bezier(0.16, 1, 0.3, 1), padding 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
