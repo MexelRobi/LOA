@@ -2326,3 +2326,22 @@ body.chat-responding .thinking-dot {
   background: var(--accent);
   content: "";
 }
+
+/* Cryptex Mod: Inverted Light Theme with Toggle */
+html.loa-light-theme {
+  filter: invert(1) hue-rotate(180deg);
+  background: #ffffff;
+}
+
+html.loa-light-theme img,
+html.loa-light-theme video {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+#cryptex-theme-toggle {
+  color: var(--muted);
+}
+
+#cryptex-theme-toggle:hover:not(:disabled) {
+  color: #e2e5e8;
+}
