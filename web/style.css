@@ -2386,3 +2386,37 @@ body.sidebar-animating:not(.chat-responding) .workspace-sidebar {
 .sidebar-scroll::-webkit-scrollbar {
   display: none;
 }
+
+/* Centered Floating Scroll-to-Bottom Button */
+.cryptex-scroll-bottom {
+  position: absolute;
+  right: 24px;
+  bottom: 108px;
+  z-index: 25;
+  display: inline-grid;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: #e2e5e8;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 32%);
+}
+.cryptex-scroll-bottom[hidden] {
+  display: none !important;
+}
+.cryptex-scroll-bottom svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

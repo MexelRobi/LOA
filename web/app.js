@@ -437,6 +437,7 @@ const tabIcons = {
   skills: "M12 3l2.5 5.5L20 9l-4 4 1 7-5-3-5 3 1-7-4-4 5.5-.5z",
   mcp: "M8 3v5M16 3v5M6 8h12v3a6 6 0 0 1-6 6v4",
   "image-gen": "M3 5h18v14H3zM5 17l5-5 3 3 2-2 4 4M16 9h.01",
+  patches: "M12 2L4 6v6c0 5.5 3.8 10.7 8 12 4.2-1.3 8-6.5 8-12V6l-8-4zM9 12l2 2 4-4",
 };
 
 function setMenuLabel(button, label) {
@@ -5386,8 +5387,6 @@ loadApplication();
 /* Beta: Auto-collapse tall code blocks */
 setInterval(() => { document.querySelectorAll(".code-block pre:not([data-fit])").forEach(el => { el.dataset.fit = "1"; if (el.scrollHeight > 360) { el.style.maxHeight = "220px"; el.title = "Click to expand"; el.onclick = () => { el.style.maxHeight = el.style.maxHeight === "none" ? "220px" : "none"; }; } }); }, 800);
 
-/* Beta: Floating scroll-to-bottom button */
-(() => { const b = document.createElement("button"); b.textContent = "↓"; b.style.cssText = "position:fixed;right:24px;bottom:92px;z-index:30;width:32px;height:32px;border-radius:999px;display:none;"; b.onclick = () => elements.messages.scrollTo({top: elements.messages.scrollHeight, behavior: "smooth"}); document.body.append(b); elements.messages?.addEventListener("scroll", () => { b.style.display = (elements.messages.scrollHeight - elements.messages.scrollTop - elements.messages.clientHeight > 180) ? "grid" : "none"; }); })();
 
 /* Beta: Live token estimator */
 (() => { const tag = document.createElement("span"); tag.style.cssText = "color:var(--muted);font:11px var(--mono);"; elements.chatControls?.prepend(tag); elements.messageInput?.addEventListener("input", () => { const len = elements.messageInput.value.trim().length; tag.textContent = len ? `~${Math.ceil(len/4)} tok` : ""; }); })();
@@ -5448,4 +5447,28 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !elements.
 
   elements.sidebarSearchToggle?.addEventListener("click", e => { e.preventDefault(); e.stopImmediatePropagation(); void openBox(); }, true);
   document.addEventListener("keydown", e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); !box.classList.contains("is-open") ? void openBox() : closeBox(); } });
+})();
+
+/* Beta: Floating scroll-to-bottom button */
+(() => {
+  if (!elements.chatPanel || !elements.messages) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "cryptex-scroll-bottom";
+  btn.className = "cryptex-scroll-bottom";
+  btn.hidden = true;
+  btn.title = "Scroll to bottom";
+  btn.setAttribute("aria-label", "Scroll to bottom");
+  btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"></path></svg>';
+  btn.addEventListener("click", () => {
+    elements.messages.scrollTo({ top: elements.messages.scrollHeight, behavior: "smooth" });
+  });
+  elements.chatPanel.style.position = "relative";
+  elements.chatPanel.append(btn);
+
+  const syncScrollBtn = () => {
+    const distance = elements.messages.scrollHeight - elements.messages.scrollTop - elements.messages.clientHeight;
+    btn.hidden = distance <= 160;
+  };
+  elements.messages.addEventListener("scroll", syncScrollBtn, { passive: true });
 })();
