@@ -2444,3 +2444,30 @@ body.sidebar-animating:not(.chat-responding) .workspace-sidebar {
   width: 14px;
   height: 14px;
 }
+
+/* Pinned Brain Memories & Patch Update UI */
+.brain-pin-badge {
+  padding: 3px 7px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: .67rem;
+  font-weight: 600;
+}
+
+.patch-update-btn {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.patch-update-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.cryptex-beta-flag.has-update {
+  cursor: pointer;
+  box-shadow: 0 0 0 1px var(--accent);
+}

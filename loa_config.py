@@ -154,12 +154,19 @@ def build_system_prompt(
         "\n\nMCP (activate with activate_mcp_tools):\n"
         f"{mcp_catalog or '(none)'}"
     )
-    from loa_brain import about_me_context
+    from loa_brain import about_me_context, pinned_brain_entries
 
     profile = about_me_context()
     profile_context = (
         f"\n\nAbout Me:\n{profile}"
         if profile
+        else ""
+    )
+    pinned_entries = pinned_brain_entries(project["id"] if project is not None else None)
+    pinned_context = (
+        "\n\nPinned Brain Memories (always active):\n"
+        + "\n".join(f"- [{entry['category']}] {entry['content']}" for entry in pinned_entries)
+        if pinned_entries
         else ""
     )
     from loa_skills import list_user_skills
@@ -175,7 +182,7 @@ def build_system_prompt(
         f"{skill_catalog or '(none)'}"
     )
     dynamic_context += (
-        f"{tool_context}{mcp_context}{profile_context}{skill_context}\n\n"
+        f"{tool_context}{mcp_context}{profile_context}{pinned_context}{skill_context}\n\n"
         f"{build_chat_catalog(active_chat_id)}"
     )
     return f"{static_prompt}\n\n{dynamic_context.rstrip()}"

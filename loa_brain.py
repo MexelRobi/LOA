@@ -79,6 +79,10 @@ def _connect() -> sqlite3.Connection:
         for column in ("source_type", "source_chat_id", "project_id"):
             if column not in columns:
                 connection.execute(f"ALTER TABLE brain_entries ADD COLUMN {column} TEXT")
+        if "pinned" not in columns:
+            connection.execute(
+                "ALTER TABLE brain_entries ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
+            )
         connection.execute(
             """CREATE VIRTUAL TABLE IF NOT EXISTS brain_search
             USING fts5(entry_id UNINDEXED, content, tokens, category,
@@ -338,6 +342,7 @@ def update_brain_entry(
     content: str | None = None,
     category: str | None = None,
     project_id: str | None = ...,
+    pinned: bool | None = None,
 ) -> dict[str, Any]:
     _validate_entry_id(entry_id)
     if content is not None:
@@ -372,6 +377,9 @@ def update_brain_entry(
             updated_project_id = (
                 project_id if project_id is not ... else entry["project_id"]
             )
+            updated_pinned = (
+                bool(pinned) if pinned is not None else bool(entry.get("pinned", False))
+            )
             tokens = (
                 weighted_tokens(updated_content)
                 if content is not None
@@ -379,13 +387,14 @@ def update_brain_entry(
             )
             connection.execute(
                 """UPDATE brain_entries
-                   SET content = ?, category = ?, tokens = ?, project_id = ?
+                   SET content = ?, category = ?, tokens = ?, project_id = ?, pinned = ?
                    WHERE id = ?""",
                 (
                     updated_content,
                     updated_category,
                     json.dumps(tokens, ensure_ascii=False),
                     updated_project_id,
+                    1 if updated_pinned else 0,
                     entry_id,
                 ),
             )
@@ -411,6 +420,7 @@ def update_brain_entry(
         "category": updated_category,
         "tokens": tokens,
         "project_id": updated_project_id,
+        "pinned": updated_pinned,
     }
 
 
@@ -692,6 +702,7 @@ def _entry_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "source_type": row["source_type"] if "source_type" in row.keys() else None,
         "source_chat_id": row["source_chat_id"] if "source_chat_id" in row.keys() else None,
         "project_id": row["project_id"] if "project_id" in row.keys() else None,
+        "pinned": bool(row["pinned"]) if "pinned" in row.keys() and row["pinned"] else False,
     }
 
 
@@ -807,3 +818,9 @@ def _link_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "link_metadata": metadata,
     }
+
+
+def pinned_brain_entries(project_id: str | None = None) -> list[dict[str, Any]]:
+    """Return all pinned brain entries (global and matching project)."""
+    entries = list_brain_entries(limit=None, project_id=project_id)
+    return [entry for entry in entries if entry.get("pinned") is True]

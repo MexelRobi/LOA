@@ -2283,6 +2283,12 @@ function renderBrainEntries(entries) {
     content.textContent = entry.content;
     const meta = document.createElement("span");
     meta.className = "brain-row-meta";
+    if (entry.pinned) {
+      const pinBadge = document.createElement("span");
+      pinBadge.className = "brain-pin-badge";
+      pinBadge.textContent = "Pinned";
+      meta.append(pinBadge);
+    }
     const category = document.createElement("span");
     category.className = "brain-category-badge";
     category.textContent = entry.category;
@@ -5166,9 +5172,51 @@ function renderPatchLists(report) {
     empty.textContent = "No patches installed.";
     elements.patchInstalledList.append(empty);
   }
+  const installedHashes = JSON.parse(localStorage.getItem("loa_installed_patch_sha") || "{}");
   for (const entry of installed) {
     const actions = document.createElement("div");
     actions.className = "patch-row-actions";
+    if (entry.archive_sha256 && !installedHashes[entry.patch_id]) {
+      installedHashes[entry.patch_id] = entry.archive_sha256;
+      localStorage.setItem("loa_installed_patch_sha", JSON.stringify(installedHashes));
+    }
+    const knownSha = installedHashes[entry.patch_id];
+    const hasUpdate = Boolean(
+      entry.source_id
+      && entry.archive_sha256
+      && knownSha
+      && entry.archive_sha256 !== knownSha
+    );
+    if (hasUpdate) {
+      const updateBtn = patchActionButton("Update & Restart", async () => {
+        if (!window.confirm(`Update ${entry.patch_id} to the latest version and restart LOA?`)) return;
+        setStatus(elements.patchStatus, `Installing update for ${entry.patch_id}...`);
+        updateBtn.disabled = true;
+        try {
+          await api("/api/patches", {
+            action: "install",
+            source_id: entry.source_id,
+            patch_id: entry.patch_id,
+            force: true,
+          });
+          installedHashes[entry.patch_id] = entry.archive_sha256;
+          localStorage.setItem("loa_installed_patch_sha", JSON.stringify(installedHashes));
+          await api("/api/patches", {
+            action: PATCH_ACTION_ACTIVATE,
+            patch_id: entry.patch_id,
+          });
+          setStatus(elements.patchStatus, "Update installed. Restarting LOA service...");
+          await api("/api/patches", { action: "restart_service" });
+          setStatus(elements.patchStatus, "Restarting... reloading page shortly.");
+          setTimeout(() => window.location.reload(), 2500);
+        } catch (error) {
+          setStatus(elements.patchStatus, error.message);
+          updateBtn.disabled = false;
+        }
+      });
+      updateBtn.classList.add("patch-update-btn");
+      actions.append(updateBtn);
+    }
     if (entry.active) {
       actions.append(
         patchActionButton("Deactivate", () =>
@@ -5404,12 +5452,25 @@ loadApplication();
   const checkBetaFlag = async () => {
     try {
       const report = await api("/api/patches");
-      const hasBeta =
-        report.patch_id === "beta" ||
-        (Array.isArray(report.patches) &&
-          report.patches.some((p) => p.patch_id === "beta" && p.installed));
+      const patches = Array.isArray(report.patches) ? report.patches : [];
+      const instBeta = patches.find((p) => p.patch_id === "beta" && p.installed);
+      const hasBeta = report.patch_id === "beta" || Boolean(instBeta);
+      const installedHashes = JSON.parse(localStorage.getItem("loa_installed_patch_sha") || "{}");
+      if (instBeta?.archive_sha256 && !installedHashes.beta) {
+        installedHashes.beta = instBeta.archive_sha256;
+        localStorage.setItem("loa_installed_patch_sha", JSON.stringify(installedHashes));
+      }
+      const betaUpdate = Boolean(
+        instBeta?.archive_sha256 && installedHashes.beta && instBeta.archive_sha256 !== installedHashes.beta
+      );
       const flag = document.getElementById("cryptex-beta-flag");
-      if (flag) flag.hidden = !hasBeta;
+      if (flag) {
+        flag.hidden = !hasBeta;
+        flag.classList.toggle("has-update", betaUpdate);
+        flag.textContent = betaUpdate ? "BETA · UPDATE" : "BETA";
+        flag.title = betaUpdate ? "Beta patch update available — click to open Patches" : "Beta patch active";
+        flag.onclick = betaUpdate ? () => { void openSettingsSection("patches"); } : null;
+      }
     } catch {}
   };
 
@@ -5551,3 +5612,42 @@ settingsRestartBtn?.addEventListener("click", () =>
 settingsStopBtn?.addEventListener("click", () =>
   triggerServiceAction("stop_service", "Stop the LOA background service? The WebUI will become unreachable.", "Stopping LOA service...")
 );
+
+/* Cryptex Feature: Pin toggle inside Brain Entry Dialog */
+(() => {
+  const dialog = elements.brainEntryDialog;
+  const saveBtn = elements.brainEntrySave;
+  if (!dialog || !saveBtn || document.getElementById("brain-entry-pinned")) return;
+
+  const wrap = document.createElement("label");
+  wrap.className = "menu-icons-option";
+  wrap.style.marginTop = "4px";
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.id = "brain-entry-pinned";
+  const text = document.createElement("span");
+  text.textContent = "Pin memory (always include in system prompt)";
+  wrap.append(checkbox, text);
+  saveBtn.parentElement.parentElement.insertBefore(wrap, saveBtn.parentElement);
+
+  const origFetch = window.fetch;
+  window.fetch = async function(resource, init) {
+    const url = typeof resource === "string" ? resource : resource?.url || "";
+    if (url.startsWith("/api/brain") && init?.method === "POST" && init?.body) {
+      try {
+        const body = JSON.parse(init.body);
+        if (body.action === "update" && body.id === activeBrainEntryId) {
+          body.pinned = checkbox.checked;
+          init = { ...init, body: JSON.stringify(body) };
+        }
+      } catch {}
+    }
+    const res = await origFetch.apply(this, arguments);
+    if (url.startsWith("/api/brain?id=") && res.ok) {
+      res.clone().json().then((data) => {
+        if (data?.entry) checkbox.checked = Boolean(data.entry.pinned);
+      }).catch(() => {});
+    }
+    return res;
+  };
+})();

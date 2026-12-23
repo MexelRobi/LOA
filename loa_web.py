@@ -1481,6 +1481,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 if project_id is not None and not isinstance(project_id, str):
                     raise ValueError("Brain entry project id must be text or null.")
                 updates["project_id"] = project_id
+            if "pinned" in payload:
+                if not isinstance(payload["pinned"], bool):
+                    raise ValueError("Brain entry pinned state must be a boolean.")
+                updates["pinned"] = payload["pinned"]
             entry = update_brain_entry(entry_id, **updates)
             self._send_json({
                 "ok": True,
@@ -1716,6 +1720,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     result = install_patch_from_source(
                         _required_string(payload, "source_id"),
                         _required_string(payload, "patch_id"),
+                        force=bool(payload.get("force", False)),
                     )
                 self._send_json({"ok": True, "result": result, **self._patch_status(include_remote=True)})
                 return
