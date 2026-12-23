@@ -74,7 +74,6 @@ from loa_storage import (
 MODEL_KEEP_ALIVE = "5m"
 MAX_TOOL_ITERATIONS = 1500
 MAX_MODEL_TOOL_OUTPUT_CHARS = 5000
-MAX_RECENT_TOOL_ROUNDS = 16
 MAX_TOOL_IMAGE_BYTES = 8_000_000
 COREML_SD_STEP_COUNTS = {"low": 20, "medium": 40, "high": 100}
 ChatMessage = dict[str, Any]
@@ -1603,9 +1602,6 @@ def _model_history(
             i for i, message in enumerate(current)
             if message.get("role") == "assistant" and message.get("tool_calls")
         ]
-        if len(rounds) > MAX_RECENT_TOOL_ROUNDS:
-            omitted_current = current[1:rounds[-MAX_RECENT_TOOL_ROUNDS]]
-            current = current[:1] + current[rounds[-MAX_RECENT_TOOL_ROUNDS]:]
         fixed_size = sum(size(message) for message in rendered_systems)
         if tools:
             fixed_size += len(json.dumps(tools, ensure_ascii=False))

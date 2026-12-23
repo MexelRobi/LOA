@@ -1235,7 +1235,7 @@ class StreamingChatTests(unittest.TestCase):
             {"message": {"content": "finished"}},
         ])
         messages = [{"role": "user", "content": "old " * 30000}]
-        for number in range(loa_agent.MAX_RECENT_TOOL_ROUNDS + 3):
+        for number in range(19):
             messages.extend([
                 {"role": "assistant", "content": "", "tool_calls": [
                     {"function": {"name": "read_file", "arguments": {"path": str(number)}}}
@@ -1424,22 +1424,25 @@ class StreamingChatTests(unittest.TestCase):
             config["model"] = "other-model"
             self.assertEqual(loa_agent._context_compaction_threshold(config), 4000)
 
-    def test_model_history_retains_complete_recent_tool_rounds(self):
+    def test_model_history_does_not_apply_fixed_recent_tool_round_limit(self):
         messages = [{"role": "user", "content": "current"}]
-        for number in range(loa_agent.MAX_RECENT_TOOL_ROUNDS + 3):
+        for number in range(19):
             messages.extend([
                 {"role": "assistant", "content": "", "tool_calls": [
                     {"function": {"name": "read_file", "arguments": {"path": str(number)}}}
                 ]},
                 {"role": "tool", "content": str(number)},
             ])
-        result = loa_agent._model_history(messages)
+        result = loa_agent._model_history(
+            messages,
+            threshold_tokens=1_000_000,
+        )
         rounds = [m for m in result if m.get("tool_calls")]
         results = [m for m in result if m["role"] == "tool"]
-        self.assertEqual(len(rounds), loa_agent.MAX_RECENT_TOOL_ROUNDS)
+        self.assertEqual(len(rounds), 19)
         self.assertEqual(len(results), len(rounds))
-        self.assertEqual(rounds[0]["tool_calls"][0]["function"]["arguments"]["path"], "3")
-        self.assertEqual(results[0]["content"], "3")
+        self.assertEqual(rounds[0]["tool_calls"][0]["function"]["arguments"]["path"], "0")
+        self.assertEqual(results[0]["content"], "0")
 
     def test_compaction_preserves_recent_omitted_actions_and_decisions(self):
         messages = [
