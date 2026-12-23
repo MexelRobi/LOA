@@ -150,6 +150,11 @@ def collect_from_git(reference: str | None) -> dict[str, Path]:
             f"git diff against {target} contains no patchable files "
             "(loa_*.py or web/index.html, app.js, style.css)."
         )
+    if any(key.startswith("web/") for key in files):
+        for asset_name in sorted(WEB_ASSET_NAMES):
+            asset_path = REPO_ROOT / "web" / asset_name
+            if asset_path.is_file():
+                files.setdefault(f"web/{asset_name}", asset_path.resolve())
     return files
 
 
