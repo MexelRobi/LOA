@@ -4309,6 +4309,653 @@ elements.settingsClose.addEventListener("click", () => {
   }
 });
 
+elements.settingsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  elements.saveSettings.disabled = true;
+  setStatus(elements.settingsStatus, "Saving...");
+  try {
+    if (!settingsModelIds.length || !settingsModelIds.includes(settingsDefaultModel)) {
+      throw new Error("Add at least one saved model and choose a default.");
+    }
+    const mcpServers = JSON.parse(elements.mcpServers.value || "[]");
+    const modelUsage = JSON.parse(elements.modelUsage.value || "{}");
+    if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
+      throw new Error("Model usage settings must be a JSON object.");
+    }
+    if (!Array.isArray(mcpServers)) {
+      throw new Error("MCP server configuration must be a JSON array.");
+    }
+    for (const input of elements.savedModelsList.querySelectorAll("[data-model-temperature]")) {
+      updateModelTemperature(
+        modelUsage,
+        input.dataset.modelTemperature,
+        input.value,
+        input.valueAsNumber,
+      );
+    }
+    for (const input of elements.savedModelsList.querySelectorAll("[data-model-compaction-threshold]")) {
+      updateModelCompactionThreshold(
+        modelUsage,
+        input.dataset.modelCompactionThreshold,
+        input.value,
+        input.valueAsNumber,
+      );
+    }
+    elements.modelUsage.value = JSON.stringify(modelUsage, null, 2);
+    for (const server of mcpServers) {
+      const toggle = [...elements.mcpControls.querySelectorAll("[data-server-name]")]
+        .find((checkbox) => checkbox.dataset.serverName === server.name);
+      if (toggle) {
+        server.enabled = toggle.checked;
+      }
+    }
+    const skillStates = { ...currentSkillStates };
+    for (const toggle of elements.skillsList.querySelectorAll("[data-skill-name]")) {
+      skillStates[toggle.dataset.skillName] = toggle.checked;
+    }
+    const config = await api("/api/settings", {
+      model: settingsDefaultModel,
+      models: settingsModelIds,
+      fast_model: elements.fastModel.value,
+      brain_model: elements.brainModel.value,
+      reasoning_effort: elements.reasoningEffort.value,
+      fast_reasoning_effort: elements.fastReasoningEffort.value,
+      ollama_host: elements.ollamaHost.value,
+      image_gen: imageGenSettingsPayload(),
+      mcp_servers: mcpServers,
+      skill_states: skillStates,
+      menu_icons: elements.menuIcons.checked,
+      fenced_code_commands: elements.fencedCodeCommands.checked,
+      model_usage: modelUsage,
+      mcp_lazy_loading: elements.mcpLazyLoading.checked,
+      mcp_include_descriptions: elements.mcpIncludeDescriptions.checked,
+    });
+    currentSkillStates = skillStates;
+    configuredModels = Array.isArray(config.models) ? [...config.models] : [...settingsModelIds];
+    settingsModelIds = [...configuredModels];
+    settingsDefaultModel = config.model || settingsDefaultModel;
+    elements.fastModel.value = config.fast_model || "";
+    elements.brainModel.value = config.brain_model || "";
+    elements.reasoningEffort.value =
+      config.default_reasoning_effort || config.reasoning_effort || "default";
+    elements.fastReasoningEffort.value = config.fast_reasoning_effort || "off";
+    updateReasoningEffort(config.reasoning_effort || elements.reasoningEffort.value);
+    settingsModelUsage = config.model_usage || modelUsage;
+    elements.modelUsage.value = JSON.stringify(settingsModelUsage, null, 2);
+    renderSavedModels();
+    setAlwaysMenuIcons(elements.menuIcons.checked);
+    renderSkillControls(config.skills || []);
+    configured = true;
+    elements.statusLine.textContent = `${config.name} | ${settingsDefaultModel}`;
+    setActiveChatModel(config.active_chat_model || settingsDefaultModel);
+    elements.settingsToggle.hidden = false;
+    elements.chatsToggle.hidden = false;
+    elements.settingsPanel.hidden = true;
+    syncSettingsTheme();
+    elements.chatsPanel.hidden = true;
+    elements.chatForm.hidden = readOnlyChat;
+    if (activeChatId) {
+      elements.homePanel.hidden = true;
+      elements.chatPanel.hidden = false;
+      setBusy(false);
+      if (!readOnlyChat) elements.messageInput.focus();
+    } else {
+      await showHome();
+    }
+  } catch (error) {
+    setStatus(elements.settingsStatus, error.message);
+  } finally {
+    elements.saveSettings.disabled = false;
+  }
+});
+
+elements.addSavedModel.addEventListener("click", () => {
+  const model = elements.savedModelId.value.trim();
+  if (!model) {
+    setStatus(elements.settingsStatus, "Enter a model ID to add.");
+    elements.savedModelId.focus();
+    return;
+  }
+  if (settingsModelIds.includes(model)) {
+    setStatus(elements.settingsStatus, "That model is already saved.");
+    elements.savedModelId.focus();
+    return;
+  }
+  settingsModelIds.push(model);
+  elements.savedModelId.value = "";
+  setStatus(elements.settingsStatus, "");
+  renderSavedModels();
+  elements.savedModelId.focus();
+});
+elements.savedModelId.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    elements.addSavedModel.click();
+  }
+});
+elements.savedModelsList.addEventListener("click", (event) => {
+  const remove = event.target.closest("button[data-remove-model]");
+  if (!remove || settingsModelIds.length <= 1) return;
+  settingsModelIds = settingsModelIds.filter((model) => model !== remove.dataset.removeModel);
+  if (settingsDefaultModel === remove.dataset.removeModel) {
+    settingsDefaultModel = settingsModelIds[0];
+  }
+  renderSavedModels();
+});
+
+elements.mcpServers.addEventListener("input", () => renderMcpControls());
+elements.refreshMcpControls.addEventListener("click", () => renderMcpControls());
+elements.mcpControls.addEventListener("change", (event) => {
+  const toggle = event.target.closest?.("[data-server-name]");
+  if (!toggle) {
+    return;
+  }
+  try {
+    const servers = JSON.parse(elements.mcpServers.value || "[]");
+    const server = servers.find((item) => item.name === toggle.dataset.serverName);
+    if (server) {
+      server.enabled = toggle.checked;
+      elements.mcpServers.value = JSON.stringify(servers, null, 2);
+    }
+  } catch (error) {
+    setStatus(elements.settingsStatus, `Invalid MCP server JSON: ${error.message}`);
+  }
+});
+elements.skillsList.addEventListener("click", async (event) => {
+  const edit = event.target.closest?.("[data-edit-skill]");
+  if (edit) {
+    await openSkillEditor(edit.dataset.editSkill);
+    return;
+  }
+  const remove = event.target.closest?.("[data-delete-skill]");
+  if (!remove) return;
+  const name = remove.dataset.deleteSkill;
+  if (!window.confirm(`Permanently delete "${name}"? Other files in its folder will be kept.`)) return;
+  const draftStates = Object.fromEntries(
+    [...elements.skillsList.querySelectorAll("[data-skill-name]")]
+      .map((checkbox) => [checkbox.dataset.skillName, checkbox.checked]),
+  );
+  remove.disabled = true;
+  try {
+    const result = await api("/api/skills", { action: "delete", name });
+    currentSkillStates = { ...result.skill_states };
+    renderSkillControls(result.skills);
+    for (const checkbox of elements.skillsList.querySelectorAll("[data-skill-name]")) {
+      if (Object.hasOwn(draftStates, checkbox.dataset.skillName)) {
+        checkbox.checked = draftStates[checkbox.dataset.skillName];
+      }
+    }
+    if (editingSkillName === name) closeSkillEditor();
+    setStatus(elements.skillsStatus, `Deleted ${name}.`);
+  } catch (error) {
+    setStatus(elements.skillsStatus, error.message);
+    remove.disabled = false;
+  }
+});
+elements.saveSkillEdit.addEventListener("click", async () => {
+  if (!editingSkillName) {
+    return;
+  }
+  elements.saveSkillEdit.disabled = true;
+  setStatus(elements.skillsStatus, `Saving ${editingSkillName}...`);
+  try {
+    const result = await api("/api/skills", {
+      action: "edit",
+      name: editingSkillName,
+      content: elements.skillEditorContent.value,
+    });
+    currentSkillStates = { ...result.skill_states };
+    renderSkillControls(result.skills);
+    closeSkillEditor();
+    setStatus(elements.skillsStatus, "Skill saved and reloaded.");
+  } catch (error) {
+    setStatus(elements.skillsStatus, error.message);
+  } finally {
+    elements.saveSkillEdit.disabled = false;
+  }
+});
+elements.cancelSkillEdit.addEventListener("click", () => {
+  closeSkillEditor();
+  setStatus(elements.skillsStatus, "Skill changes discarded.");
+});
+elements.createSkill.addEventListener("click", async () => {
+  setStatus(elements.skillsStatus, "Creating skill...");
+  try {
+    const result = await api("/api/skills", {
+      action: "create",
+      name: elements.newSkillName.value,
+      content: elements.newSkillContent.value,
+    });
+    currentSkillStates = { ...result.skill_states };
+    renderSkillControls(result.skills);
+    elements.newSkillName.value = "";
+    elements.newSkillContent.value = "";
+    setStatus(elements.skillsStatus, "Skill created and disabled. Enable it above, then save settings.");
+  } catch (error) {
+    setStatus(elements.skillsStatus, error.message);
+  }
+});
+elements.reloadSkills.addEventListener("click", async () => {
+  setStatus(elements.skillsStatus, "Reloading skills...");
+  try {
+    const result = await api("/api/skills", { action: "reload" });
+    currentSkillStates = { ...result.skill_states };
+    renderSkillControls(result.skills);
+    setStatus(elements.skillsStatus, "Skills reloaded.");
+  } catch (error) {
+    setStatus(elements.skillsStatus, error.message);
+  }
+});
+
+elements.chatForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = elements.messageInput.value.trim();
+  if (!message || !configured || commandPending) {
+    return;
+  }
+  const selectedSkillNames = [...selectedSkills.keys()];
+  const localCommand = selectedSkillNames.length ? "" : message.toLowerCase();
+  if (chatBusy && ["/settings", "/chats", "/new", "/home"].includes(localCommand)) {
+    elements.messageInput.value = "";
+    appendMessage({
+      role: "system",
+      content: "Local navigation commands are unavailable while a response is running.",
+    });
+    return;
+  }
+  const projectComposer = elements.chatForm.parentElement === elements.projectComposer;
+  if (projectComposer || !elements.homePanel.hidden || !activeChatId) {
+    try {
+      showChatTranscript(await api("/api/chats", {
+        action: "new",
+        project_id: projectComposer ? activeWorkspaceProjectId : null,
+      }));
+      selectedChatId = activeChatId;
+    } catch (error) {
+      setStatus(projectComposer ? elements.projectWorkspaceStatus : elements.homeStatus, error.message);
+      return;
+    }
+  }
+  const activeRun = chatBusy;
+  const mode = activeRun ? event.submitter?.dataset.mode || "queue" : "normal";
+  if (activeRun) {
+    const chatId = activeChatId;
+    elements.messageInput.value = "";
+    clearSelectedSkills();
+    try {
+      const result = await api("/api/chat", {
+        chat_id: chatId,
+        message,
+        mode,
+        selected_skills: selectedSkillNames,
+      });
+      if (activeChatId !== chatId) return;
+      renderQueue(result.queue, result.queue_revision);
+      setStatus(
+        elements.connectionStatus,
+        mode === "steer" ? "Steering the active task." : "Message queued.",
+      );
+    } catch (error) {
+      if (activeChatId === chatId && !elements.messageInput.value) {
+        elements.messageInput.value = message;
+      }
+      appendMessage({ role: "system", content: error.message });
+      setStatus(elements.connectionStatus, error.message);
+    }
+    return;
+  }
+  stopRequested = false;
+  elements.messageInput.value = "";
+  clearSelectedSkills();
+  appendMessage({ role: "user", content: message });
+  if (localCommand === "/help") {
+    appendMessage({
+      role: "system",
+      content:
+        "Commands:\n" +
+        "/settings - edit and save assistant settings\n" +
+        "/mcp [name on|off] - show or toggle an MCP server\n" +
+        "/skills [name on|off|reload] - list or manage user skills\n" +
+        "/home - return to the start screen\n" +
+        "/exit - close LOA\n" +
+        "Ask LOA to search the web when you need online information.",
+    });
+    return;
+  }
+  if (localCommand === "/chats") {
+    await showChats();
+    return;
+  }
+  if (localCommand === "/new") {
+    await showHome();
+    return;
+  }
+  if (localCommand === "/home") {
+    try {
+      await api("/api/chats", { action: "home" });
+      await showHome();
+    } catch (error) {
+      appendMessage({ role: "system", content: error.message });
+    }
+    return;
+  }
+  if (localCommand === "/settings") {
+    try {
+      showSettings(await api("/api/config"), false);
+    } catch (error) {
+      appendMessage({ role: "system", content: error.message });
+    }
+    return;
+  }
+  if (localCommand === "/mcp" || localCommand.startsWith("/mcp ")) {
+    try {
+      const parts = message.trim().split(/\s+/);
+      if (parts.length === 3 && ["on", "off"].includes(parts[2].toLowerCase())) {
+        await api("/api/mcp", {
+          name: parts[1],
+          enabled: parts[2].toLowerCase() === "on",
+        });
+        appendMessage({ role: "system", content: `MCP server ${parts[1]} updated.` });
+      } else if (parts.length === 1) {
+        appendMessage({
+          role: "system",
+          content: "Manage MCP servers in Settings > MCP Servers.",
+        });
+      } else {
+        appendMessage({ role: "system", content: "Usage: /mcp [name on|off]" });
+      }
+    } catch (error) {
+      appendMessage({ role: "system", content: error.message });
+    }
+    return;
+  }
+  if (localCommand === "/skills" || localCommand.startsWith("/skills ")) {
+    const parts = message.trim().split(/\s+/);
+    try {
+      let result;
+      if (parts.length === 1) {
+        result = await api("/api/skills", { action: "list" });
+      } else if (parts.length === 2 && parts[1].toLowerCase() === "reload") {
+        result = await api("/api/skills", { action: "reload" });
+      } else if (parts.length === 3 && ["on", "off"].includes(parts[2].toLowerCase())) {
+        result = await api("/api/skills", {
+          action: "toggle",
+          name: parts[1],
+          enabled: parts[2].toLowerCase() === "on",
+        });
+      } else {
+        appendMessage({ role: "system", content: "Usage: /skills [name on|off|reload]" });
+        return;
+      }
+      const lines = (result.skills || []).map((skill) =>
+        `${skill.name} ${skill.command}: ${skill.enabled ? "enabled" : "disabled"}`,
+      );
+      appendMessage({
+        role: "system",
+        content: lines.join("\n") || "No user skills installed.",
+      });
+    } catch (error) {
+      appendMessage({ role: "system", content: error.message });
+    }
+    return;
+  }
+  if (["/exit", "/quit", "exit", "quit"].includes(localCommand)) {
+    elements.logoutButton.click();
+    return;
+  }
+
+  setBusy(true);
+  setStatus(elements.connectionStatus, "");
+  try {
+    const attachments = [];
+    if (selectedChatFiles.length > 12) {
+      throw new Error("Attach no more than 12 files per message.");
+    }
+    for (const file of selectedChatFiles) {
+      if (file.size > 8000000) {
+        throw new Error(`${file.name} must be at most 8 MB.`);
+      }
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await api("/api/files/upload", {
+        filename: file.name,
+        content_type: file.type,
+        data: dataUrl.split(",")[1],
+      });
+      attachments.push({
+        id: uploaded.id,
+        filename: uploaded.filename,
+        mime_type: uploaded.mime_type,
+      });
+    }
+    if (stopRequested) return;
+    const result = await api("/api/chat", {
+      chat_id: activeChatId,
+      message,
+      attachments,
+      selected_skills: selectedSkillNames,
+    });
+    clearChatFileSelection();
+    if (result.chat_id) activeChatId = result.chat_id;
+    void refreshHomeChats(true).catch((error) => setStatus(elements.homeStatus, error.message));
+    if (stopRequested) await api("/api/break-loop", { chat_id: activeChatId });
+    void pollSession(activeChatId);
+  } catch (error) {
+    clearImageGenerationProgress();
+    appendMessage({ role: "system", content: error.message });
+    setStatus(elements.connectionStatus, error.message);
+    setBusy(false);
+    void refreshHomeChats(true).catch((error) => setStatus(elements.homeStatus, error.message));
+  }
+});
+
+elements.queueBar.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-queue-action]");
+  const itemElement = button?.closest(".queue-item");
+  if (!button || !itemElement) return;
+  const id = itemElement.dataset.queueId;
+  const chatId = activeChatId;
+  const action = button.dataset.queueAction;
+  const queued = queuedMessages.find((item) => item.id === id);
+  if (!queued) return;
+
+  if (action === "edit") {
+    editingQueueId = id;
+    const editor = document.createElement("textarea");
+    editor.className = "queue-item-edit";
+    editor.value = queued.message;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "quiet-button";
+    save.dataset.queueAction = "save";
+    save.textContent = "Save";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "quiet-button";
+    cancel.dataset.queueAction = "cancel";
+    cancel.textContent = "Cancel";
+    itemElement.replaceChildren(editor, save, cancel);
+    editor.focus();
+    return;
+  }
+  if (action === "cancel") {
+    editingQueueId = null;
+    renderQueue(queuedMessages, null, true);
+    return;
+  }
+
+  button.disabled = true;
+  try {
+    const result = await api("/api/chat/queue", {
+      chat_id: chatId,
+      id,
+      action: action === "save" ? "edit" : action,
+      ...(action === "save"
+        ? { message: itemElement.querySelector("textarea").value }
+        : {}),
+    });
+    if (activeChatId !== chatId) return;
+    if (action === "save") editingQueueId = null;
+    if (action === "save" && result.queue_revision < queueRevision) {
+      renderQueue(queuedMessages, null, true);
+    } else {
+      renderQueue(result.queue, result.queue_revision, action === "save");
+    }
+    if (result.running && !chatBusy) {
+      commandPending = false;
+      elements.commandControls.hidden = true;
+      setBusy(true);
+      void pollSession(chatId);
+    }
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+elements.resumeChat.addEventListener("click", async () => {
+  elements.resumeChat.disabled = true;
+  try {
+    await api("/api/chat/resume", { chat_id: activeChatId });
+    setBusy(true);
+    setStatus(elements.connectionStatus, "Resuming task...");
+  } catch (error) {
+    setBusy(true, true);
+    setStatus(elements.connectionStatus, error.message);
+  } finally {
+    elements.resumeChat.disabled = false;
+  }
+});
+
+elements.messageInput.addEventListener("input", () => {
+  dismissedSkillQuery = null;
+  elements.messageInput.style.height = "auto";
+  elements.messageInput.style.height = `${Math.min(elements.messageInput.scrollHeight, 180)}px`;
+  renderSkillAutocomplete();
+});
+
+elements.messageInput.addEventListener("click", renderSkillAutocomplete);
+elements.messageInput.addEventListener("keyup", renderSkillAutocomplete);
+elements.messageInput.addEventListener("keydown", (event) => {
+  const suggestions = [...elements.skillAutocomplete.querySelectorAll(".skill-autocomplete-item")];
+  if (event.key === "Escape" && suggestions.length) {
+    dismissedSkillQuery = skillAutocompleteContext()?.key || null;
+    renderSkillAutocomplete();
+    event.preventDefault();
+    return;
+  }
+  if (!suggestions.length) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    activeSkillSuggestion = (activeSkillSuggestion
+      + (event.key === "ArrowDown" ? 1 : suggestions.length - 1)) % suggestions.length;
+    renderSkillAutocomplete();
+  } else if (event.key === "Enter" || event.key === "Tab") {
+    const context = skillAutocompleteContext();
+    const matches = context
+      ? currentSkillCommands.filter((item) =>
+        item.command.toLocaleLowerCase().startsWith(`/${context.query}`),
+      )
+      : [];
+    const selected = matches[activeSkillSuggestion];
+    if (selected) {
+      event.preventDefault();
+      acceptSkillSuggestion(selected);
+    }
+  }
+});
+
+async function respondToCommand(approved) {
+  if (approvalInFlight || stopRequested) return;
+  approvalInFlight = true;
+  elements.commandControls.hidden = true;
+  commandPending = false;
+  setBusy(true);
+  setStatus(elements.connectionStatus, approved ? "Running action..." : "Cancelling action...");
+  try {
+    await api("/api/approve", {
+      chat_id: activeChatId,
+      decision: approved ? "approve" : "cancel",
+    });
+    if (!stopRequested) void pollSession(activeChatId);
+  } catch (error) {
+    if (stopRequested) return;
+    clearImageGenerationProgress();
+    setStatus(elements.connectionStatus, error.message);
+    commandPending = true;
+    elements.commandControls.hidden = false;
+    setBusy(false);
+  } finally {
+    approvalInFlight = false;
+  }
+}
+
+elements.approveCommand.addEventListener("click", () => respondToCommand(true));
+elements.cancelCommand.addEventListener("click", () => respondToCommand(false));
+
+elements.breakLoopButton.addEventListener("click", async () => {
+  stopRequested = true;
+  sessionPollGeneration += 1;
+  elements.breakLoopButton.disabled = true;
+  setStatus(elements.connectionStatus, "Stopping...");
+  try {
+    await api("/api/break-loop", { chat_id: activeChatId });
+    commandPending = false;
+    elements.commandControls.hidden = true;
+    setBusy(true);
+    void pollSession(activeChatId);
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+    stopRequested = false;
+    if (chatBusy) void pollSession(activeChatId);
+  } finally {
+    setBreakLoopVisible(chatBusy || commandPending);
+  }
+});
+
+elements.chatForm.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    elements.chatForm.requestSubmit();
+  }
+});
+
+elements.logoutButton.addEventListener("click", async () => {
+  try {
+    await api("/auth/logout", {});
+  } catch (error) {
+    setStatus(elements.connectionStatus, `Sign out failed: ${error.message}`);
+  } finally {
+    authenticated = false;
+    configured = false;
+    commandPending = false;
+    activeChatId = null;
+    elements.messages.replaceChildren();
+    elements.loginPanel.hidden = false;
+    elements.workspaceSidebar.hidden = true;
+    elements.homePanel.hidden = true;
+    elements.projectsPanel.hidden = true;
+    elements.chatPanel.hidden = true;
+    elements.settingsPanel.hidden = true;
+    syncSettingsTheme();
+    elements.chatsPanel.hidden = true;
+    elements.chatForm.hidden = true;
+    elements.settingsToggle.hidden = true;
+    elements.chatsToggle.hidden = true;
+    elements.logoutButton.hidden = true;
+    setBusy(true);
+    if (!elements.connectionStatus.textContent.startsWith("Sign out failed:")) {
+      setStatus(elements.loginStatus, "You have signed out.");
+    }
+  }
+});
+
+
 // --- Cryptex patch management -------------------------------------------------
 
 const PATCH_COMPATIBILITY_LABELS = {
