@@ -6,6 +6,7 @@ import sys
 import webbrowser
 
 from loa_cryptex import bootstrap as _cryptex_bootstrap
+from loa_cryptex import mark_healthy
 
 # The Cryptex overlay must be attached before any other loa_* module is
 # imported; only then do patched modules win over the compiled ones.
@@ -202,6 +203,13 @@ def main() -> int:
     except RuntimeError as error:
         print(error)
         return 1
+
+    # Config loaded successfully, so this startup is healthy: confirm the
+    # Cryptex overlay instead of leaving it on probation. The --web path is
+    # confirmed later in run_web_server(), once the socket is really bound, so
+    # a failing server start still rolls the patch back on the next boot.
+    if not args.web:
+        mark_healthy()
 
     if args.install_web_service:
         from loa_service import install_web_service

@@ -72,6 +72,7 @@ from loa_cron import (
     toggle_cron_job,
     update_cron_job,
 )
+from loa_cryptex import mark_healthy
 from loa_shell import shell_sessions
 from loa_config import (
     AssistantConfig,
@@ -3273,6 +3274,9 @@ def run_web_server(
             context.load_cert_chain(certfile=certfile, keyfile=keyfile)
             server.socket = context.wrap_socket(server.socket, server_side=True)
         actual_port = server.server_address[1]
+        # The socket is bound and the TLS context is in place: this startup is
+        # healthy, so confirm the Cryptex overlay before serving requests.
+        mark_healthy()
         print(f"LOA web chat is listening on port {actual_port}.")
         print("Open one of these addresses on your phone or computer on the same Wi-Fi network:")
         addresses = ["127.0.0.1"]
