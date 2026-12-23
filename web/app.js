@@ -1145,10 +1145,21 @@ function updateChatUsage(usage, telemetry) {
   elements.usageBreakdown.append(contextRow);
 }
 
+let userScrolledUp = false;
+elements.messages?.addEventListener("scroll", () => {
+  const dist = elements.messages.scrollHeight - elements.messages.scrollTop - elements.messages.clientHeight;
+  if (dist > 40) {
+    userScrolledUp = true;
+  } else if (dist <= 8) {
+    userScrolledUp = false;
+  }
+}, { passive: true });
+
 function isNearMessagesBottom() {
+  if (userScrolledUp) return false;
   return elements.messages.scrollHeight
     - elements.messages.scrollTop
-    - elements.messages.clientHeight <= 2;
+    - elements.messages.clientHeight <= 48;
 }
 
 function scrollMessages(smooth) {
@@ -1300,6 +1311,7 @@ function showPendingAction(action, autoScroll = true) {
 }
 
 function setBusy(busy, paused = false) {
+  const stateChanged = chatBusy !== busy || chatPaused !== Boolean(busy && paused);
   const wasNearBottom = isNearMessagesBottom();
   const distanceFromBottom = elements.messages.scrollHeight - elements.messages.scrollTop;
   chatBusy = busy;
@@ -1322,16 +1334,18 @@ function setBusy(busy, paused = false) {
   elements.pausedControls.hidden = !chatPaused;
   setBreakLoopVisible(busy || commandPending);
   syncThinkingIndicator();
-  requestAnimationFrame(() => {
-    if (wasNearBottom) {
-      scrollMessages(false);
-    } else {
-      elements.messages.scrollTop = Math.max(
-        0,
-        elements.messages.scrollHeight - distanceFromBottom,
-      );
-    }
-  });
+  if (stateChanged) {
+    requestAnimationFrame(() => {
+      if (wasNearBottom) {
+        scrollMessages(false);
+      } else {
+        elements.messages.scrollTop = Math.max(
+          0,
+          elements.messages.scrollHeight - distanceFromBottom,
+        );
+      }
+    });
+  }
 }
 
 function renderQueue(queue = [], revision = null, force = false) {
@@ -5482,7 +5496,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !elements.
   btn.setAttribute("aria-label", "Scroll to bottom");
   btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"></path></svg>';
   btn.addEventListener("click", () => {
-    elements.messages.scrollTo({ top: elements.messages.scrollHeight, behavior: "smooth" });
+    userScrolledUp = false; elements.messages.scrollTo({ top: elements.messages.scrollHeight, behavior: "smooth" });
   });
   elements.chatPanel.style.position = "relative";
   elements.chatPanel.append(btn);
