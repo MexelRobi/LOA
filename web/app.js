@@ -5322,3 +5322,55 @@ elements.patchRestartService.addEventListener("click", async () => {
 });
 
 loadApplication();
+
+/* Cryptex Mod: Beta Flag & SVG Theme Toggle */
+(() => {
+  const STORAGE_KEY = "loa_cryptex_theme";
+  const root = document.documentElement;
+  const SUN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg>';
+  const MOON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
+
+  const applyTheme = (theme) => {
+    const isLight = theme === "light";
+    root.classList.toggle("loa-light-theme", isLight);
+    const btn = document.getElementById("cryptex-theme-toggle");
+    if (btn) {
+      btn.innerHTML = isLight ? MOON_SVG : SUN_SVG;
+      btn.title = isLight ? "Switch to Dark Mode" : "Switch to Light Mode";
+      btn.setAttribute("aria-label", btn.title);
+    }
+  };
+
+  const mountToggle = () => {
+    const actions = document.querySelector(".sidebar-header-actions");
+    if (!actions || document.getElementById("cryptex-theme-toggle")) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "cryptex-theme-toggle";
+    btn.className = "sidebar-icon-button quiet-button";
+    btn.addEventListener("click", () => {
+      const next = root.classList.contains("loa-light-theme") ? "dark" : "light";
+      localStorage.setItem(STORAGE_KEY, next);
+      applyTheme(next);
+    });
+    actions.insertBefore(btn, actions.firstChild);
+    applyTheme(localStorage.getItem(STORAGE_KEY) || "dark");
+  };
+
+  const checkBetaFlag = async () => {
+    try {
+      const report = await api("/api/patches");
+      const hasBeta =
+        report.patch_id === "beta" ||
+        (Array.isArray(report.patches) &&
+          report.patches.some((p) => p.patch_id === "beta" && p.installed));
+      const flag = document.getElementById("cryptex-beta-flag");
+      if (flag) flag.hidden = !hasBeta;
+    } catch {}
+  };
+
+  applyTheme(localStorage.getItem(STORAGE_KEY) || "dark");
+  mountToggle();
+  void checkBetaFlag();
+  setTimeout(() => { void checkBetaFlag(); }, 1500);
+})();
