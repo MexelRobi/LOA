@@ -26,7 +26,7 @@
       "base_binary_sha256": "07c04dd617a9faba300382e39e886c06af9796b7e75a740b54b3f87495f92151",
       "archive": "beta.loapatch",
       "archive_sha256": "102a6943f6d3c5341e23f62a37d446f221bf6580e9bf26d79beae1f6707a1879",
-      "download_url": "https://githubusercontent.com"
+      "download_url": "https://raw.githubusercontent.com/MexelRobi/LOA/main/patches/beta.loapatch"
     }
   ]
 }
