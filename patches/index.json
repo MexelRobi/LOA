@@ -9,6 +9,15 @@
       "archive": "inverted-light-theme.loapatch",
       "archive_sha256": "6a9e156ef0ca0d43c8e5e9d3aa27896b089610313fb85b332756352cc0948695",
       "download_url": "https://raw.githubusercontent.com/MexelRobi/LOA/main/patches/inverted-light-theme.loapatch"
+    },
+    {
+      "patch_id": "theme-toggle-topbar",
+      "description": "1-click Dark/Light theme toggle button in the chat topbar",
+      "created_at": "2026-12-23T02:56:15+00:00",
+      "base_binary_sha256": "07c04dd617a9faba300382e39e886c06af9796b7e75a740b54b3f87495f92151",
+      "archive": "theme-toggle-topbar.loapatch",
+      "archive_sha256": "c3a42b6c9a2108ccded532e7175c8c647b12822002a51b622965263c3ecbc573",
+      "download_url": "https://githubusercontent.com"
     }
   ]
 }
