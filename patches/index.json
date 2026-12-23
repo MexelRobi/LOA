@@ -18,6 +18,15 @@
       "archive": "theme-toggle-topbar.loapatch",
       "archive_sha256": "c3a42b6c9a2108ccded532e7175c8c647b12822002a51b622965263c3ecbc573",
       "download_url": "https://raw.githubusercontent.com/MexelRobi/LOA/main/patches/theme-toggle-topbar.loapatch"
+    },
+    {
+      "patch_id": "beta",
+      "description": "Beta channel: upcoming 3.1 features (topbar theme toggle & UI previews)",
+      "created_at": "2026-12-23T03:17:04+00:00",
+      "base_binary_sha256": "07c04dd617a9faba300382e39e886c06af9796b7e75a740b54b3f87495f92151",
+      "archive": "beta.loapatch",
+      "archive_sha256": "102a6943f6d3c5341e23f62a37d446f221bf6580e9bf26d79beae1f6707a1879",
+      "download_url": "https://githubusercontent.com"
     }
   ]
 }
