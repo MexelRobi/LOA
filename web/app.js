@@ -3323,6 +3323,15 @@ async function pollSession(chatId) {
       ) {
         const shouldAutoScroll = isNearMessagesBottom();
         const scrollTop = elements.messages.scrollTop;
+        const blockStates = [...elements.messages.querySelectorAll("details.tool-round, details.tool-step")].map((d) => {
+          const pre = d.querySelector(":scope > pre.tool-output");
+          return {
+            userOpened: d.dataset.userOpened === "1",
+            scrollTop: pre ? pre.scrollTop : 0,
+            scrolled: pre ? pre.scrollTop > 0 : false,
+            atBottom: pre ? (pre.scrollHeight - pre.scrollTop - pre.clientHeight <= 6) : false,
+          };
+        });
         clearImageGenerationProgress();
         elements.messages.replaceChildren();
         transcript.forEach((message, index) => {
@@ -3334,6 +3343,18 @@ async function pollSession(chatId) {
             ),
             autoScroll: false,
           });
+        });
+        [...elements.messages.querySelectorAll("details.tool-round, details.tool-step")].forEach((d, idx) => {
+          const st = blockStates[idx];
+          if (!st) return;
+          if (st.userOpened) {
+            d.open = true;
+            d.dataset.userOpened = "1";
+          }
+          const pre = d.querySelector(":scope > pre.tool-output");
+          if (pre && d.open) {
+            pre.scrollTop = (st.atBottom && st.scrolled) ? pre.scrollHeight : st.scrollTop;
+          }
         });
         if (shouldAutoScroll) scrollMessages(false);
         else elements.messages.scrollTop = scrollTop;
@@ -5472,3 +5493,13 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !elements.
   };
   elements.messages.addEventListener("scroll", syncScrollBtn, { passive: true });
 })();
+
+/* Cryptex Mod: Track manual open & scroll inside thinking/tool blocks */
+elements.messages?.addEventListener("click", (event) => {
+  const summary = event.target.closest?.("details.tool-round > summary, details.tool-step > summary");
+  const details = summary?.parentElement;
+  if (!details) return;
+  requestAnimationFrame(() => {
+    details.dataset.userOpened = details.open ? "1" : "0";
+  });
+});
