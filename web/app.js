@@ -437,6 +437,7 @@ const tabIcons = {
   skills: "M12 3l2.5 5.5L20 9l-4 4 1 7-5-3-5 3 1-7-4-4 5.5-.5z",
   mcp: "M8 3v5M16 3v5M6 8h12v3a6 6 0 0 1-6 6v4",
   "image-gen": "M3 5h18v14H3zM5 17l5-5 3 3 2-2 4 4M16 9h.01",
+  patches: "M12 2L4 6v6c0 5.5 3.8 10.7 8 12 4.2-1.3 8-6.5 8-12V6l-8-4zM9 12l2 2 4-4",
 };
 
 function setMenuLabel(button, label) {
@@ -1144,10 +1145,21 @@ function updateChatUsage(usage, telemetry) {
   elements.usageBreakdown.append(contextRow);
 }
 
+let userScrolledUp = false;
+elements.messages?.addEventListener("scroll", () => {
+  const dist = elements.messages.scrollHeight - elements.messages.scrollTop - elements.messages.clientHeight;
+  if (dist > 40) {
+    userScrolledUp = true;
+  } else if (dist <= 8) {
+    userScrolledUp = false;
+  }
+}, { passive: true });
+
 function isNearMessagesBottom() {
+  if (userScrolledUp) return false;
   return elements.messages.scrollHeight
     - elements.messages.scrollTop
-    - elements.messages.clientHeight <= 2;
+    - elements.messages.clientHeight <= 48;
 }
 
 function scrollMessages(smooth) {
@@ -1299,6 +1311,7 @@ function showPendingAction(action, autoScroll = true) {
 }
 
 function setBusy(busy, paused = false) {
+  const stateChanged = chatBusy !== busy || chatPaused !== Boolean(busy && paused);
   const wasNearBottom = isNearMessagesBottom();
   const distanceFromBottom = elements.messages.scrollHeight - elements.messages.scrollTop;
   chatBusy = busy;
@@ -1321,16 +1334,18 @@ function setBusy(busy, paused = false) {
   elements.pausedControls.hidden = !chatPaused;
   setBreakLoopVisible(busy || commandPending);
   syncThinkingIndicator();
-  requestAnimationFrame(() => {
-    if (wasNearBottom) {
-      scrollMessages(false);
-    } else {
-      elements.messages.scrollTop = Math.max(
-        0,
-        elements.messages.scrollHeight - distanceFromBottom,
-      );
-    }
-  });
+  if (stateChanged) {
+    requestAnimationFrame(() => {
+      if (wasNearBottom) {
+        scrollMessages(false);
+      } else {
+        elements.messages.scrollTop = Math.max(
+          0,
+          elements.messages.scrollHeight - distanceFromBottom,
+        );
+      }
+    });
+  }
 }
 
 function renderQueue(queue = [], revision = null, force = false) {
@@ -3322,6 +3337,15 @@ async function pollSession(chatId) {
       ) {
         const shouldAutoScroll = isNearMessagesBottom();
         const scrollTop = elements.messages.scrollTop;
+        const blockStates = [...elements.messages.querySelectorAll("details.tool-round, details.tool-step")].map((d) => {
+          const pre = d.querySelector(":scope > pre.tool-output");
+          return {
+            userOpened: d.dataset.userOpened === "1",
+            scrollTop: pre ? pre.scrollTop : 0,
+            scrolled: pre ? pre.scrollTop > 0 : false,
+            atBottom: pre ? (pre.scrollHeight - pre.scrollTop - pre.clientHeight <= 6) : false,
+          };
+        });
         clearImageGenerationProgress();
         elements.messages.replaceChildren();
         transcript.forEach((message, index) => {
@@ -3333,6 +3357,18 @@ async function pollSession(chatId) {
             ),
             autoScroll: false,
           });
+        });
+        [...elements.messages.querySelectorAll("details.tool-round, details.tool-step")].forEach((d, idx) => {
+          const st = blockStates[idx];
+          if (!st) return;
+          if (st.userOpened) {
+            d.open = true;
+            d.dataset.userOpened = "1";
+          }
+          const pre = d.querySelector(":scope > pre.tool-output");
+          if (pre && d.open) {
+            pre.scrollTop = (st.atBottom && st.scrolled) ? pre.scrollHeight : st.scrollTop;
+          }
         });
         if (shouldAutoScroll) scrollMessages(false);
         else elements.messages.scrollTop = scrollTop;
@@ -3450,7 +3486,15 @@ elements.settingsToggle.addEventListener("click", async () => {
   }
 });
 
+let sidebarAnimTimer = null;
 elements.sidebarCollapse.addEventListener("click", () => {
+  if (!document.body.classList.contains("chat-responding")) {
+    clearTimeout(sidebarAnimTimer);
+    document.body.classList.add("sidebar-animating");
+    sidebarAnimTimer = setTimeout(() => {
+      document.body.classList.remove("sidebar-animating");
+    }, 220);
+  }
   document.body.classList.toggle("sidebar-collapsed");
   updateSidebarToggleLabel();
 });
@@ -5322,3 +5366,154 @@ elements.patchRestartService.addEventListener("click", async () => {
 });
 
 loadApplication();
+
+/* Beta Flag & SVG Theme Toggle */
+(() => {
+  const STORAGE_KEY = "loa_cryptex_theme";
+  const root = document.documentElement;
+  const SUN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg>';
+  const MOON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
+
+  const applyTheme = (theme) => {
+    const isLight = theme === "light";
+    root.classList.toggle("loa-light-theme", isLight);
+    const btn = document.getElementById("cryptex-theme-toggle");
+    if (btn) {
+      btn.innerHTML = isLight ? MOON_SVG : SUN_SVG;
+      btn.title = isLight ? "Switch to Dark Mode" : "Switch to Light Mode";
+      btn.setAttribute("aria-label", btn.title);
+    }
+  };
+
+  const mountToggle = () => {
+    const actions = document.querySelector(".sidebar-header-actions");
+    if (!actions || document.getElementById("cryptex-theme-toggle")) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "cryptex-theme-toggle";
+    btn.className = "sidebar-icon-button quiet-button";
+    btn.addEventListener("click", () => {
+      const next = root.classList.contains("loa-light-theme") ? "dark" : "light";
+      localStorage.setItem(STORAGE_KEY, next);
+      applyTheme(next);
+    });
+    actions.insertBefore(btn, actions.firstChild);
+    applyTheme(localStorage.getItem(STORAGE_KEY) || "dark");
+  };
+
+  const checkBetaFlag = async () => {
+    try {
+      const report = await api("/api/patches");
+      const hasBeta =
+        report.patch_id === "beta" ||
+        (Array.isArray(report.patches) &&
+          report.patches.some((p) => p.patch_id === "beta" && p.installed));
+      const flag = document.getElementById("cryptex-beta-flag");
+      if (flag) flag.hidden = !hasBeta;
+    } catch {}
+  };
+
+  applyTheme(localStorage.getItem(STORAGE_KEY) || "dark");
+  mountToggle();
+  void checkBetaFlag();
+  setTimeout(() => { void checkBetaFlag(); }, 1500);
+})();
+
+/* Beta: Auto-collapse tall code blocks */
+setInterval(() => { document.querySelectorAll(".code-block pre:not([data-fit])").forEach(el => { el.dataset.fit = "1"; if (el.scrollHeight > 360) { el.style.maxHeight = "220px"; el.title = "Click to expand"; el.onclick = () => { el.style.maxHeight = el.style.maxHeight === "none" ? "220px" : "none"; }; } }); }, 800);
+
+
+/* Beta: Live token estimator */
+(() => { const tag = document.createElement("span"); tag.style.cssText = "color:var(--muted);font:11px var(--mono);"; elements.chatControls?.prepend(tag); elements.messageInput?.addEventListener("input", () => { const len = elements.messageInput.value.trim().length; tag.textContent = len ? `~${Math.ceil(len/4)} tok` : ""; }); })();
+
+/* Beta: Esc closes open panels */
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !elements.settingsPanel.hidden) elements.settingsClose.click(); });
+
+/* Spotlight Search Logic */
+(() => {
+  const box = document.getElementById("cryptex-spotlight");
+  const inp = document.getElementById("cryptex-spotlight-input");
+  const res = document.getElementById("cryptex-spotlight-results");
+  if (!box || !inp || !res) return;
+  let idx = 0, items = [];
+
+  const render = (q = "") => {
+    const query = q.trim().toLocaleLowerCase();
+    const pMap = new Map((projectEntries || []).map(x => [x.id, x.name]));
+    const projs = (projectEntries || []).filter(x => !query || `${x.name} ${x.description || ""}`.toLocaleLowerCase().includes(query)).slice(0, 5).map(x => ({ kind: "project", id: x.id, title: x.name, sub: x.description || x.directory || "Project", badge: "Project" }));
+    const chats = (savedChatEntries || []).filter(c => !query || `${c.title || ""} ${c.summary || ""} ${pMap.get(c.project_id) || ""}`.toLocaleLowerCase().includes(query)).slice(0, 25).map(c => ({ kind: "chat", id: c.id, title: c.title || "Untitled", sub: c.summary || "", badge: c.project_id ? (pMap.get(c.project_id) || "Project") : "" }));
+    items = [...projs, ...chats];
+    res.replaceChildren();
+    items.forEach((it, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `cryptex-spotlight-item${i === idx ? " is-selected" : ""}`;
+      b.innerHTML = `<span class="cryptex-spotlight-item-main"><span class="cryptex-spotlight-item-title"></span><span class="cryptex-spotlight-item-sub"></span></span>${it.badge ? `<span class="cryptex-spotlight-badge"></span>` : ""}`;
+      b.querySelector(".cryptex-spotlight-item-title").textContent = it.title;
+      b.querySelector(".cryptex-spotlight-item-sub").textContent = it.sub;
+      if (it.badge) b.querySelector(".cryptex-spotlight-badge").textContent = it.badge;
+      b.onclick = () => openItem(it);
+      res.append(b);
+    });
+  };
+
+  const openItem = async (it) => {
+    closeBox();
+    if (it.kind === "project") await showProjectWorkspace(it.id);
+    else showChatTranscript(await api("/api/chats", { action: "open", chat_id: it.id }));
+  };
+
+  const closeBox = () => { box.classList.remove("is-open"); box.setAttribute("aria-hidden", "true"); };
+  const openBox = async () => {
+    if (!authenticated || !configured) return;
+    idx = 0; box.classList.add("is-open"); box.setAttribute("aria-hidden", "false"); inp.value = ""; render(""); requestAnimationFrame(() => inp.focus());
+    await Promise.allSettled([refreshHomeChats(true), refreshProjectData()]);
+    if (box.classList.contains("is-open")) render(inp.value);
+  };
+
+  box.addEventListener("click", e => { if (e.target === box) closeBox(); });
+  inp.addEventListener("input", () => { idx = 0; render(inp.value); });
+  inp.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeBox();
+    else if (e.key === "ArrowDown" && items.length) { e.preventDefault(); idx = (idx + 1) % items.length; render(inp.value); }
+    else if (e.key === "ArrowUp" && items.length) { e.preventDefault(); idx = (idx - 1 + items.length) % items.length; render(inp.value); }
+    else if (e.key === "Enter" && items[idx]) { e.preventDefault(); void openItem(items[idx]); }
+  });
+
+  elements.sidebarSearchToggle?.addEventListener("click", e => { e.preventDefault(); e.stopImmediatePropagation(); void openBox(); }, true);
+  document.addEventListener("keydown", e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); !box.classList.contains("is-open") ? void openBox() : closeBox(); } });
+})();
+
+/* Beta: Floating scroll-to-bottom button */
+(() => {
+  if (!elements.chatPanel || !elements.messages) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "cryptex-scroll-bottom";
+  btn.className = "cryptex-scroll-bottom";
+  btn.hidden = true;
+  btn.title = "Scroll to bottom";
+  btn.setAttribute("aria-label", "Scroll to bottom");
+  btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"></path></svg>';
+  btn.addEventListener("click", () => {
+    userScrolledUp = false; elements.messages.scrollTo({ top: elements.messages.scrollHeight, behavior: "smooth" });
+  });
+  elements.chatPanel.style.position = "relative";
+  elements.chatPanel.append(btn);
+
+  const syncScrollBtn = () => {
+    const distance = elements.messages.scrollHeight - elements.messages.scrollTop - elements.messages.clientHeight;
+    btn.hidden = distance <= 160;
+  };
+  elements.messages.addEventListener("scroll", syncScrollBtn, { passive: true });
+})();
+
+/* Cryptex Mod: Track manual open & scroll inside thinking/tool blocks */
+elements.messages?.addEventListener("click", (event) => {
+  const summary = event.target.closest?.("details.tool-round > summary, details.tool-step > summary");
+  const details = summary?.parentElement;
+  if (!details) return;
+  requestAnimationFrame(() => {
+    details.dataset.userOpened = details.open ? "1" : "0";
+  });
+});

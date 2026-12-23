@@ -84,6 +84,7 @@
         </nav>
       </div>
       <div class="sidebar-footer">
+        <div id="cryptex-beta-flag" class="cryptex-beta-flag" hidden>Beta Channel</div>
         <div class="profile-summary">
           <span class="profile-summary-text">
             <strong id="home-profile-name">Local User</strong>
@@ -819,5 +820,13 @@
       </div>
     </div>
   </dialog>
+  <div id="cryptex-spotlight" class="cryptex-spotlight-backdrop" aria-hidden="true">
+    <div class="cryptex-spotlight-modal" role="dialog" aria-modal="true">
+      <div class="cryptex-spotlight-input-wrap">
+        <input id="cryptex-spotlight-input" type="search" placeholder="Search all chats and project threads..." autocomplete="off" />
+      </div>
+      <div id="cryptex-spotlight-results" class="cryptex-spotlight-results"></div>
+    </div>
+  </div>
 </body>
 </html>

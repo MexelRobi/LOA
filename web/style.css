@@ -2299,3 +2299,124 @@ body.chat-responding .thinking-dot {
     font-size: 16px;
   }
 }
+
+/* Cryptex Beta Profile Flag */
+.cryptex-beta-flag {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 6px;
+  margin: 0 3px 2px;
+  padding: 3px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font: 700 .66rem/1 var(--mono);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.cryptex-beta-flag[hidden] {
+  display: none !important;
+}
+.cryptex-beta-flag::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  content: "";
+}
+
+/* Inverted Light Theme with Toggle */
+html {
+  transition: filter 220ms ease, background-color 220ms ease;
+}
+
+html.loa-light-theme {
+  filter: invert(1) hue-rotate(180deg);
+  background: #ffffff;
+}
+
+html.loa-light-theme img,
+html.loa-light-theme video {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+#cryptex-theme-toggle {
+  color: var(--muted);
+}
+
+#cryptex-theme-toggle:hover:not(:disabled) {
+  color: #e2e5e8;
+}
+
+/* Beta: Smooth micro-transitions */
+.copy-message, .tool-round > summary::after, .sidebar-nav-button { transition: opacity 180ms ease, background-color 180ms ease, transform 180ms ease; }
+
+/* Spotlight Search Modal */
+.cryptex-spotlight-backdrop { position: fixed; inset: 0; z-index: 120; display: grid; align-items: start; justify-items: center; padding: 12vh 16px 24px; background: rgb(5 9 16 / 68%); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 160ms ease, visibility 0s linear 160ms; }
+.cryptex-spotlight-backdrop.is-open { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 160ms ease, visibility 0s; }
+.cryptex-spotlight-modal { display: grid; width: min(600px, 100%); max-height: 68vh; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface); box-shadow: 0 24px 64px rgb(0 0 0 / 52%); opacity: 0; transform: translateY(-8px) scale(0.975); transition: opacity 160ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+.cryptex-spotlight-backdrop.is-open .cryptex-spotlight-modal { opacity: 1; transform: translateY(0) scale(1); }
+.cryptex-spotlight-input-wrap { display: flex; align-items: center; gap: 10px; padding: 12px 15px; border-bottom: 1px solid var(--border); background: var(--surface-raised); }
+#cryptex-spotlight-input { flex: 1; padding: 2px 0; border: 0; background: transparent; color: #eef2f8; font-size: .96rem; }
+#cryptex-spotlight-input:focus { outline: none; }
+.cryptex-spotlight-results { display: grid; align-content: start; gap: 3px; overflow-y: auto; padding: 8px; }
+.cryptex-spotlight-group-label { padding: 6px 10px 3px; color: var(--muted); font-size: .67rem; font-weight: 650; text-transform: uppercase; }
+.cryptex-spotlight-item { display: flex; width: 100%; height: auto; min-height: 40px; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 11px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: #dce3ee; text-align: left; }
+.cryptex-spotlight-item:hover, .cryptex-spotlight-item.is-selected { border-color: var(--border-strong); background: var(--surface-hover); color: #fff; }
+.cryptex-spotlight-item-main { display: grid; min-width: 0; gap: 2px; }
+.cryptex-spotlight-item-title { overflow: hidden; font-size: .83rem; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+.cryptex-spotlight-item-sub { overflow: hidden; color: var(--muted); font-size: .71rem; text-overflow: ellipsis; white-space: nowrap; }
+.cryptex-spotlight-badge { flex: 0 0 auto; padding: 2px 7px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--accent); font-size: .67rem; }
+
+/* Animated Manual Sidebar Toggle (disabled during chat-responding) */
+body.sidebar-animating:not(.chat-responding) .app-shell {
+  transition: grid-template-columns 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+body.sidebar-animating:not(.chat-responding) .workspace-sidebar {
+  transition: width 200ms cubic-bezier(0.16, 1, 0.3, 1), padding 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Hide Sidebar Scrollbar */
+.sidebar-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.sidebar-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Centered Floating Scroll-to-Bottom Button */
+.cryptex-scroll-bottom {
+  position: absolute;
+  right: 24px;
+  bottom: 108px;
+  z-index: 25;
+  display: inline-grid;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: #e2e5e8;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 32%);
+}
+.cryptex-scroll-bottom[hidden] {
+  display: none !important;
+}
+.cryptex-scroll-bottom svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
