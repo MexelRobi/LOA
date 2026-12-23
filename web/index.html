@@ -84,6 +84,7 @@
         </nav>
       </div>
       <div class="sidebar-footer">
+        <div id="cryptex-beta-flag" class="cryptex-beta-flag" hidden>Beta Channel</div>
         <div class="profile-summary">
           <span class="profile-summary-text">
             <strong id="home-profile-name">Local User</strong>
@@ -819,5 +820,21 @@
       </div>
     </div>
   </dialog>
+
+  <script>
+    (async () => {
+      try {
+        const res = await fetch("/api/patches");
+        if (!res.ok) return;
+        const report = await res.json();
+        const hasBeta =
+          report.patch_id === "beta" ||
+          (Array.isArray(report.patches) &&
+            report.patches.some((p) => p.patch_id === "beta" && p.installed));
+        const flag = document.getElementById("cryptex-beta-flag");
+        if (flag && hasBeta) flag.hidden = false;
+      } catch {}
+    })();
+  </script>
 </body>
 </html>
