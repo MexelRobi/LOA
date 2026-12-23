@@ -3184,7 +3184,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             asset_path = resolve_web_asset(name)
         except (ImportError, RuntimeError, OSError):
             asset_path = None
-        if asset_path is None:
+        if asset_path is None or not asset_path.is_file():
             asset_path = web_asset_directory() / name
         try:
             content = asset_path.read_bytes()
