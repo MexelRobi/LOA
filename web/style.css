@@ -2420,3 +2420,27 @@ body.sidebar-animating:not(.chat-responding) .workspace-sidebar {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+.settings-service-sidebar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 8px;
+  margin-bottom: 4px;
+}
+
+.app-shell button.service-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+
+.service-icon-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}

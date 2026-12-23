@@ -1744,6 +1744,19 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json({"ok": True, "message": message})
                 return
+            if operation == "stop_service":
+                from loa_service import stop_web_service_for_patch
+
+                try:
+                    message = stop_web_service_for_patch()
+                except (OSError, RuntimeError, ValueError) as error:
+                    self._send_json(
+                        {"error": f"Could not stop the LOA service: {error}"},
+                        status=500,
+                    )
+                    return
+                self._send_json({"message": message})
+                return
             raise ValueError(
                 "Choose add_source, remove_source, toggle_source, install, "
                 "activate, deactivate, delete, or restart_service for patches."

@@ -214,6 +214,22 @@ def restart_web_service_for_patch() -> str:
     return "LOA web background service restarted."
 
 
+def stop_web_service_for_patch() -> str:
+    """Stop the loaded LOA LaunchAgent from the WebUI."""
+    if sys.platform != "darwin":
+        raise RuntimeError("The LOA background web service is currently supported only on macOS.")
+    if not launch_agent_path().exists():
+        raise RuntimeError(
+            "The LOA web background service is not installed; stop LOA manually."
+        )
+    if not _service_is_loaded():
+        raise RuntimeError(
+            "The LOA web background service is not running."
+        )
+    _launchctl("bootout", f"{_domain()}/{SERVICE_LABEL}")
+    return "LOA web background service stopped."
+
+
 def web_service_status() -> str:
     """Return the current LaunchAgent registration and runtime status."""
     if sys.platform != "darwin":

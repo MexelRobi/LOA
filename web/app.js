@@ -5517,3 +5517,37 @@ elements.messages?.addEventListener("click", (event) => {
     details.dataset.userOpened = details.open ? "1" : "0";
   });
 });
+
+const settingsRestartBtn = document.querySelector("#settings-restart-service");
+const settingsStopBtn = document.querySelector("#settings-stop-service");
+const settingsServiceStatus = document.querySelector("#settings-service-status");
+
+async function triggerServiceAction(action, confirmText, pendingText) {
+  if (!window.confirm(confirmText)) return;
+  settingsRestartBtn.disabled = true;
+  settingsStopBtn.disabled = true;
+  settingsServiceStatus.hidden = false;
+  settingsServiceStatus.textContent = pendingText;
+
+  try {
+    const result = await api("/api/patches", { action });
+    settingsServiceStatus.textContent = result.message || "Done.";
+  } catch (error) {
+    if (action === "stop_service") {
+      settingsServiceStatus.textContent = "LOA service stopped. Close this tab or start LOA again via terminal.";
+    } else {
+      settingsServiceStatus.textContent = error.message || "Action failed.";
+    }
+  } finally {
+    settingsRestartBtn.disabled = false;
+    settingsStopBtn.disabled = false;
+  }
+}
+
+settingsRestartBtn?.addEventListener("click", () =>
+  triggerServiceAction("restart_service", "Restart the LOA background service now?", "Restarting LOA service...")
+);
+
+settingsStopBtn?.addEventListener("click", () =>
+  triggerServiceAction("stop_service", "Stop the LOA background service? The WebUI will become unreachable.", "Stopping LOA service...")
+);
