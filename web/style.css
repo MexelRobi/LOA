@@ -2328,6 +2328,10 @@ body.chat-responding .thinking-dot {
 }
 
 /* Cryptex Mod: Inverted Light Theme with Toggle */
+html {
+  transition: filter 220ms ease, background-color 220ms ease;
+}
+
 html.loa-light-theme {
   filter: invert(1) hue-rotate(180deg);
   background: #ffffff;
