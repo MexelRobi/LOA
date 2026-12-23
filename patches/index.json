@@ -4,10 +4,10 @@
     {
       "patch_id": "beta",
       "description": "Beta channel",
-      "created_at": "2026-12-23T14:11:18+00:00",
+      "created_at": "2026-12-23T20:12:22+00:00",
       "base_binary_sha256": "07c04dd617a9faba300382e39e886c06af9796b7e75a740b54b3f87495f92151",
       "archive": "beta.loapatch",
-      "archive_sha256": "7fe18d6f46de1e8282ba44b0a7cc7319e4aaf68640822fe3e9ff1b7a8045a355",
+      "archive_sha256": "2ec91e1ddea03041e1956dc5068262762b5e5516924bcebdd29ec6ce2535afce",
       "download_url": "https://raw.githubusercontent.com/MexelRobi/LOA/main/patches/beta.loapatch"
     }
   ]
