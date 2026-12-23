@@ -464,7 +464,7 @@ const run = new Function("document", "elements", "api", "setStatus", `
 
 
 class GeneralSettingsDomTests(unittest.TestCase):
-    def test_compaction_threshold_is_submitted_and_invalid_values_are_rejected(self):
+    def test_per_model_compaction_threshold_is_submitted_and_invalid_values_are_rejected(self):
         script = r"""
 const fs = require("fs"), assert = require("assert");
 const source = fs.readFileSync("web/app.js", "utf8");
@@ -473,21 +473,27 @@ const handler = source.slice(
   source.indexOf('elements.mcpServers.addEventListener("input"')
 );
 const helper = source.slice(
-  source.indexOf("function updateModelTemperature("),
-  source.indexOf("function syncModelTemperature(")
+  source.indexOf("function setModelUsageSetting("),
+  source.indexOf("function syncModelUsageSetting(")
 );
+const compactionInput = {
+  value: "7500", valueAsNumber: 7500, dataset: {modelCompactionThreshold: "model"}
+};
 const elements = {
   settingsForm: {addEventListener: (_event, fn) => { elements.submit = fn; }, querySelectorAll: () => []},
   saveSettings: {},
   settingsStatus: {}, mcpServers: {value: "[]"}, modelUsage: {value: "{}"},
-  savedModelsList: {addEventListener() {}, querySelectorAll: () => []},
+  savedModelsList: {
+    addEventListener() {},
+    querySelectorAll: (selector) =>
+      selector === "[data-model-compaction-threshold]" ? [compactionInput] : []
+  },
   savedModelId: {value: "", addEventListener() {}},
   fastModel: {value: ""},
   brainModel: {value: "model"},
   reasoningEffort: {value: "default"},
   fastReasoningEffort: {value: "off"},
   addSavedModel: {addEventListener() {}},
-  contextCompactionThreshold: {valueAsNumber: 7500},
   mcpLazyLoading: {checked: true},
   mcpIncludeDescriptions: {checked: false},
   fencedCodeCommands: {checked: false},
@@ -515,18 +521,21 @@ const run = new Function("elements", "api", "setStatus", "imageGenSettingsPayloa
   assert.equal(calls[0].model, "model");
   assert.deepEqual(calls[0].models, ["model"]);
   assert.equal(calls[0].brain_model, "model");
-  assert.equal(calls[0].context_compaction_threshold_tokens, 7500);
+  assert.equal(calls[0].model_usage.model.context_compaction_threshold, 7500);
+  assert(!("context_compaction_threshold_tokens" in calls[0]));
   assert.equal(calls[0].mcp_lazy_loading, true);
   assert.equal(calls[0].mcp_include_descriptions, false);
   assert.equal(calls[0].fenced_code_commands, false);
   elements.mcpIncludeDescriptions.checked = true;
   elements.fencedCodeCommands.checked = true;
-  elements.contextCompactionThreshold.valueAsNumber = 0;
+  compactionInput.value = "";
+  compactionInput.valueAsNumber = NaN;
   await elements.submit({preventDefault() {}});
-  assert.equal(calls[1].context_compaction_threshold_tokens, 0);
+  assert.deepEqual(calls[1].model_usage, {});
   assert.equal(calls[1].mcp_include_descriptions, true);
   assert.equal(calls[1].fenced_code_commands, true);
-  elements.contextCompactionThreshold.valueAsNumber = -1;
+  compactionInput.value = "-1";
+  compactionInput.valueAsNumber = -1;
   await elements.submit({preventDefault() {}});
   assert.equal(calls.length, 2);
   assert.match(elements.settingsStatus.text, /non-negative integer/);
@@ -547,8 +556,8 @@ const handler = source.slice(
   source.indexOf('elements.mcpServers.addEventListener("input"')
 );
 const helper = source.slice(
-  source.indexOf("function updateModelTemperature("),
-  source.indexOf("function syncModelTemperature(")
+  source.indexOf("function setModelUsageSetting("),
+  source.indexOf("function syncModelUsageSetting(")
 );
 const temperatureInput = {
   value: "0.8", valueAsNumber: 0.8, dataset: {modelTemperature: "model"}
@@ -562,12 +571,13 @@ const elements = {
   }})},
   savedModelsList: {
     addEventListener() {},
-    querySelectorAll: () => [temperatureInput]
+    querySelectorAll: (selector) =>
+      selector === "[data-model-temperature]" ? [temperatureInput] : []
   },
   savedModelId: {value: "", addEventListener() {}}, fastModel: {value: ""},
   brainModel: {value: ""},
   reasoningEffort: {value: "default"}, fastReasoningEffort: {value: "off"},
-  addSavedModel: {addEventListener() {}}, contextCompactionThreshold: {valueAsNumber: 7500},
+  addSavedModel: {addEventListener() {}},
   mcpLazyLoading: {checked: true}, mcpIncludeDescriptions: {checked: false},
   fencedCodeCommands: {checked: false},
   mcpControls: {querySelectorAll: () => []},
@@ -655,10 +665,13 @@ assert(html.includes('id="model-menu"'));
 assert(html.includes('id="brain-model"'));
 assert.equal(ui.saved.length, 2);
 assert.equal(ui.saved[1].children[0].checked, true);
-assert.equal(ui.saved[0].children[3].disabled, false);
 assert.equal(ui.saved[0].children[1].title, "local:latest");
 assert.equal(ui.saved[0].children[2].children[1].value, "");
 assert.equal(ui.saved[0].children[2].children[1].dataset.modelTemperature, "local:latest");
+assert.equal(ui.saved[0].children[3].children[1].value, "");
+assert.equal(ui.saved[0].children[3].children[1].dataset.modelCompactionThreshold, "local:latest");
+assert.equal(ui.saved[0].children[4].disabled, false);
+assert.equal(ui.saved[1].children[4].textContent, "Default");
 assert.equal(ui.choices.length, 2);
 assert.equal(ui.choices[1].attributes["aria-checked"], "true");
 assert.equal(elements.brainModel.children.length, 3);
@@ -1614,14 +1627,16 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
             self.assertTrue(self.wait_finished(first)["result"]["canceled"])
             self.assertFalse(self.wait_finished(second)["result"].get("canceled", False))
 
-    def test_config_endpoint_returns_compaction_threshold(self):
-        self.state.config["context_compaction_threshold_tokens"] = 7000
+    def test_config_endpoint_returns_per_model_compaction_threshold(self):
         self.state.config["fenced_code_commands"] = True
         self.state.config["mcp_include_descriptions"] = True
         self.state.config["fast_model"] = self.state.config["model"]
         self.state.config["brain_model"] = self.state.config["model"]
         self.state.config["model_usage"] = {
-            self.state.config["model"]: {"temperature": 0.6}
+            self.state.config["model"]: {
+                "temperature": 0.6,
+                "context_compaction_threshold": 7000,
+            }
         }
         with (
             patch.object(loa_web, "list_user_skills", return_value=[]),
@@ -1631,7 +1646,11 @@ class BackgroundSessionEndpointTests(unittest.TestCase):
         ):
             status, config = self.request("/api/config")
         self.assertEqual(status, 200)
-        self.assertEqual(config["context_compaction_threshold_tokens"], 7000)
+        self.assertNotIn("context_compaction_threshold_tokens", config)
+        self.assertEqual(
+            config["model_usage"][config["model"]]["context_compaction_threshold"],
+            7000,
+        )
         self.assertTrue(config["mcp_include_descriptions"])
         self.assertEqual(config["models"], [config["model"]])
         self.assertEqual(config["fast_model"], config["model"])
@@ -3697,10 +3716,10 @@ class WebSettingsTests(unittest.TestCase):
         payload["fenced_code_commands"] = True
         payload["mcp_lazy_loading"] = False
         payload["mcp_include_descriptions"] = True
-        payload["context_compaction_threshold_tokens"] = 7500
         payload["model_usage"] = {
             "test-model": {
                 "context_limit": 32000,
+                "context_compaction_threshold": 7500,
                 "temperature": 1.4,
                 "usd_per_million": {"prompt": 1, "cached_prompt": 0.5, "completion": 2},
             }
@@ -3730,7 +3749,13 @@ class WebSettingsTests(unittest.TestCase):
                 self.assertEqual(loa_storage.load_config()["reasoning_effort"], "high")
                 self.assertEqual(loa_storage.load_config()["fast_reasoning_effort"], "medium")
                 self.assertEqual(loa_storage.load_config()["model_usage"]["test-model"]["temperature"], 1.4)
-                self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], 7500)
+                self.assertEqual(
+                    loa_storage.load_config()["model_usage"]["test-model"]["context_compaction_threshold"],
+                    7500,
+                )
+                self.assertNotIn(
+                    "context_compaction_threshold_tokens", loa_storage.load_config()
+                )
                 self.assertFalse(loa_storage.load_config()["mcp_lazy_loading"])
                 self.assertTrue(loa_storage.load_config()["mcp_include_descriptions"])
             saved = json.loads(path.read_text())
@@ -3739,7 +3764,10 @@ class WebSettingsTests(unittest.TestCase):
         self.assertEqual(saved["image_gen"]["model"], "test-image-model")
         self.assertTrue(saved["menu_icons"])
         self.assertTrue(saved["fenced_code_commands"])
-        self.assertEqual(saved["context_compaction_threshold_tokens"], 7500)
+        self.assertNotIn("context_compaction_threshold_tokens", saved)
+        self.assertEqual(
+            saved["model_usage"]["test-model"]["context_compaction_threshold"], 7500
+        )
         self.assertFalse(saved["mcp_lazy_loading"])
         self.assertTrue(saved["mcp_include_descriptions"])
         self.assertEqual(saved["models"], ["test-model", "another-model"])
@@ -3836,33 +3864,48 @@ class WebSettingsTests(unittest.TestCase):
                 loaded = loa_storage.load_config()
             self.assertEqual(loaded["model_usage"][config["model"]]["temperature"], 1.2)
 
-    def test_compaction_threshold_validation_and_default_migration(self):
+    def test_legacy_global_compaction_threshold_migrates_to_saved_models(self):
+        config = loa_web.default_config()
+        config["models"] = [config["model"], "another-model"]
+        config["model_usage"] = {"another-model": {"context_limit": 8192}}
+        config["context_compaction_threshold_tokens"] = 7000
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
-            config = loa_web.default_config()
-            del config["context_compaction_threshold_tokens"]
-            del config["mcp_lazy_loading"]
-            del config["mcp_include_descriptions"]
             path.write_text(json.dumps(config))
             with (
                 patch.object(loa_storage, "config_file_path", return_value=path),
                 patch.object(loa_storage, "ensure_skills_directory"),
             ):
                 loaded = loa_storage.load_config()
-                self.assertEqual(loaded["context_compaction_threshold_tokens"], 30000)
-                self.assertTrue(loaded["mcp_lazy_loading"])
-                self.assertFalse(loaded["mcp_include_descriptions"])
-                self.assertEqual(json.loads(path.read_text())["context_compaction_threshold_tokens"], 30000)
-                self.assertTrue(json.loads(path.read_text())["mcp_lazy_loading"])
-                self.assertFalse(json.loads(path.read_text())["mcp_include_descriptions"])
-                for value in (0, 1, 90000):
-                    loaded["context_compaction_threshold_tokens"] = value
-                    loa_storage.save_config(loaded)
-                    self.assertEqual(loa_storage.load_config()["context_compaction_threshold_tokens"], value)
-                for value in (-1, True, 1.5, "12", None):
-                    loaded["context_compaction_threshold_tokens"] = value
-                    with self.assertRaisesRegex(ValueError, "non-negative integer"):
-                        loa_storage.save_config(loaded)
+            saved = json.loads(path.read_text())
+        self.assertNotIn("context_compaction_threshold_tokens", loaded)
+        self.assertNotIn("context_compaction_threshold_tokens", saved)
+        self.assertEqual(
+            loaded["model_usage"][config["model"]]["context_compaction_threshold"], 7000
+        )
+        self.assertEqual(
+            loaded["model_usage"]["another-model"]["context_compaction_threshold"], 7000
+        )
+        self.assertEqual(
+            loaded["model_usage"]["another-model"]["context_limit"], 8192
+        )
+
+    def test_per_model_compaction_threshold_validation(self):
+        for value in (0, 1, 90000):
+            with self.subTest(threshold=value):
+                config = loa_web.default_config()
+                config["model_usage"] = {
+                    config["model"]: {"context_compaction_threshold": value}
+                }
+                loa_usage.validate_model_usage(config["model_usage"])
+        for value in (-1, True, 1.5, "12"):
+            with self.subTest(threshold=value):
+                config = loa_web.default_config()
+                config["model_usage"] = {
+                    config["model"]: {"context_compaction_threshold": value}
+                }
+                with self.assertRaisesRegex(ValueError, "Compaction threshold|compaction threshold"):
+                    loa_usage.validate_model_usage(config["model_usage"])
 
     def test_mcp_include_descriptions_requires_a_boolean(self):
         config = loa_web.default_config()

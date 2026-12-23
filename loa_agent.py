@@ -1441,42 +1441,53 @@ def _truncate_model_tool_output(content: str, *, untrusted_wrapped: bool = False
     )
 
 
+def _model_usage_settings(
+    config: AssistantConfig,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Return the saved per-model settings for one model."""
+    model_usage = config.get("model_usage", {})
+    if not isinstance(model_usage, dict):
+        return {}
+    settings = model_usage.get(model or config["model"], {})
+    return settings if isinstance(settings, dict) else {}
+
+
+def _positive_tokens(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _per_model_compaction_threshold(config: AssistantConfig) -> int | None:
+    return _positive_tokens(
+        _model_usage_settings(config).get("context_compaction_threshold")
+    )
+
+
 def _context_compaction_threshold(
     config: AssistantConfig,
     detected_context_limit: int | None = None,
     *,
     context_limit_checked: bool = False,
 ) -> int:
-    threshold = config.get(
-        "context_compaction_threshold_tokens",
-        DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
-    )
-    if threshold not in (0, DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS):
-        return threshold
-    model_usage = config.get("model_usage", {})
-    model_settings = (
-        model_usage.get(config["model"], {})
-        if isinstance(model_usage, dict)
-        else {}
-    )
-    context_limit = (
-        model_settings.get("context_limit")
-        if isinstance(model_settings, dict)
-        else None
-    )
-    if not isinstance(context_limit, int) or isinstance(context_limit, bool) or context_limit <= 0:
-        if context_limit_checked:
-            context_limit = detected_context_limit
-        else:
-            context_limit = ollama_context_limit(
-                config.get("ollama_host") or DEFAULT_OLLAMA_HOST,
-                config["model"],
+    """Resolve the compaction threshold from the active model's settings."""
+    per_model_threshold = _per_model_compaction_threshold(config)
+    if per_model_threshold is not None:
+        return per_model_threshold
+    context_limit = _positive_tokens(_model_usage_settings(config).get("context_limit"))
+    if context_limit is None:
+        context_limit = (
+            _positive_tokens(detected_context_limit)
+            if context_limit_checked
+            else _positive_tokens(
+                ollama_context_limit(
+                    config.get("ollama_host") or DEFAULT_OLLAMA_HOST,
+                    config["model"],
+                )
             )
-    if (
-        isinstance(context_limit, int)
-        and not isinstance(context_limit, bool)
-        and context_limit > 0
-    ):
+        )
+    if context_limit is not None:
         return min(DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS, context_limit * 3 // 4)
     return DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
 
@@ -1752,21 +1763,14 @@ def _request_assistant_message(
         TOOLS if tools_override is None else tools_override,
         include_descriptions=include_mcp_descriptions,
     )
-    usage_settings = config.get("model_usage", {})
-    model_usage_settings = usage_settings.get(config["model"], {})
-    has_configured_context_limit = (
-        isinstance(model_usage_settings, dict)
-        and "context_limit" in model_usage_settings
-    )
-    threshold_setting = config.get(
-        "context_compaction_threshold_tokens",
-        DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
-    )
+    model_usage_settings = _model_usage_settings(config)
+    has_configured_context_limit = "context_limit" in model_usage_settings
+    has_configured_compaction_threshold = _per_model_compaction_threshold(config) is not None
     should_detect_context_limit = (
         compact_history
         and not scheduled
-        and threshold_setting in (0, DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS)
         and not has_configured_context_limit
+        and not has_configured_compaction_threshold
     )
     detected_context_limit = (
         ollama_context_limit(
@@ -1837,11 +1841,7 @@ def _request_assistant_message(
             "medium": "medium",
             "high": "high",
         }[reasoning_effort]
-        temperature = (
-            model_usage_settings.get("temperature")
-            if isinstance(model_usage_settings, dict)
-            else None
-        )
+        temperature = model_usage_settings.get("temperature")
         if temperature is not None:
             options = dict(parameters.get("options", {}))
             options["temperature"] = float(temperature)
@@ -1885,7 +1885,7 @@ def _request_assistant_message(
         usage = _field(message, "_loa_usage") or {}
         settings = config.get("model_usage", {})
         detected_limit = None
-        if "context_limit" not in settings.get(config["model"], {}):
+        if "context_limit" not in model_usage_settings:
             detected_limit = (
                 detected_context_limit
                 if should_detect_context_limit

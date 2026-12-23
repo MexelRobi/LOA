@@ -136,7 +136,6 @@ const elements = {
   brainModel: document.querySelector("#brain-model"),
   ollamaHost: document.querySelector("#ollama-host"),
   modelUsage: document.querySelector("#model-usage"),
-  contextCompactionThreshold: document.querySelector("#context-compaction-threshold"),
   mcpLazyLoading: document.querySelector("#mcp-lazy-loading"),
   mcpIncludeDescriptions: document.querySelector("#mcp-include-descriptions"),
   menuIcons: document.querySelector("#menu-icons"),
@@ -1536,39 +1535,66 @@ function syncSettingsTheme() {
   document.body.classList.toggle("theme-settings", !elements.settingsPanel.hidden);
 }
 
+function setModelUsageSetting(modelUsage, model, key, value) {
+  const settings = modelUsage[model] ?? {};
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    throw new Error(`Model usage settings for ${model} must be a JSON object.`);
+  }
+  const next = { ...settings };
+  if (value === null) {
+    delete next[key];
+    if (Object.keys(next).length) modelUsage[model] = next;
+    else delete modelUsage[model];
+  } else {
+    next[key] = value;
+    modelUsage[model] = next;
+  }
+}
+
 function updateModelTemperature(modelUsage, model, inputValue, inputNumber) {
   const temperature = inputValue === "" ? null : inputNumber;
   if (temperature !== null
       && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
     throw new Error(`Temperature for ${model} must be between 0.0 and 2.0.`);
   }
-  const settings = modelUsage[model] ?? {};
-  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
-    throw new Error(`Model usage settings for ${model} must be a JSON object.`);
-  }
-  if (temperature === null) {
-    delete settings.temperature;
-    if (Object.keys(settings).length) modelUsage[model] = settings;
-    else delete modelUsage[model];
-  } else {
-    settings.temperature = temperature;
-    modelUsage[model] = settings;
-  }
+  setModelUsageSetting(modelUsage, model, "temperature", temperature);
 }
 
-function syncModelTemperature(model, input) {
+function updateModelCompactionThreshold(modelUsage, model, inputValue, inputNumber) {
+  const threshold = inputValue === "" ? null : inputNumber;
+  if (threshold !== null
+      && (!Number.isSafeInteger(threshold) || threshold < 0)) {
+    throw new Error(`Compaction threshold for ${model} must be a non-negative integer.`);
+  }
+  setModelUsageSetting(modelUsage, model, "context_compaction_threshold", threshold);
+}
+
+function syncModelUsageSetting(model, input, update, errorLabel) {
   try {
     const modelUsage = JSON.parse(elements.modelUsage.value || "{}");
     if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
       throw new Error("Model usage settings must be a JSON object.");
     }
-    updateModelTemperature(modelUsage, model, input.value, input.valueAsNumber);
+    update(modelUsage, model, input.value, input.valueAsNumber);
     settingsModelUsage = modelUsage;
     elements.modelUsage.value = JSON.stringify(modelUsage, null, 2);
     setStatus(elements.settingsStatus, "");
   } catch (error) {
-    setStatus(elements.settingsStatus, error.message);
+    setStatus(elements.settingsStatus, `${errorLabel}: ${error.message}`);
   }
+}
+
+function syncModelTemperature(model, input) {
+  syncModelUsageSetting(model, input, updateModelTemperature, "Temperature");
+}
+
+function syncModelCompactionThreshold(model, input) {
+  syncModelUsageSetting(
+    model,
+    input,
+    updateModelCompactionThreshold,
+    "Compaction threshold",
+  );
 }
 
 function renderSavedModels() {
@@ -1610,6 +1636,24 @@ function renderSavedModels() {
     temperature.addEventListener("change", () => syncModelTemperature(model, temperature));
     temperatureLabel.append(temperatureText, temperature);
     row.append(temperatureLabel);
+    const compactionLabel = document.createElement("label");
+    compactionLabel.className = "saved-model-temperature";
+    compactionLabel.title = `Compaction threshold for ${model}; leave blank to use the model context limit or the 30,000-token default.`;
+    const compactionText = document.createElement("span");
+    compactionText.textContent = "Compact";
+    const compaction = document.createElement("input");
+    compaction.type = "number";
+    compaction.min = "0";
+    compaction.step = "1";
+    compaction.placeholder = "Default";
+    compaction.value = settingsModelUsage[model]?.context_compaction_threshold == null
+      ? ""
+      : String(settingsModelUsage[model].context_compaction_threshold);
+    compaction.dataset.modelCompactionThreshold = model;
+    compaction.setAttribute("aria-label", `Compaction threshold for ${model}`);
+    compaction.addEventListener("change", () => syncModelCompactionThreshold(model, compaction));
+    compactionLabel.append(compactionText, compaction);
+    row.append(compactionLabel);
     if (model === settingsDefaultModel) {
       const badge = document.createElement("small");
       badge.textContent = "Default";
@@ -1765,7 +1809,6 @@ function showSettings(config, isSetup, openPanel = true) {
   renderSavedModels();
   elements.fastModel.value = config.fast_model || "";
   elements.brainModel.value = config.brain_model || "";
-  elements.contextCompactionThreshold.value = config.context_compaction_threshold_tokens;
   elements.mcpLazyLoading.checked = config.mcp_lazy_loading !== false;
   elements.mcpIncludeDescriptions.checked = config.mcp_include_descriptions === true;
   elements.menuIcons.checked = config.menu_icons === true;
@@ -4255,10 +4298,6 @@ elements.settingsForm.addEventListener("submit", async (event) => {
     }
     const mcpServers = JSON.parse(elements.mcpServers.value || "[]");
     const modelUsage = JSON.parse(elements.modelUsage.value || "{}");
-    const threshold = elements.contextCompactionThreshold.valueAsNumber;
-    if (!Number.isSafeInteger(threshold) || threshold < 0) {
-      throw new Error("Context compaction threshold must be a non-negative integer.");
-    }
     if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
       throw new Error("Model usage settings must be a JSON object.");
     }
@@ -4269,6 +4308,14 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       updateModelTemperature(
         modelUsage,
         input.dataset.modelTemperature,
+        input.value,
+        input.valueAsNumber,
+      );
+    }
+    for (const input of elements.savedModelsList.querySelectorAll("[data-model-compaction-threshold]")) {
+      updateModelCompactionThreshold(
+        modelUsage,
+        input.dataset.modelCompactionThreshold,
         input.value,
         input.valueAsNumber,
       );
@@ -4299,7 +4346,6 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       menu_icons: elements.menuIcons.checked,
       fenced_code_commands: elements.fencedCodeCommands.checked,
       model_usage: modelUsage,
-      context_compaction_threshold_tokens: threshold,
       mcp_lazy_loading: elements.mcpLazyLoading.checked,
       mcp_include_descriptions: elements.mcpIncludeDescriptions.checked,
     });

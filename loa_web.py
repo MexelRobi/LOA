@@ -76,7 +76,6 @@ from loa_shell import shell_sessions
 from loa_config import (
     AssistantConfig,
     build_system_prompt,
-    DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     DEFAULT_NAME,
     DEFAULT_OLLAMA_HOST,
     DEFAULT_PROMPT,
@@ -661,9 +660,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                             "fenced_code_commands", False
                         ),
                         "model_usage": state.config.get("model_usage", {}),
-                        "context_compaction_threshold_tokens": state.config.get(
-                            "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
-                        ),
                         "skills": list_user_skills(state.config.get("skill_states", {})),
                         "mcp_status": mcp_manager.statuses(),
                         "default_ollama_host": DEFAULT_OLLAMA_HOST,
@@ -1248,12 +1244,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 state.config.get("fenced_code_commands", False),
             ),
             "model_usage": payload.get("model_usage", state.config.get("model_usage", {})),
-            "context_compaction_threshold_tokens": payload.get(
-                "context_compaction_threshold_tokens",
-                state.config.get(
-                    "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
-                ),
-            ),
         }
         if (assistant_config["skill_states"] != state.config.get("skill_states", {})
                 and any(operation.get("running") for operation in state.chat_operations.values())):

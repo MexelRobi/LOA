@@ -1391,9 +1391,20 @@ class StreamingChatTests(unittest.TestCase):
         config = loa_config.default_config()
         with patch("loa_agent.ollama_context_limit", return_value=16000) as detect:
             self.assertEqual(loa_agent._context_compaction_threshold(config), 12000)
-            config["context_compaction_threshold_tokens"] = 9000
+            config["model_usage"] = {config["model"]: {"context_compaction_threshold": 9000}}
             self.assertEqual(loa_agent._context_compaction_threshold(config), 9000)
         detect.assert_called_once()
+
+    def test_per_model_compaction_threshold_applies_to_the_active_model(self):
+        config = loa_config.default_config()
+        config["models"] = [config["model"], "other-model"]
+        config["model_usage"] = {
+            "other-model": {"context_compaction_threshold": 4000},
+        }
+        with patch("loa_agent.ollama_context_limit", return_value=16000):
+            self.assertEqual(loa_agent._context_compaction_threshold(config), 12000)
+            config["model"] = "other-model"
+            self.assertEqual(loa_agent._context_compaction_threshold(config), 4000)
 
     def test_model_history_retains_complete_recent_tool_rounds(self):
         messages = [{"role": "user", "content": "current"}]
@@ -1454,8 +1465,13 @@ class StreamingChatTests(unittest.TestCase):
         client.chat.return_value = {"message": {"content": "Done."}}
         config = loa_config.default_config()
         with patch("loa_agent.build_system_prompt", return_value="system"):
-            for threshold in (100, 1000, 0):
-                config["context_compaction_threshold_tokens"] = threshold
+            for threshold in (100, 1000, None):
+                if threshold is None:
+                    config["model_usage"] = {}
+                else:
+                    config["model_usage"] = {
+                        config["model"]: {"context_compaction_threshold": threshold}
+                    }
                 loa_agent._request_assistant_message(config, messages, client, plain_chat=True)
                 sent = client.chat.call_args.kwargs["messages"]
                 compacted = any("Earlier conversation summary:" in m["content"] for m in sent)
@@ -1467,7 +1483,6 @@ class StreamingChatTests(unittest.TestCase):
 
     def test_request_forwards_only_configured_temperature(self):
         config = loa_config.default_config()
-        config["context_compaction_threshold_tokens"] = 12000
         client = Mock()
         client.chat.return_value = {"message": {"content": "Done."}}
         messages = [{"role": "user", "content": "Respond."}]

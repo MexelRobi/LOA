@@ -28,7 +28,6 @@ class AssistantConfig(TypedDict):
     menu_icons: bool
     fenced_code_commands: bool
     model_usage: dict[str, dict[str, Any]]
-    context_compaction_threshold_tokens: int
 
 
 DEFAULT_NAME = "LOA"
@@ -202,7 +201,6 @@ def default_config() -> AssistantConfig:
         "menu_icons": False,
         "fenced_code_commands": False,
         "model_usage": {},
-        "context_compaction_threshold_tokens": DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     }
 
 

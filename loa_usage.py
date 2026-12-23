@@ -85,6 +85,7 @@ def validate_model_usage(value: object) -> None:
             raise ValueError("Model usage settings must map model names to objects.")
         if set(settings) - {
             "context_limit", "usd_per_million", "credits_per_million", "temperature",
+            "context_compaction_threshold",
         }:
             raise ValueError(f"Unknown usage setting for model {model}.")
         temperature = settings.get("temperature")
@@ -96,6 +97,16 @@ def validate_model_usage(value: object) -> None:
         ):
             raise ValueError(
                 f"Temperature for model {model} must be null or a finite number between 0.0 and 2.0."
+            )
+        compaction_threshold = settings.get("context_compaction_threshold")
+        if compaction_threshold is not None and (
+            isinstance(compaction_threshold, bool)
+            or not isinstance(compaction_threshold, int)
+            or compaction_threshold < 0
+        ):
+            raise ValueError(
+                f"Context compaction threshold for model {model} must be null "
+                "or a non-negative integer."
             )
         limit = settings.get("context_limit", DEFAULT_CONTEXT_LIMIT)
         if not isinstance(limit, int) or isinstance(limit, bool) or not 0 < limit <= 2**63 - 1:

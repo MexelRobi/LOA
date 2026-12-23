@@ -19,7 +19,6 @@ from loa_config import (
     DEFAULT_NAME,
     DEFAULT_IMAGE_GEN_CONFIG,
     DEFAULT_COREML_SD_MODEL,
-    DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS,
     DEFAULT_MCP_SERVERS,
     DEFAULT_PROMPT,
     IMAGE_GEN_PROVIDERS,
@@ -634,6 +633,31 @@ def _migrate_legacy_temperature(
     return migrated
 
 
+def _migrate_legacy_compaction_threshold(
+    model_usage: object,
+    saved_models: list[str],
+    legacy_threshold: object,
+) -> object:
+    """Move a former global compaction threshold onto each saved model."""
+    if (
+        not isinstance(legacy_threshold, int)
+        or isinstance(legacy_threshold, bool)
+        or legacy_threshold <= 0
+        or not isinstance(model_usage, dict)
+    ):
+        return model_usage
+    migrated = deepcopy(model_usage)
+    for model in saved_models:
+        settings = migrated.get(model)
+        if settings is None:
+            settings = {}
+        if not isinstance(settings, dict):
+            continue
+        settings.setdefault("context_compaction_threshold", legacy_threshold)
+        migrated[model] = settings
+    return migrated
+
+
 def load_config() -> AssistantConfig | None:
     """Load saved settings, returning None when the user has not set up LOA."""
     ensure_skills_directory()
@@ -666,6 +690,15 @@ def load_config() -> AssistantConfig | None:
     normalized_models = normalize_models(data.get("models"), data["model"])
     raw_fast = data.get("fast_model", "")
     raw_brain = data.get("brain_model", "")
+    model_usage = _migrate_legacy_compaction_threshold(
+        _migrate_legacy_temperature(
+            data.get("model_usage", {}),
+            data["model"].strip(),
+            data.get("temperature"),
+        ),
+        normalized_models,
+        data.get("context_compaction_threshold_tokens"),
+    )
     config: AssistantConfig = {
         "name": DEFAULT_NAME,
         "model": data["model"].strip(),
@@ -687,14 +720,7 @@ def load_config() -> AssistantConfig | None:
         "skill_states": data.get("skill_states", {}),
         "menu_icons": data.get("menu_icons", False),
         "fenced_code_commands": data.get("fenced_code_commands", False),
-        "model_usage": _migrate_legacy_temperature(
-            data.get("model_usage", {}),
-            data["model"].strip(),
-            data.get("temperature"),
-        ),
-        "context_compaction_threshold_tokens": data.get(
-            "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
-        ),
+        "model_usage": model_usage,
     }
     _validate_extension_config(config)
     needs_save = (
@@ -711,7 +737,7 @@ def load_config() -> AssistantConfig | None:
         or "temperature" in data
         or "skill_states" not in data
         or "fenced_code_commands" not in data
-        or "context_compaction_threshold_tokens" not in data
+        or "context_compaction_threshold_tokens" in data
         or data.get("name") != DEFAULT_NAME
         or data.get("prompt") != DEFAULT_PROMPT
     )
@@ -725,7 +751,10 @@ def save_config(config: AssistantConfig) -> None:
     path = config_file_path()
     host = config.get("ollama_host", "").strip()
     saved_config: AssistantConfig = {
-        **{key: value for key, value in config.items() if key != "temperature"},
+        **{
+            key: value for key, value in config.items()
+            if key not in ("temperature", "context_compaction_threshold_tokens")
+        },
         "name": DEFAULT_NAME,
         "prompt": DEFAULT_PROMPT,
         "model": config["model"].strip(),
@@ -746,13 +775,14 @@ def save_config(config: AssistantConfig) -> None:
         "skill_states": config.get("skill_states", {}),
         "menu_icons": config.get("menu_icons", False),
         "fenced_code_commands": config.get("fenced_code_commands", False),
-        "model_usage": _migrate_legacy_temperature(
-            config.get("model_usage", {}),
-            config["model"],
-            config.get("temperature"),
-        ),
-        "context_compaction_threshold_tokens": config.get(
-            "context_compaction_threshold_tokens", DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+        "model_usage": _migrate_legacy_compaction_threshold(
+            _migrate_legacy_temperature(
+                config.get("model_usage", {}),
+                config["model"],
+                config.get("temperature"),
+            ),
+            normalize_models(config.get("models"), config["model"]),
+            config.get("context_compaction_threshold_tokens"),
         ),
     }
     _validate_extension_config(saved_config)
@@ -792,9 +822,6 @@ def _validate_extension_config(config: AssistantConfig) -> None:
     normalize_reasoning_effort(config.get("reasoning_effort", "default"))
     normalize_reasoning_effort(config.get("fast_reasoning_effort", "off"))
     validate_model_usage(config.get("model_usage", {}))
-    threshold = config.get("context_compaction_threshold_tokens")
-    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 0:
-        raise ValueError("Context compaction threshold must be a non-negative integer.")
     if not isinstance(config.get("menu_icons"), bool):
         raise ValueError("Menu icons must be a boolean.")
     if not isinstance(config.get("fenced_code_commands"), bool):
