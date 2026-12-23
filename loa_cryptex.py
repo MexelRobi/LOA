@@ -739,6 +739,24 @@ def bootstrap(
             )
         )
 
+    if current_state not in ACTIVE_STATES:
+        # A disabled or incompatible patch must stay off until re-activated.
+        detail = (
+            f"Patch {patch_id} is in state {current_state!r}, so the overlay is "
+            "not loaded. Re-activate it to retry."
+        )
+        return finish(
+            _inactive_boot(
+                reason=current_state,
+                detail=detail,
+                state=current_state,
+                patch_id=patch_id,
+                dev_mode=resolved_dev_mode,
+                read_only=read_only,
+                warnings=warnings,
+            )
+        )
+
     if current_state == "probation" and not read_only:
         detail = (
             "The previous start with this patch never confirmed a healthy boot, "

@@ -194,8 +194,12 @@ def uninstall_web_service() -> bool:
     return True
 
 
-def restart_web_service() -> str:
-    """Restart the loaded LOA LaunchAgent so a patch change takes effect."""
+def restart_web_service_for_patch() -> str:
+    """Restart the loaded LOA LaunchAgent so a patch change takes effect.
+
+    Differs from restart_web_service() by returning a message for the WebUI
+    and by raising when there is nothing to restart.
+    """
     if sys.platform != "darwin":
         raise RuntimeError("The LOA background web service is currently supported only on macOS.")
     if not launch_agent_path().exists():

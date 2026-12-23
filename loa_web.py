@@ -1731,10 +1731,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "result": result, **self._patch_status(include_remote=True)})
                 return
             if operation == "restart_service":
-                from loa_service import restart_web_service
+                from loa_service import restart_web_service_for_patch
 
                 try:
-                    message = restart_web_service()
+                    message = restart_web_service_for_patch()
                 except (OSError, RuntimeError, ValueError) as error:
                     self._send_json(
                         {"error": f"Could not restart the LOA service: {error}"},
