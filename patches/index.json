@@ -1,14 +1,4 @@
 {
   "format": 1,
-  "patches": [
-    {
-      "patch_id": "beta",
-      "description": "Beta channel: Beta Channel badge, SVG theme toggle, Spotlight search, smooth sidebar & scroll fixes",
-      "created_at": "2026-12-23T12:19:45+00:00",
-      "base_binary_sha256": "07c04dd617a9faba300382e39e886c06af9796b7e75a740b54b3f87495f92151",
-      "archive": "beta.loapatch",
-      "archive_sha256": "d4bf2c15340261983c0ac95783c84ffc9a114c9d72f2a795a366893551d044a4",
-      "download_url": "https://raw.githubusercontent.com/MexelRobi/LOA/main/patches/beta.loapatch"
-    }
-  ]
+  "patches": []
 }
