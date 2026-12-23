@@ -3186,10 +3186,12 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         try:
             from loa_cryptex import resolve_web_asset
 
-            asset_path = resolve_web_asset(name)
+            candidate = resolve_web_asset(name)
+            if candidate is not None and candidate.is_file():
+                asset_path = candidate
         except (ImportError, RuntimeError, OSError):
             asset_path = None
-        if asset_path is None or not asset_path.is_file():
+        if asset_path is None:
             asset_path = web_asset_directory() / name
         try:
             content = asset_path.read_bytes()

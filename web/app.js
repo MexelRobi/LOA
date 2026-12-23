@@ -5236,12 +5236,21 @@ function renderPatchLists(report) {
     actions.append(
       patchActionButton(
         "Delete",
-        () => {
+        async () => {
           if (!window.confirm(`Delete patch ${entry.patch_id} from disk?`)) return;
-          void patchRequest(
+          const res = await patchRequest(
             { action: "delete", patch_id: entry.patch_id },
             `Deleting ${entry.patch_id}...`,
           );
+          if (res && window.confirm("Patch deleted. Restart LOA service now to unload patched files?")) {
+            try {
+              await api("/api/patches", { action: "restart_service" });
+              setStatus(elements.patchStatus, "Restarting... reloading page shortly.");
+              setTimeout(() => window.location.reload(), 2500);
+            } catch (error) {
+              setStatus(elements.patchStatus, error.message);
+            }
+          }
         },
         { danger: true },
       ),
