@@ -5323,7 +5323,7 @@ elements.patchRestartService.addEventListener("click", async () => {
 
 loadApplication();
 
-/* Cryptex Mod: Beta Flag & SVG Theme Toggle */
+/* Beta Flag & SVG Theme Toggle */
 (() => {
   const STORAGE_KEY = "loa_cryptex_theme";
   const root = document.documentElement;
@@ -5373,4 +5373,70 @@ loadApplication();
   mountToggle();
   void checkBetaFlag();
   setTimeout(() => { void checkBetaFlag(); }, 1500);
+})();
+
+/* Beta: Auto-collapse tall code blocks */
+setInterval(() => { document.querySelectorAll(".code-block pre:not([data-fit])").forEach(el => { el.dataset.fit = "1"; if (el.scrollHeight > 360) { el.style.maxHeight = "220px"; el.title = "Click to expand"; el.onclick = () => { el.style.maxHeight = el.style.maxHeight === "none" ? "220px" : "none"; }; } }); }, 800);
+
+/* Beta: Floating scroll-to-bottom button */
+(() => { const b = document.createElement("button"); b.textContent = "↓"; b.style.cssText = "position:fixed;right:24px;bottom:92px;z-index:30;width:32px;height:32px;border-radius:999px;display:none;"; b.onclick = () => elements.messages.scrollTo({top: elements.messages.scrollHeight, behavior: "smooth"}); document.body.append(b); elements.messages?.addEventListener("scroll", () => { b.style.display = (elements.messages.scrollHeight - elements.messages.scrollTop - elements.messages.clientHeight > 180) ? "grid" : "none"; }); })();
+
+/* Beta: Live token estimator */
+(() => { const tag = document.createElement("span"); tag.style.cssText = "color:var(--muted);font:11px var(--mono);"; elements.chatControls?.prepend(tag); elements.messageInput?.addEventListener("input", () => { const len = elements.messageInput.value.trim().length; tag.textContent = len ? `~${Math.ceil(len/4)} tok` : ""; }); })();
+
+/* Beta: Esc closes open panels */
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !elements.settingsPanel.hidden) elements.settingsClose.click(); });
+
+/* Spotlight Search Logic */
+(() => {
+  const box = document.getElementById("cryptex-spotlight");
+  const inp = document.getElementById("cryptex-spotlight-input");
+  const res = document.getElementById("cryptex-spotlight-results");
+  if (!box || !inp || !res) return;
+  let idx = 0, items = [];
+
+  const render = (q = "") => {
+    const query = q.trim().toLocaleLowerCase();
+    const pMap = new Map((projectEntries || []).map(x => [x.id, x.name]));
+    const projs = (projectEntries || []).filter(x => !query || `${x.name} ${x.description || ""}`.toLocaleLowerCase().includes(query)).slice(0, 5).map(x => ({ kind: "project", id: x.id, title: x.name, sub: x.description || x.directory || "Project", badge: "Project" }));
+    const chats = (savedChatEntries || []).filter(c => !query || `${c.title || ""} ${c.summary || ""} ${pMap.get(c.project_id) || ""}`.toLocaleLowerCase().includes(query)).slice(0, 25).map(c => ({ kind: "chat", id: c.id, title: c.title || "Untitled", sub: c.summary || "", badge: c.project_id ? (pMap.get(c.project_id) || "Project") : "" }));
+    items = [...projs, ...chats];
+    res.replaceChildren();
+    items.forEach((it, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `cryptex-spotlight-item${i === idx ? " is-selected" : ""}`;
+      b.innerHTML = `<span class="cryptex-spotlight-item-main"><span class="cryptex-spotlight-item-title"></span><span class="cryptex-spotlight-item-sub"></span></span>${it.badge ? `<span class="cryptex-spotlight-badge"></span>` : ""}`;
+      b.querySelector(".cryptex-spotlight-item-title").textContent = it.title;
+      b.querySelector(".cryptex-spotlight-item-sub").textContent = it.sub;
+      if (it.badge) b.querySelector(".cryptex-spotlight-badge").textContent = it.badge;
+      b.onclick = () => openItem(it);
+      res.append(b);
+    });
+  };
+
+  const openItem = async (it) => {
+    box.hidden = true;
+    if (it.kind === "project") await showProjectWorkspace(it.id);
+    else showChatTranscript(await api("/api/chats", { action: "open", chat_id: it.id }));
+  };
+
+  const openBox = async () => {
+    if (!authenticated || !configured) return;
+    idx = 0; box.hidden = false; inp.value = ""; render(""); inp.focus();
+    await Promise.allSettled([refreshHomeChats(true), refreshProjectData()]);
+    if (!box.hidden) render(inp.value);
+  };
+
+  box.addEventListener("click", e => { if (e.target === box) box.hidden = true; });
+  inp.addEventListener("input", () => { idx = 0; render(inp.value); });
+  inp.addEventListener("keydown", e => {
+    if (e.key === "Escape") box.hidden = true;
+    else if (e.key === "ArrowDown" && items.length) { e.preventDefault(); idx = (idx + 1) % items.length; render(inp.value); }
+    else if (e.key === "ArrowUp" && items.length) { e.preventDefault(); idx = (idx - 1 + items.length) % items.length; render(inp.value); }
+    else if (e.key === "Enter" && items[idx]) { e.preventDefault(); void openItem(items[idx]); }
+  });
+
+  elements.sidebarSearchToggle?.addEventListener("click", e => { e.preventDefault(); e.stopImmediatePropagation(); void openBox(); }, true);
+  document.addEventListener("keydown", e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); box.hidden ? void openBox() : (box.hidden = true); } });
 })();
