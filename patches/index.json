@@ -21,7 +21,7 @@
     },
     {
       "patch_id": "beta",
-      "description": "Beta channel: upcoming 3.1 features (topbar theme toggle & UI previews)",
+      "description": "Beta channel: upcoming features",
       "created_at": "2026-12-23T03:17:04+00:00",
       "base_binary_sha256": "07c04dd617a9faba300382e39e886c06af9796b7e75a740b54b3f87495f92151",
       "archive": "beta.loapatch",
