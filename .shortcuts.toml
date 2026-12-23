@@ -1,1 +1,2 @@
 [shortcuts]
+push-with-lease = "git push --force-with-lease"
