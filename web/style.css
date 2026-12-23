@@ -2299,14 +2299,3 @@ body.chat-responding .thinking-dot {
     font-size: 16px;
   }
 }
-
-/* Cryptex Mod: Inverted Light Theme */
-html {
-  filter: invert(1) hue-rotate(180deg);
-  background: #ffffff;
-}
-
-img,
-video {
-  filter: invert(1) hue-rotate(180deg);
-}
