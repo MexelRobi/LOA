@@ -7,4 +7,5 @@ dist/*.dist/
 dist/*.onefile-build/
 loa.spec
 .DS_Store
+localshortcuts
 .playwright-mcp/release/
