@@ -2354,9 +2354,10 @@ html.loa-light-theme video {
 .copy-message, .tool-round > summary::after, .sidebar-nav-button { transition: opacity 180ms ease, background-color 180ms ease, transform 180ms ease; }
 
 /* Spotlight Search Modal */
-.cryptex-spotlight-backdrop { position: fixed; inset: 0; z-index: 120; display: grid; align-items: start; justify-items: center; padding: 12vh 16px 24px; background: rgb(5 9 16 / 68%); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-.cryptex-spotlight-backdrop[hidden] { display: none !important; }
-.cryptex-spotlight-modal { display: grid; width: min(600px, 100%); max-height: 68vh; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface); box-shadow: 0 24px 64px rgb(0 0 0 / 52%); }
+.cryptex-spotlight-backdrop { position: fixed; inset: 0; z-index: 120; display: grid; align-items: start; justify-items: center; padding: 12vh 16px 24px; background: rgb(5 9 16 / 68%); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 160ms ease, visibility 0s linear 160ms; }
+.cryptex-spotlight-backdrop.is-open { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 160ms ease, visibility 0s; }
+.cryptex-spotlight-modal { display: grid; width: min(600px, 100%); max-height: 68vh; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface); box-shadow: 0 24px 64px rgb(0 0 0 / 52%); opacity: 0; transform: translateY(-8px) scale(0.975); transition: opacity 160ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+.cryptex-spotlight-backdrop.is-open .cryptex-spotlight-modal { opacity: 1; transform: translateY(0) scale(1); }
 .cryptex-spotlight-input-wrap { display: flex; align-items: center; gap: 10px; padding: 12px 15px; border-bottom: 1px solid var(--border); background: var(--surface-raised); }
 #cryptex-spotlight-input { flex: 1; padding: 2px 0; border: 0; background: transparent; color: #eef2f8; font-size: .96rem; }
 #cryptex-spotlight-input:focus { outline: none; }

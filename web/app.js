@@ -5416,27 +5416,28 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !elements.
   };
 
   const openItem = async (it) => {
-    box.hidden = true;
+    closeBox();
     if (it.kind === "project") await showProjectWorkspace(it.id);
     else showChatTranscript(await api("/api/chats", { action: "open", chat_id: it.id }));
   };
 
+  const closeBox = () => { box.classList.remove("is-open"); box.setAttribute("aria-hidden", "true"); };
   const openBox = async () => {
     if (!authenticated || !configured) return;
-    idx = 0; box.hidden = false; inp.value = ""; render(""); inp.focus();
+    idx = 0; box.classList.add("is-open"); box.setAttribute("aria-hidden", "false"); inp.value = ""; render(""); requestAnimationFrame(() => inp.focus());
     await Promise.allSettled([refreshHomeChats(true), refreshProjectData()]);
-    if (!box.hidden) render(inp.value);
+    if (box.classList.contains("is-open")) render(inp.value);
   };
 
-  box.addEventListener("click", e => { if (e.target === box) box.hidden = true; });
+  box.addEventListener("click", e => { if (e.target === box) closeBox(); });
   inp.addEventListener("input", () => { idx = 0; render(inp.value); });
   inp.addEventListener("keydown", e => {
-    if (e.key === "Escape") box.hidden = true;
+    if (e.key === "Escape") closeBox();
     else if (e.key === "ArrowDown" && items.length) { e.preventDefault(); idx = (idx + 1) % items.length; render(inp.value); }
     else if (e.key === "ArrowUp" && items.length) { e.preventDefault(); idx = (idx - 1 + items.length) % items.length; render(inp.value); }
     else if (e.key === "Enter" && items[idx]) { e.preventDefault(); void openItem(items[idx]); }
   });
 
   elements.sidebarSearchToggle?.addEventListener("click", e => { e.preventDefault(); e.stopImmediatePropagation(); void openBox(); }, true);
-  document.addEventListener("keydown", e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); box.hidden ? void openBox() : (box.hidden = true); } });
+  document.addEventListener("keydown", e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); !box.classList.contains("is-open") ? void openBox() : closeBox(); } });
 })();
