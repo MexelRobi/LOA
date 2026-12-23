@@ -56,7 +56,16 @@ REMOTE_TIMEOUT_SECONDS = 10.0
 
 LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
-_MANAGEMENT_FLAGS = ("--patch-status", "--apply-patch", "--rollback-patch")
+_MANAGEMENT_FLAGS = (
+    "--patch-status",
+    "--apply-patch",
+    "--rollback-patch",
+    "--status",
+    "--web-service-status",
+    "--version",
+    "-h",
+    "--help",
+)
 
 ACTIVE_STATES = frozenset({"active", "probation"})
 
@@ -757,7 +766,11 @@ def bootstrap(
             )
         )
 
-    if current_state == "probation" and not read_only:
+    if (
+        current_state == "probation"
+        and int(state.get("boot_attempts") or 0) >= 1
+        and not read_only
+    ):
         detail = (
             "The previous start with this patch never confirmed a healthy boot, "
             "so the overlay stays disabled. Re-activate it to retry."

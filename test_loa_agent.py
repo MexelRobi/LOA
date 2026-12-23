@@ -1365,6 +1365,24 @@ class StreamingChatTests(unittest.TestCase):
         self.assertEqual(messages[-1]["content"], output)
         self.assertEqual(model_history[-2]["tool_calls"], messages[-2]["tool_calls"])
 
+    def test_model_tool_output_limit_scales_with_compaction_threshold(self):
+        output = "x" * 50_000
+        messages = [{"role": "user", "content": "Read"}, {
+            "role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "read_file", "arguments": {"path": "file"}}}
+            ],
+        }, {"role": "tool", "content": output}]
+
+        default_history = loa_agent._model_history(messages)
+        large_context_history = loa_agent._model_history(
+            messages, threshold_tokens=1_000_000,
+        )
+
+        self.assertEqual(len(default_history[-1]["content"]), 5000 + len(
+            "\n[Tool output truncated; full output is available in the chat.]"
+        ))
+        self.assertEqual(large_context_history[-1]["content"], output)
+
     def test_model_history_drops_old_turns_as_complete_units(self):
         messages = [
             {"role": "user", "content": "old " * 30000},

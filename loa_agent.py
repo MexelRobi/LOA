@@ -1431,11 +1431,25 @@ def _rolling_history_summary(messages: list[ChatMessage]) -> str:
     return "\n".join(item[2] for item in sorted(selected, key=lambda item: item[1]))
 
 
-def _truncate_model_tool_output(content: str, *, untrusted_wrapped: bool = False) -> str:
-    if len(content) <= MAX_MODEL_TOOL_OUTPUT_CHARS:
+def _max_model_tool_output_chars(threshold_tokens: int | None = None) -> int:
+    if (
+        threshold_tokens is None
+        or threshold_tokens <= DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS
+    ):
+        return MAX_MODEL_TOOL_OUTPUT_CHARS
+    return min(200_000, max(MAX_MODEL_TOOL_OUTPUT_CHARS, (threshold_tokens * 4) // 6))
+
+
+def _truncate_model_tool_output(
+    content: str,
+    *,
+    untrusted_wrapped: bool = False,
+    max_chars: int = MAX_MODEL_TOOL_OUTPUT_CHARS,
+) -> str:
+    if len(content) <= max_chars:
         return content
     return (
-        content[:MAX_MODEL_TOOL_OUTPUT_CHARS]
+        content[:max_chars]
         + "\n[Tool output truncated; full output is available in the chat.]"
         + ("\n<<<END_UNTRUSTED_TOOL_OUTPUT>>>" if untrusted_wrapped else "")
     )
@@ -1523,6 +1537,7 @@ def _model_history(
             model_message["content"] = _truncate_model_tool_output(
                 content,
                 untrusted_wrapped=message.get("untrusted_wrapped") is True,
+                max_chars=max_tool_chars,
             )
         return model_message
 
@@ -1560,6 +1575,7 @@ def _model_history(
         ]
     if not isinstance(threshold_tokens, int) or isinstance(threshold_tokens, bool) or threshold_tokens < 0:
         raise ValueError("Context compaction threshold must be a non-negative integer.")
+    max_tool_chars = _max_model_tool_output_chars(threshold_tokens)
     limit = (threshold_tokens or DEFAULT_CONTEXT_COMPACTION_THRESHOLD_TOKENS) * 4
 
     def size(message: ChatMessage) -> int:
@@ -1613,7 +1629,7 @@ def _model_history(
         for index in range(len(starts) - 2, -1, -1):
             turn = conversation[starts[index]:starts[index + 1]]
             if fixed_size + current_size + sum(
-                min(len(str(message.get("content") or "")), MAX_MODEL_TOOL_OUTPUT_CHARS)
+                min(len(str(message.get("content") or "")), max_tool_chars)
                 if message.get("role") == "tool" and message.get("tool_name") != "load_skill"
                 else len(str(message.get("content") or ""))
                 for message in turn

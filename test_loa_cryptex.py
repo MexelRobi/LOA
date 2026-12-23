@@ -263,6 +263,36 @@ class WebAssetTests(CryptexTestCase):
 
 
 class RollbackTests(CryptexTestCase):
+    def test_patch_activation_lifecycle(self):
+        self.write_patch()
+
+        activation = loa_cryptex.activate_patch("patch-1")
+        self.assertEqual(activation["state"], "probation")
+        self.assertEqual(self.read_state()["boot_attempts"], 0)
+
+        first_boot = self.bootstrap()
+
+        self.assertTrue(first_boot.active)
+        self.assertEqual(first_boot.patch_id, "patch-1")
+        self.assertEqual(self.read_state()["boot_attempts"], 1)
+        self.assertTrue(loa_cryptex.mark_healthy())
+        self.assertEqual(self.read_state()["state"], "active")
+
+        loa_cryptex.detach_overlay()
+        loa_cryptex.activate_patch("patch-1")
+        retry_boot = loa_cryptex.bootstrap(dev_mode=False, argv=["loa"])
+        self.assertTrue(retry_boot.active)
+        self.assertEqual(self.read_state()["boot_attempts"], 1)
+        loa_cryptex.detach_overlay()
+
+        unconfirmed_boot = loa_cryptex.bootstrap(dev_mode=False, argv=["loa"])
+
+        self.assertFalse(unconfirmed_boot.active)
+        self.assertEqual(unconfirmed_boot.reason, "boot_not_confirmed")
+        state = self.read_state()
+        self.assertEqual(state["state"], "disabled")
+        self.assertEqual(state["disabled"]["reason"], "boot_not_confirmed")
+
     def test_unconfirmed_boot_is_rolled_back_on_the_next_start(self):
         self.write_patch()
         self.write_state(state="probation", patch_id="patch-1", boot_attempts=1)
@@ -317,16 +347,29 @@ class RollbackTests(CryptexTestCase):
 
 class ModeTests(CryptexTestCase):
     def test_management_flags_keep_the_bootstrap_read_only(self):
+        flags = (
+            "--patch-status",
+            "--apply-patch",
+            "--rollback-patch",
+            "--status",
+            "--web-service-status",
+            "--version",
+            "-h",
+            "--help",
+        )
         self.write_patch()
-        self.write_state(state="probation", patch_id="patch-1", boot_attempts=2)
 
-        boot = self.bootstrap(argv=["loa", "--patch-status"])
+        for flag in flags:
+            with self.subTest(flag=flag):
+                loa_cryptex.detach_overlay()
+                self.write_state(state="probation", patch_id="patch-1", boot_attempts=2)
+                boot = self.bootstrap(argv=["loa", flag])
 
-        self.assertFalse(boot.active)
-        self.assertTrue(boot.read_only)
-        state = self.read_state()
-        self.assertEqual(state["state"], "probation")
-        self.assertEqual(state["boot_attempts"], 2)
+                self.assertFalse(boot.active)
+                self.assertTrue(boot.read_only)
+                state = self.read_state()
+                self.assertEqual(state["state"], "probation")
+                self.assertEqual(state["boot_attempts"], 2)
 
     def test_development_mode_skips_the_overlay_by_default(self):
         self.write_patch()
