@@ -42,6 +42,8 @@ Build the standalone macOS executable:
 ./dist/loa --web
 ```
 
+Manage the published Cryptex patch index with `python3 patches/manage_index.py`. Use `list`, `add <archive> --url <https-download-url>`, or `remove <patch-id>`; adding reads the patch metadata and calculates the archive SHA-256. The script updates `patches/index.json`. This published index is separate from the per-user list of configured patch sources.
+
 The build uses Nuitka in onefile mode and includes the WebUI assets. On macOS, it signs with the first Developer ID Application identity in the keychain, or with the identity specified by `APPLE_SIGN_IDENTITY`. Signing is skipped with a warning if no identity is available. Use the same identity across updates to help preserve macOS privacy permissions. The bundled Stable Diffusion runner is signed before it is embedded; the final executable is signed and strictly verified after packaging.
 
 Nuitka uses all available CPU cores and retains its build directories for incremental builds. Install `ccache` with `brew install ccache` on macOS for faster C compilation. For local iteration, `./compile --fast` reuses an existing virtual environment and executable Swift runner and skips signing. Use `./compile --fast --sign` to enable signing, or `./compile --no-sign` to skip signing without skipping dependency checks and the Swift build.
