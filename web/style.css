@@ -2377,3 +2377,12 @@ body.sidebar-animating:not(.chat-responding) .app-shell {
 body.sidebar-animating:not(.chat-responding) .workspace-sidebar {
   transition: width 200ms cubic-bezier(0.16, 1, 0.3, 1), padding 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
+
+/* Hide Sidebar Scrollbar */
+.sidebar-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.sidebar-scroll::-webkit-scrollbar {
+  display: none;
+}
