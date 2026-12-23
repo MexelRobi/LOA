@@ -33,6 +33,20 @@
         "close": true
       },
       "problemMatcher": []
+    },
+    {
+      "label": "BCMD",
+      "type": "shell",
+      "command": "bcmd",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "statusbar": {
+          "label": "$(bookmark) BCMD",
+          "detail": "Open .shortcuts.toml in bcmd",
+          "color": "#923d00"
+        }
+      },
+      "problemMatcher": []
     }
   ]
 }
