@@ -441,6 +441,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .chat-choice {
   display: flex;
   width: 100%;
+  min-width: 0;
   min-height: 34px;
   align-items: center;
   gap: 8px;
@@ -2470,4 +2471,12 @@ body.sidebar-animating:not(.chat-responding) .workspace-sidebar {
 .cryptex-beta-flag.has-update {
   cursor: pointer;
   box-shadow: 0 0 0 1px var(--accent);
+}
+
+.tool-output {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.tool-output::-webkit-scrollbar {
+  display: none;
 }
