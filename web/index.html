@@ -194,6 +194,7 @@
           <button type="button" class="settings-tab" data-tab="skills">Skills</button>
           <button type="button" class="settings-tab" data-tab="mcp">MCP Servers</button>
           <button type="button" class="settings-tab" data-tab="image-gen">Image Gen</button>
+          <button type="button" class="settings-tab" data-tab="patches">Patches</button>
         </nav>
         <div class="settings-tab-panel" data-settings-panel="general">
           <p>Assistant: LOA</p>
@@ -512,6 +513,62 @@
             <button id="image-gen-check" class="quiet-button" type="button">Check connection / readiness</button>
           </div>
           <p id="image-gen-status" class="status" aria-live="polite"></p>
+        </section>
+        <section class="settings-tab-panel extension-settings" data-settings-panel="patches" hidden>
+          <h3>Cryptex patches</h3>
+          <p>Patches override compiled LOA modules and WebUI assets at runtime. The signed binary stays untouched; a patch only loads when its manifest hashes match the running binary.</p>
+
+          <div id="patch-banner" class="patch-banner" role="status" aria-live="polite" hidden>
+            <strong id="patch-banner-title" class="patch-banner-title"></strong>
+            <p id="patch-banner-detail" class="patch-banner-detail"></p>
+            <p id="patch-banner-meta" class="patch-banner-meta"></p>
+          </div>
+
+          <div class="patch-status-grid">
+            <div class="patch-status-item">
+              <span class="patch-status-label">State</span>
+              <span id="patch-state" class="patch-status-value">unknown</span>
+            </div>
+            <div class="patch-status-item">
+              <span class="patch-status-label">Active patch</span>
+              <span id="patch-active-id" class="patch-status-value">none</span>
+            </div>
+            <div class="patch-status-item">
+              <span class="patch-status-label">Overlay in this process</span>
+              <span id="patch-overlay" class="patch-status-value">no</span>
+            </div>
+            <div class="patch-status-item">
+              <span class="patch-status-label">Binary SHA-256</span>
+              <span id="patch-binary-sha" class="patch-status-value">unavailable</span>
+            </div>
+          </div>
+
+          <p id="patch-restart-hint" class="patch-restart-hint" hidden>
+            A patch change needs a restart to take effect.
+            <button id="patch-restart-service" class="quiet-button" type="button">Restart LOA service</button>
+          </p>
+
+          <h4>Installed patches</h4>
+          <div id="patch-installed-list" class="extension-list"></div>
+
+          <h4>Available from sources</h4>
+          <div id="patch-available-list" class="extension-list"></div>
+
+          <h4>Patch sources</h4>
+          <div id="patch-source-list" class="extension-list"></div>
+          <label for="patch-source-type">Source type</label>
+          <select id="patch-source-type">
+            <option value="local">Local folder</option>
+            <option value="http">HTTPS index URL</option>
+          </select>
+          <label for="patch-source-location">Location</label>
+          <input id="patch-source-location" autocomplete="off"
+            placeholder="~/Developer/LOA/dist/patches or https://example.com/index.json">
+          <div class="prompt-actions">
+            <button id="patch-add-source" class="quiet-button" type="button">Add source</button>
+            <button id="patch-refresh" class="quiet-button" type="button">Refresh</button>
+          </div>
+          <p id="patch-status" class="status" aria-live="polite"></p>
         </section>
         <p id="settings-status" class="status" aria-live="polite"></p>
       </form>

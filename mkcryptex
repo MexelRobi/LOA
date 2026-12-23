@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Build a .loapatch archive for LOA's Cryptex overlay.
+
+The archive contains a manifest.json plus the changed files under py/ and
+web/. It never touches the signed LOA binary: installing the archive only
+copies files into ~/.loa/cryptex, and the boot loader verifies every hash
+before a patch is allowed to load.
+
+Usage:
+    mkcryptex --patch-id ID --output NAME.loapatch [files...]
+    mkcryptex --patch-id ID --output NAME.loapatch --from-git [REF]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent
+
+CRYPTEX_FORMAT = 1
+MANIFEST_NAME = "manifest.json"
+PATCH_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
+MODULE_FILE_PATTERN = re.compile(r"loa_[a-z0-9_]+\.py")
+WEB_ASSET_NAMES = frozenset(
+    {"index.html", "app.js", "style.css", "favicon.ico", "apple-touch-icon.png"}
+)
+PATCH_SUFFIX = ".loapatch"
+
+DEFAULT_BINARY_CANDIDATES = (
+    Path("/usr/local/bin/loa"),
+    REPO_ROOT / "dist" / "loa",
+)
+
+
+class BuildError(RuntimeError):
+    """A patch could not be built."""
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def resolve_base_binary(explicit: str | None) -> Path:
+    """Locate the signed LOA binary the patch is built against."""
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        if not candidate.is_file():
+            raise BuildError(f"Base binary not found: {candidate}")
+        return candidate.resolve()
+    for candidate in DEFAULT_BINARY_CANDIDATES:
+        if candidate.is_file():
+            return candidate.resolve()
+    searched = ", ".join(str(path) for path in DEFAULT_BINARY_CANDIDATES)
+    raise BuildError(
+        f"No LOA binary found. Pass --base-binary explicitly. Searched: {searched}"
+    )
+
+
+def classify(source: Path, relative: str) -> str:
+    """Map a repository path to its manifest key (py/... or web/...)."""
+    if relative.startswith("web/"):
+        name = relative[len("web/"):]
+        if name not in WEB_ASSET_NAMES:
+            raise BuildError(
+                f"{relative}: only these web assets can be patched: "
+                f"{', '.join(sorted(WEB_ASSET_NAMES))}"
+            )
+        return f"web/{name}"
+
+    name = Path(relative).name
+    if not MODULE_FILE_PATTERN.fullmatch(name):
+        raise BuildError(
+            f"{relative}: patched modules must be named loa_*.py "
+            "(and loa_cryptex.py cannot be patched)"
+        )
+    if name == "loa_cryptex.py":
+        raise BuildError(f"{relative}: loa_cryptex.py cannot be patched")
+    if not source.is_file():
+        raise BuildError(f"{relative}: not a file")
+    return f"py/{name}"
+
+
+def collect_from_paths(paths: list[str]) -> dict[str, Path]:
+    """Turn an explicit file list into manifest keys."""
+    if not paths:
+        raise BuildError("No files given. Pass files or use --from-git.")
+    files: dict[str, Path] = {}
+    for raw in paths:
+        path = Path(raw).expanduser()
+        if not path.is_file():
+            raise BuildError(f"Not a file: {path}")
+        try:
+            relative = path.resolve().relative_to(REPO_ROOT).as_posix()
+        except ValueError as error:
+            raise BuildError(
+                f"{path} is outside the repository at {REPO_ROOT}"
+            ) from error
+        key = classify(path, relative)
+        if key in files:
+            raise BuildError(f"Duplicate file for key {key}")
+        files[key] = path.resolve()
+    return files
+
+
+def git_output(*arguments: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        details = result.stderr.strip() or result.stdout.strip()
+        raise BuildError(f"git {' '.join(arguments)} failed: {details}")
+    return result.stdout
+
+
+def collect_from_git(reference: str | None) -> dict[str, Path]:
+    """Collect changed patched files from ``git diff`` against a reference."""
+    changed = git_output("diff", "--name-only", reference or "HEAD").splitlines()
+    files: dict[str, Path] = {}
+    for relative in (line.strip() for line in changed):
+        if not relative:
+            continue
+        if not (relative.startswith("web/") or Path(relative).name.startswith("loa_")):
+            continue
+        path = REPO_ROOT / relative
+        if not path.is_file():
+            continue
+        key = classify(path, path.relative_to(REPO_ROOT).as_posix())
+        files[key] = path.resolve()
+    if not files:
+        target = reference or "HEAD"
+        raise BuildError(
+            f"git diff against {target} contains no patchable files "
+            "(loa_*.py or web/index.html, app.js, style.css)."
+        )
+    return files
+
+
+def build_manifest(
+    patch_id: str,
+    base_binary: Path,
+    files: dict[str, Path],
+    description: str,
+) -> dict[str, object]:
+    return {
+        "format": CRYPTEX_FORMAT,
+        "patch_id": patch_id,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "description": description,
+        "base_binary_sha256": sha256_file(base_binary),
+        "files": {key: sha256_file(path) for key, path in sorted(files.items())},
+    }
+
+
+def write_archive(
+    output: Path, manifest: dict[str, object], files: dict[str, Path]
+) -> None:
+    """Write a deterministic tar.gz with private permissions."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    previous_umask = os.umask(0o077)
+    temporary = output.with_name(f".{output.name}.{os.getpid()}.tmp")
+    try:
+        with tarfile.open(temporary, "w:gz") as bundle:
+            payload = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            info = tarfile.TarInfo(MANIFEST_NAME)
+            info.size = len(payload)
+            info.mtime = 0
+            info.mode = 0o644
+            bundle.addfile(info, io.BytesIO(payload))
+            for key, path in sorted(files.items()):
+                info = tarfile.TarInfo(key)
+                data = path.read_bytes()
+                info.size = len(data)
+                info.mtime = 0
+                info.mode = 0o644
+                bundle.addfile(info, io.BytesIO(data))
+        temporary.chmod(0o600)
+        os.replace(temporary, output)
+    finally:
+        os.umask(previous_umask)
+        temporary.unlink(missing_ok=True)
+
+
+def parse_arguments(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Build a .loapatch archive for LOA's Cryptex overlay.",
+    )
+    parser.add_argument(
+        "--patch-id",
+        required=True,
+        help="identifier stored in the manifest (letters, digits, dot, dash, underscore)",
+    )
+    parser.add_argument(
+        "--output",
+        help=f"archive to write (default: <patch-id>{PATCH_SUFFIX})",
+    )
+    parser.add_argument(
+        "--base-binary",
+        help="signed LOA binary the patch targets (default: /usr/local/bin/loa, then dist/loa)",
+    )
+    parser.add_argument(
+        "--description",
+        default="",
+        help="short description shown in the patch lists",
+    )
+    parser.add_argument(
+        "--from-git",
+        nargs="?",
+        const="HEAD",
+        metavar="REF",
+        help="collect changed loa_*.py and web/* files from git diff against REF",
+    )
+    parser.add_argument(
+        "files",
+        nargs="*",
+        help="explicit files to include, relative to the repository root",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_arguments(sys.argv[1:] if argv is None else argv)
+
+    if not PATCH_ID_PATTERN.fullmatch(args.patch_id):
+        print(
+            "Error: --patch-id may only contain letters, digits, dot, dash, "
+            "and underscore (1-64 characters).",
+            file=sys.stderr,
+        )
+        return 1
+    if args.files and args.from_git:
+        print("Error: pass either files or --from-git, not both.", file=sys.stderr)
+        return 1
+
+    try:
+        base_binary = resolve_base_binary(args.base_binary)
+        files = (
+            collect_from_git(args.from_git)
+            if args.from_git
+            else collect_from_paths(args.files)
+        )
+        manifest = build_manifest(
+            args.patch_id, base_binary, files, args.description
+        )
+        output = (
+            Path(args.output).expanduser()
+            if args.output
+            else Path(f"{args.patch_id}{PATCH_SUFFIX}")
+        )
+        write_archive(output, manifest, files)
+    except BuildError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+    print(f"Base binary: {base_binary}")
+    print(f"Manifest SHA-256 of base: {manifest['base_binary_sha256']}")
+    print(f"Files ({len(files)}):")
+    for key in sorted(files):
+        print(f"  {key}")
+    print(f"\nWrote {output}")
+    print(f"Install it with: loa --apply-patch {output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

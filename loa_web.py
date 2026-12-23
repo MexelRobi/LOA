@@ -768,6 +768,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     {"history": get_cron_job_history(job_id), "job_id": job_id}
                 )
+            elif path == "/api/patches":
+                self._send_json(self._patch_status(include_remote=True))
             else:
                 self._send_json({"error": "Not found"}, status=404)
 
@@ -895,6 +897,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._save_profile(payload)
                 elif path == "/api/cronjobs":
                     self._handle_cronjobs(payload)
+                elif path == "/api/patches":
+                    self._handle_patches(payload)
                 elif path == "/api/shell-sessions":
                     name = payload.get("session_name", "")
                     action = payload.get("action")
@@ -1663,6 +1667,89 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         else:
             raise ValueError("Choose create, update, toggle, delete, or run for cronjobs.")
         self._send_json({"ok": True, "job": job, "jobs": list_cron_jobs()})
+
+    def _patch_status(self, *, include_remote: bool) -> dict[str, Any]:
+        from loa_cryptex import patch_status_report
+
+        report = patch_status_report(include_remote=include_remote)
+        return {"ok": True, **report}
+
+    def _handle_patches(self, payload: dict[str, Any]) -> None:
+        from loa_cryptex import (
+            CryptexError,
+            activate_patch,
+            add_source,
+            deactivate_patch,
+            delete_patch,
+            install_patch_archive,
+            install_patch_from_source,
+            remove_source,
+            set_source_enabled,
+        )
+
+        operation = payload.get("action")
+        try:
+            if operation == "add_source":
+                source = add_source(
+                    _required_string(payload, "location"),
+                    source_type=payload.get("source_type"),
+                )
+                self._send_json({"ok": True, "source": source, **self._patch_status(include_remote=True)})
+                return
+            if operation == "remove_source":
+                remove_source(_required_string(payload, "source_id"))
+                self._send_json({"ok": True, **self._patch_status(include_remote=True)})
+                return
+            if operation == "toggle_source":
+                enabled = payload.get("enabled")
+                if not isinstance(enabled, bool):
+                    raise ValueError("Source enabled state must be a boolean.")
+                set_source_enabled(_required_string(payload, "source_id"), enabled)
+                self._send_json({"ok": True, **self._patch_status(include_remote=True)})
+                return
+            if operation == "install":
+                archive = payload.get("archive")
+                if isinstance(archive, str) and archive.strip():
+                    result = install_patch_archive(archive.strip())
+                else:
+                    result = install_patch_from_source(
+                        _required_string(payload, "source_id"),
+                        _required_string(payload, "patch_id"),
+                    )
+                self._send_json({"ok": True, "result": result, **self._patch_status(include_remote=True)})
+                return
+            if operation == "activate":
+                result = activate_patch(_required_string(payload, "patch_id"))
+                self._send_json({"ok": True, "result": result, **self._patch_status(include_remote=True)})
+                return
+            if operation == "deactivate":
+                result = deactivate_patch()
+                self._send_json({"ok": True, "result": result, **self._patch_status(include_remote=True)})
+                return
+            if operation == "delete":
+                result = delete_patch(_required_string(payload, "patch_id"))
+                self._send_json({"ok": True, "result": result, **self._patch_status(include_remote=True)})
+                return
+            if operation == "restart_service":
+                from loa_service import restart_web_service
+
+                try:
+                    message = restart_web_service()
+                except (OSError, RuntimeError, ValueError) as error:
+                    self._send_json(
+                        {"error": f"Could not restart the LOA service: {error}"},
+                        status=500,
+                    )
+                    return
+                self._send_json({"ok": True, "message": message})
+                return
+            raise ValueError(
+                "Choose add_source, remove_source, toggle_source, install, "
+                "activate, deactivate, delete, or restart_service for patches."
+            )
+        except CryptexError as error:
+            self._send_json({"error": str(error), "reason": error.code}, status=400)
+            return
 
     def _handle_chats(self, payload: dict[str, Any]) -> None:
         state = self.server.state
@@ -3076,7 +3163,15 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _send_asset(self, name: str, content_type: str) -> None:
-        asset_path = web_asset_directory() / name
+        asset_path = None
+        try:
+            from loa_cryptex import resolve_web_asset
+
+            asset_path = resolve_web_asset(name)
+        except (ImportError, RuntimeError, OSError):
+            asset_path = None
+        if asset_path is None:
+            asset_path = web_asset_directory() / name
         try:
             content = asset_path.read_bytes()
         except OSError as error:

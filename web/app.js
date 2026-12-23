@@ -153,6 +153,24 @@ const elements = {
   imageLightbox: document.querySelector("#image-lightbox"),
   imageLightboxImage: document.querySelector("#image-lightbox-image"),
   imageLightboxClose: document.querySelector("#image-lightbox-close"),
+  patchBanner: document.querySelector("#patch-banner"),
+  patchBannerTitle: document.querySelector("#patch-banner-title"),
+  patchBannerDetail: document.querySelector("#patch-banner-detail"),
+  patchBannerMeta: document.querySelector("#patch-banner-meta"),
+  patchState: document.querySelector("#patch-state"),
+  patchActiveId: document.querySelector("#patch-active-id"),
+  patchOverlay: document.querySelector("#patch-overlay"),
+  patchBinarySha: document.querySelector("#patch-binary-sha"),
+  patchRestartHint: document.querySelector("#patch-restart-hint"),
+  patchRestartService: document.querySelector("#patch-restart-service"),
+  patchInstalledList: document.querySelector("#patch-installed-list"),
+  patchAvailableList: document.querySelector("#patch-available-list"),
+  patchSourceList: document.querySelector("#patch-source-list"),
+  patchSourceType: document.querySelector("#patch-source-type"),
+  patchSourceLocation: document.querySelector("#patch-source-location"),
+  patchAddSource: document.querySelector("#patch-add-source"),
+  patchRefresh: document.querySelector("#patch-refresh"),
+  patchStatus: document.querySelector("#patch-status"),
   mcpServers: document.querySelector("#mcp-servers"),
   mcpControls: document.querySelector("#mcp-controls"),
   refreshMcpControls: document.querySelector("#refresh-mcp-controls"),
@@ -1528,6 +1546,9 @@ function selectSettingsTab(name) {
   }
   if (name === "shell-sessions") {
     void refreshShellSessions();
+  }
+  if (name === "patches") {
+    void refreshPatches();
   }
 }
 
@@ -4288,6 +4309,287 @@ elements.settingsClose.addEventListener("click", () => {
   }
 });
 
+// --- Cryptex patch management -------------------------------------------
+
+const patchStateLabels = {
+  none: "No patch configured",
+  active: "Active",
+  probation: "Pending boot confirmation",
+  disabled: "Disabled",
+  incompatible: "Incompatible with this binary",
+  invalid: "Invalid patch files",
+};
+
+const patchCompatibilityLabels = {
+  compatible: "compatible",
+  binary_mismatch: "binary mismatch",
+  invalid: "invalid",
+  unknown: "unknown",
+};
+
+function patchCompatibilityClass(patch) {
+  if (patch.active) return "is-active";
+  if (patch.compatibility === "binary_mismatch" || patch.compatibility === "invalid") {
+    return "is-incompatible";
+  }
+  if (patch.installed) return "is-installed";
+  return "";
+}
+
+function renderPatchBanner(status) {
+  const reason = status.disabled_reason || status.boot_reason;
+  const detail = status.disabled_detail || status.boot_detail;
+  if (!reason && !status.dev_mode && !(status.warnings || []).length) {
+    elements.patchBanner.hidden = true;
+    return;
+  }
+  let tone = "is-warning";
+  let title = "Cryptex notice";
+  if (reason) {
+    tone = "is-error";
+    title = `Patch overlay disabled: ${reason}`;
+  } else if (status.overlay_active) {
+    tone = "is-ok";
+    title = `Patch overlay active: ${status.patch_id}`;
+  } else if (status.dev_mode) {
+    title = "Development mode: overlay inactive";
+  }
+  elements.patchBanner.className = `patch-banner ${tone}`;
+  elements.patchBanner.hidden = false;
+  elements.patchBannerTitle.textContent = title;
+  elements.patchBannerDetail.textContent = detail || "";
+  const meta = [];
+  if (status.binary_sha256) meta.push(`binary ${status.binary_sha256.slice(0, 16)}…`);
+  if (status.boot_attempts) meta.push(`boot attempts ${status.boot_attempts}`);
+  if (status.disabled_at) meta.push(`disabled at ${status.disabled_at}`);
+  const warnings = status.warnings || [];
+  if (warnings.length) meta.push(warnings.join(" | "));
+  elements.patchBannerMeta.textContent = meta.join(" · ");
+}
+
+function patchRow(patch, { available }) {
+  const row = document.createElement("div");
+  row.className = "extension-toggle patch-row";
+
+  const main = document.createElement("div");
+  main.className = "patch-row-main";
+  const name = document.createElement("strong");
+  name.textContent = patch.patch_id;
+  main.append(name);
+  const meta = document.createElement("small");
+  const parts = [];
+  if (patch.description) parts.push(patch.description);
+  if (patch.file_count) parts.push(`${patch.file_count} file(s)`);
+  if (patch.source_id) parts.push(`source: ${patch.source_id}`);
+  if (patch.error) parts.push(patch.error);
+  meta.textContent = parts.join(" · ");
+  main.append(meta);
+  row.append(main);
+
+  const compatibility = document.createElement("span");
+  compatibility.className = `patch-badge ${patchCompatibilityClass(patch)}`;
+  compatibility.textContent =
+    patchCompatibilityLabels[patch.compatibility] || patch.compatibility || "unknown";
+  row.append(compatibility);
+
+  const actions = document.createElement("div");
+  actions.className = "patch-row-actions";
+
+  if (available && !patch.installed && patch.source_id) {
+    const install = document.createElement("button");
+    install.type = "button";
+    install.className = "quiet-button";
+    install.textContent = "Install";
+    install.addEventListener("click", () => {
+      void runPatchAction(
+        { action: "install", source_id: patch.source_id, patch_id: patch.patch_id },
+        `Installing ${patch.patch_id}...`,
+      );
+    });
+    actions.append(install);
+  }
+  if (patch.installed && !patch.active) {
+    const activate = document.createElement("button");
+    activate.type = "button";
+    activate.className = "quiet-button";
+    activate.textContent = "Activate";
+    activate.addEventListener("click", () => {
+      void runPatchAction(
+        { action: "activate", patch_id: patch.patch_id },
+        `Activating ${patch.patch_id}...`,
+      );
+    });
+    actions.append(activate);
+  }
+  if (patch.installed) {
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet-button danger-button";
+    remove.textContent = "Delete";
+    remove.addEventListener("click", () => {
+      if (!window.confirm(`Delete patch ${patch.patch_id} from disk?`)) return;
+      void runPatchAction(
+        { action: "delete", patch_id: patch.patch_id },
+        `Deleting ${patch.patch_id}...`,
+      );
+    });
+    actions.append(remove);
+  }
+  row.append(actions);
+  return row;
+}
+
+function renderPatchList(container, patches, { available, emptyMessage }) {
+  container.replaceChildren();
+  if (!patches.length) {
+    const empty = document.createElement("p");
+    empty.className = "patch-empty";
+    empty.textContent = emptyMessage;
+    container.append(empty);
+    return;
+  }
+  for (const patch of patches) {
+    container.append(patchRow(patch, { available }));
+  }
+}
+
+function renderPatchSources(sources) {
+  elements.patchSourceList.replaceChildren();
+  if (!sources.length) {
+    const empty = document.createElement("p");
+    empty.className = "patch-empty";
+    empty.textContent = "No patch sources configured.";
+    elements.patchSourceList.append(empty);
+    return;
+  }
+  for (const source of sources) {
+    const row = document.createElement("div");
+    row.className = "extension-toggle patch-source-row";
+
+    const label = document.createElement("strong");
+    label.textContent = source.id;
+    const location = document.createElement("code");
+    location.textContent = source.location;
+    const kind = document.createElement("small");
+    kind.textContent = source.type === "local"
+      ? (source.available ? "local folder" : "local folder missing")
+      : "https index";
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "quiet-button danger-button";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => {
+      void runPatchAction(
+        { action: "remove_source", source_id: source.id },
+        `Removing source ${source.id}...`,
+      );
+    });
+
+    row.append(label, location, kind, remove);
+    elements.patchSourceList.append(row);
+  }
+}
+
+function applyPatchStatus(status) {
+  elements.patchState.textContent = patchStateLabels[status.state] || status.state || "unknown";
+  elements.patchActiveId.textContent = status.patch_id || "none";
+  elements.patchOverlay.textContent = status.overlay_active ? "yes" : "no";
+  elements.patchBinarySha.textContent = status.binary_sha256
+    ? `${status.binary_sha256.slice(0, 24)}…`
+    : "unavailable";
+  elements.patchBinarySha.title = status.binary_path || "";
+
+  renderPatchBanner(status);
+
+  const patches = status.patches || [];
+  renderPatchList(
+    elements.patchInstalledList,
+    patches.filter((patch) => patch.installed),
+    { available: false, emptyMessage: "No patches installed." },
+  );
+  renderPatchList(
+    elements.patchAvailableList,
+    patches.filter((patch) => !patch.installed),
+    { available: true, emptyMessage: "No patches offered by the configured sources." },
+  );
+  renderPatchSources(status.sources || []);
+
+  const needsRestart = status.patch_id
+    && status.state !== "active"
+    && status.state !== "none";
+  elements.patchRestartHint.hidden = !needsRestart;
+
+  const sourceErrors = status.source_errors || [];
+  if (sourceErrors.length) {
+    setStatus(
+      elements.patchStatus,
+      sourceErrors
+        .map((item) => `${item.source_id}: ${item.detail}`)
+        .join(" · "),
+    );
+  }
+}
+
+async function refreshPatches() {
+  if (!configured) return;
+  try {
+    applyPatchStatus(await api("/api/patches"));
+  } catch (error) {
+    setStatus(elements.patchStatus, error.message);
+  }
+}
+
+async function runPatchAction(payload, progressMessage) {
+  setStatus(elements.patchStatus, progressMessage);
+  try {
+    const result = await api("/api/patches", payload);
+    applyPatchStatus(result);
+    setStatus(elements.patchStatus, result.message || "Patch settings updated.");
+  } catch (error) {
+    setStatus(elements.patchStatus, error.message);
+    await refreshPatches();
+  }
+}
+
+elements.patchRefresh.addEventListener("click", () => {
+  setStatus(elements.patchStatus, "Refreshing patches...");
+  void refreshPatches();
+});
+
+elements.patchAddSource.addEventListener("click", async () => {
+  const location = elements.patchSourceLocation.value.trim();
+  if (!location) {
+    setStatus(elements.patchStatus, "A source location is required.");
+    return;
+  }
+  await runPatchAction(
+    {
+      action: "add_source",
+      location,
+      source_type: elements.patchSourceType.value,
+    },
+    "Adding patch source...",
+  );
+  elements.patchSourceLocation.value = "";
+});
+
+elements.patchRestartService.addEventListener("click", async () => {
+  if (!window.confirm(
+    "Restart the LOA web service now? The page disconnects until it is back.",
+  )) return;
+  setStatus(elements.patchStatus, "Restarting the LOA service...");
+  elements.patchRestartService.disabled = true;
+  try {
+    const result = await api("/api/patches", { action: "restart_service" });
+    setStatus(elements.patchStatus, result.message);
+  } catch (error) {
+    setStatus(elements.patchStatus, error.message);
+  } finally {
+    elements.patchRestartService.disabled = false;
+  }
+});
+
 elements.settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   elements.saveSettings.disabled = true;
@@ -4931,6 +5233,369 @@ elements.logoutButton.addEventListener("click", async () => {
     if (!elements.connectionStatus.textContent.startsWith("Sign out failed:")) {
       setStatus(elements.loginStatus, "You have signed out.");
     }
+  }
+});
+
+
+// --- Cryptex patch management -------------------------------------------------
+
+const PATCH_COMPATIBILITY_LABELS = {
+  compatible: "compatible",
+  binary_mismatch: "binary mismatch",
+  invalid: "invalid manifest",
+  unknown: "compatibility unknown",
+};
+
+const PATCH_STATE_LABELS = {
+  none: "no patch configured",
+  active: "active and confirmed",
+  probation: "pending boot confirmation",
+  disabled: "disabled",
+  invalid: "invalid",
+  incompatible: "incompatible with this binary",
+};
+
+function patchStateLabel(state) {
+  return PATCH_STATE_LABELS[state] || state || "unknown";
+}
+
+function patchBadge(text, variant) {
+  const badge = document.createElement("span");
+  badge.className = `patch-badge${variant ? ` ${variant}` : ""}`;
+  badge.textContent = text;
+  return badge;
+}
+
+function patchActionButton(label, onClick, { danger = false } = {}) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `quiet-button${danger ? " danger-button" : ""}`;
+  button.textContent = label;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function renderPatchBanner(report) {
+  const banner = elements.patchBanner;
+  banner.classList.remove("is-error", "is-warning", "is-ok");
+  const state = report.state || "none";
+  let title = "";
+  let detail = "";
+  let meta = "";
+  let variant = "";
+
+  if (report.disabled_reason) {
+    variant = "is-error";
+    title = `Patch deactivated: ${report.disabled_reason}`;
+    detail = report.disabled_detail || "";
+    meta = report.patch_id
+      ? `patch ${report.patch_id}${report.disabled_at ? ` · ${report.disabled_at}` : ""}`
+      : "";
+  } else if (report.boot_reason && report.boot_reason !== "dev_mode") {
+    variant = "is-error";
+    title = `Overlay not applied: ${report.boot_reason}`;
+    detail = report.boot_detail || "";
+  } else if (state === "probation") {
+    variant = "is-warning";
+    title = "Patch pending boot confirmation";
+    detail =
+      "If the next start does not complete cleanly, the overlay is disabled automatically.";
+    meta = `patch ${report.patch_id} · attempt ${report.boot_attempts}`;
+  } else if (report.dev_mode) {
+    variant = "is-warning";
+    title = "Development mode";
+    detail =
+      "Running from source, so the overlay stays inactive. Set LOA_CRYPTEX_DEV=1 to test a patch against the sources.";
+  } else if (state === "active") {
+    variant = "is-ok";
+    title = "Patch active";
+    detail = "The overlay is loaded and its hashes matched the running binary.";
+    meta = `patch ${report.patch_id}${report.confirmed_at ? ` · confirmed ${report.confirmed_at}` : ""}`;
+  }
+
+  if (!title) {
+    banner.hidden = true;
+    elements.patchBannerTitle.textContent = "";
+    elements.patchBannerDetail.textContent = "";
+    elements.patchBannerMeta.textContent = "";
+    return;
+  }
+
+  banner.hidden = false;
+  if (variant) banner.classList.add(variant);
+  elements.patchBannerTitle.textContent = title;
+  elements.patchBannerDetail.textContent = detail;
+  elements.patchBannerMeta.textContent = meta;
+  elements.patchBannerMeta.hidden = !meta;
+}
+
+function patchRow(entry, actions) {
+  const row = document.createElement("div");
+  row.className = "extension-toggle patch-row";
+  row.dataset.patchId = entry.patch_id;
+
+  const main = document.createElement("div");
+  main.className = "patch-row-main";
+  const name = document.createElement("strong");
+  name.textContent = entry.patch_id;
+  main.append(name);
+  if (entry.description) {
+    const description = document.createElement("small");
+    description.textContent = entry.description;
+    main.append(description);
+  }
+  const facts = [];
+  if (entry.installed) facts.push(`${entry.file_count} file(s)`);
+  if (entry.source_id) facts.push(`source ${entry.source_id}`);
+  if (entry.created_at) facts.push(entry.created_at);
+  if (entry.error) facts.push(entry.error);
+  if (facts.length) {
+    const detail = document.createElement("small");
+    detail.textContent = facts.join(" · ");
+    main.append(detail);
+  }
+
+  const badges = document.createElement("div");
+  badges.className = "patch-row-actions";
+  const compatibility = entry.compatibility || "unknown";
+  badges.append(
+    patchBadge(
+      PATCH_COMPATIBILITY_LABELS[compatibility] || compatibility,
+      compatibility === "compatible"
+        ? "is-installed"
+        : compatibility === "binary_mismatch" || compatibility === "invalid"
+          ? "is-incompatible"
+          : "",
+    ),
+  );
+  if (entry.installed) badges.append(patchBadge("installed", "is-installed"));
+  if (entry.active) badges.append(patchBadge("active", "is-active"));
+
+  row.append(main, badges, actions);
+  return row;
+}
+
+async function patchRequest(payload, message) {
+  setStatus(elements.patchStatus, message || "Working...");
+  try {
+    const result = await api("/api/patches", payload);
+    renderPatches(result);
+    setStatus(elements.patchStatus, "");
+    return result;
+  } catch (error) {
+    setStatus(elements.patchStatus, error.message);
+    return null;
+  }
+}
+
+function renderPatchLists(report) {
+  const patches = Array.isArray(report.patches) ? report.patches : [];
+  const installed = patches.filter((entry) => entry.installed);
+  const available = patches.filter((entry) => !entry.installed);
+
+  elements.patchInstalledList.replaceChildren();
+  if (!installed.length) {
+    const empty = document.createElement("p");
+    empty.className = "patch-empty";
+    empty.textContent = "No patches installed.";
+    elements.patchInstalledList.append(empty);
+  }
+  for (const entry of installed) {
+    const actions = document.createElement("div");
+    actions.className = "patch-row-actions";
+    if (entry.active) {
+      actions.append(
+        patchActionButton("Deactivate", () =>
+          void patchRequest({ action: "deactivate" }, "Deactivating patch..."),
+        ),
+      );
+    } else {
+      actions.append(
+        patchActionButton("Activate", () =>
+          void patchRequest(
+            { action: "activate", patch_id: entry.patch_id },
+            `Activating ${entry.patch_id}...`,
+          ),
+        ),
+      );
+    }
+    actions.append(
+      patchActionButton(
+        "Delete",
+        () => {
+          if (!window.confirm(`Delete patch ${entry.patch_id} from disk?`)) return;
+          void patchRequest(
+            { action: "delete", patch_id: entry.patch_id },
+            `Deleting ${entry.patch_id}...`,
+          );
+        },
+        { danger: true },
+      ),
+    );
+    elements.patchInstalledList.append(patchRow(entry, actions));
+  }
+
+  elements.patchAvailableList.replaceChildren();
+  if (!available.length) {
+    const empty = document.createElement("p");
+    empty.className = "patch-empty";
+    empty.textContent = "No patches offered by the configured sources.";
+    elements.patchAvailableList.append(empty);
+  }
+  for (const entry of available) {
+    const actions = document.createElement("div");
+    actions.className = "patch-row-actions";
+    if (entry.source_id) {
+      actions.append(
+        patchActionButton("Install", () =>
+          void patchRequest(
+            {
+              action: "install",
+              source_id: entry.source_id,
+              patch_id: entry.patch_id,
+            },
+            `Installing ${entry.patch_id}...`,
+          ),
+        ),
+      );
+    }
+    elements.patchAvailableList.append(patchRow(entry, actions));
+  }
+}
+
+function renderPatchSources(report) {
+  const sources = Array.isArray(report.sources) ? report.sources : [];
+  const errors = new Map(
+    (report.source_errors || []).map((failure) => [failure.source_id, failure.detail]),
+  );
+  elements.patchSourceList.replaceChildren();
+  if (!sources.length) {
+    const empty = document.createElement("p");
+    empty.className = "patch-empty";
+    empty.textContent = "No patch sources configured.";
+    elements.patchSourceList.append(empty);
+    return;
+  }
+  for (const source of sources) {
+    const row = document.createElement("div");
+    row.className = "extension-toggle patch-source-row";
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = source.enabled !== false;
+    checkbox.setAttribute("aria-label", `Enable source ${source.id}`);
+    checkbox.addEventListener("change", () => {
+      void patchRequest(
+        { action: "toggle_source", source_id: source.id, enabled: checkbox.checked },
+        `Updating ${source.id}...`,
+      );
+    });
+
+    const label = document.createElement("strong");
+    label.textContent = source.id;
+    const location = document.createElement("code");
+    location.textContent = source.location;
+
+    const availability = patchBadge(
+      source.available === false ? "unavailable" : "available",
+      source.available === false ? "is-incompatible" : "is-installed",
+    );
+
+    const remove = patchActionButton(
+      "Remove",
+      () => {
+        if (!window.confirm(`Remove source ${source.id}?`)) return;
+        void patchRequest(
+          { action: "remove_source", source_id: source.id },
+          `Removing ${source.id}...`,
+        );
+      },
+      { danger: true },
+    );
+
+    row.append(checkbox, label, patchBadge(source.type, ""), location, availability);
+    const failure = errors.get(source.id);
+    if (failure) {
+      const error = document.createElement("small");
+      error.textContent = failure;
+      row.append(error);
+    }
+    row.append(remove);
+    elements.patchSourceList.append(row);
+  }
+}
+
+function patchRestartNeeded(report) {
+  const state = report.state || "none";
+  if (!report.patch_id) return false;
+  const desired = state === "active" || state === "probation";
+  return desired !== Boolean(report.overlay_active);
+}
+
+function renderPatches(report) {
+  if (!report || typeof report !== "object") return;
+  elements.patchState.textContent = patchStateLabel(report.state);
+  elements.patchActiveId.textContent = report.patch_id || "none";
+  elements.patchOverlay.textContent = report.overlay_active ? "yes" : "no";
+  elements.patchBinarySha.textContent = report.binary_sha256
+    ? report.binary_sha256.slice(0, 16)
+    : "unavailable";
+  elements.patchBinarySha.title = report.binary_path || "";
+  renderPatchBanner(report);
+  renderPatchLists(report);
+  renderPatchSources(report);
+  elements.patchRestartHint.hidden = !patchRestartNeeded(report);
+}
+
+async function refreshPatches() {
+  if (!configured) return;
+  try {
+    const report = await api("/api/patches");
+    renderPatches(report);
+  } catch (error) {
+    setStatus(elements.patchStatus, `Could not load patch status: ${error.message}`);
+  }
+}
+
+elements.patchRefresh.addEventListener("click", () => {
+  void refreshPatches();
+});
+
+elements.patchAddSource.addEventListener("click", async () => {
+  const location = elements.patchSourceLocation.value.trim();
+  if (!location) {
+    setStatus(elements.patchStatus, "Enter a folder path or an https index URL.");
+    return;
+  }
+  const result = await patchRequest(
+    {
+      action: "add_source",
+      location,
+      source_type: elements.patchSourceType.value,
+    },
+    "Adding source...",
+  );
+  if (result) elements.patchSourceLocation.value = "";
+});
+
+elements.patchSourceLocation.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    elements.patchAddSource.click();
+  }
+});
+
+elements.patchRestartService.addEventListener("click", async () => {
+  if (!window.confirm("Restart the LOA background service now?")) return;
+  setStatus(elements.patchStatus, "Restarting LOA service...");
+  elements.patchRestartService.disabled = true;
+  try {
+    const result = await api("/api/patches", { action: "restart_service" });
+    setStatus(elements.patchStatus, result.message || "Restart requested.");
+  } catch (error) {
+    setStatus(elements.patchStatus, error.message);
+  } finally {
+    elements.patchRestartService.disabled = false;
   }
 });
 

@@ -164,6 +164,24 @@ def install_web_service(
     return path
 
 
+def restart_web_service() -> bool:
+    """Restart the running LOA LaunchAgent; return False when it is not loaded.
+
+    Only the current user's own LaunchAgent is touched, and only when it is
+    already registered. Nothing is bootstrapped or created here.
+    """
+    if sys.platform != "darwin":
+        raise RuntimeError(
+            "The LOA background web service is currently supported only on macOS."
+        )
+    if not launch_agent_path().exists():
+        return False
+    if not _service_is_loaded():
+        return False
+    _launchctl("kickstart", "-k", f"{_domain()}/{SERVICE_LABEL}")
+    return True
+
+
 def uninstall_web_service() -> bool:
     """Stop and remove LOA's LaunchAgent, if one is installed."""
     if sys.platform != "darwin":
@@ -174,6 +192,22 @@ def uninstall_web_service() -> bool:
     _stop_loaded_service()
     path.unlink()
     return True
+
+
+def restart_web_service() -> str:
+    """Restart the loaded LOA LaunchAgent so a patch change takes effect."""
+    if sys.platform != "darwin":
+        raise RuntimeError("The LOA background web service is currently supported only on macOS.")
+    if not launch_agent_path().exists():
+        raise RuntimeError(
+            "The LOA web background service is not installed; restart LOA manually."
+        )
+    if not _service_is_loaded():
+        raise RuntimeError(
+            "The LOA web background service is not running; start it manually."
+        )
+    _launchctl("kickstart", "-k", f"{_domain()}/{SERVICE_LABEL}")
+    return "LOA web background service restarted."
 
 
 def web_service_status() -> str:

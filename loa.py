@@ -5,7 +5,82 @@ import subprocess
 import sys
 import webbrowser
 
-from loa_storage import load_config
+from loa_cryptex import bootstrap as _cryptex_bootstrap
+
+# The Cryptex overlay must be attached before any other loa_* module is
+# imported; only then do patched modules win over the compiled ones.
+CRYPTEX_BOOT = _cryptex_bootstrap()
+
+from loa_storage import load_config  # noqa: E402  (must follow the bootstrap)
+
+
+def _run_patch_command(args: argparse.Namespace) -> int:
+    """Handle the Cryptex management flags without starting the assistant."""
+    from loa_cryptex import CryptexError, install_patch_archive, patch_status_report
+    from loa_cryptex import deactivate_patch
+
+    try:
+        if args.apply_patch:
+            result = install_patch_archive(args.apply_patch)
+            print(f"Installed and activated patch {result['patch_id']}.")
+            if result.get("restart_required"):
+                print("Restart LOA for the patch to take effect.")
+            return 0
+        if args.rollback_patch:
+            result = deactivate_patch()
+            if result.get("patch_id") is None:
+                print("No patch overlay is active.")
+                return 0
+            print(f"Deactivated patch {result['patch_id']}.")
+            print("Restart LOA to run the unpatched base binary.")
+            return 0
+        report = patch_status_report(include_remote=False)
+    except CryptexError as error:
+        print(f"Patch operation failed ({error.code}): {error}")
+        return 1
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Patch operation failed: {error}")
+        return 1
+
+    print(f"Cryptex root: {report['cryptex_root']}")
+    print(f"State: {report['state']}")
+    print(f"Patch: {report['patch_id'] or 'none'}")
+    print(f"Overlay attached in this process: {'yes' if report['overlay_active'] else 'no'}")
+    print(f"Binary: {report['binary_path']}")
+    print(f"Binary SHA-256: {report['binary_sha256'] or 'unavailable'}")
+    if report["binary_hash_source"] != "binary":
+        print(f"Binary hash source: {report['binary_hash_source']}")
+    if report["disabled_reason"]:
+        print(f"Disabled reason: {report['disabled_reason']}")
+        if report["disabled_detail"]:
+            print(f"Disabled detail: {report['disabled_detail']}")
+    if report["boot_reason"]:
+        detail = f": {report['boot_detail']}" if report["boot_detail"] else ""
+        print(f"Boot decision: {report['boot_reason']}{detail}")
+    if report["patches"]:
+        print("Installed patches:")
+        for entry in report["patches"]:
+            markers = []
+            if entry.get("active"):
+                markers.append("active")
+            if entry.get("installed"):
+                markers.append("installed")
+            marker = f" [{', '.join(markers)}]" if markers else ""
+            compatibility = entry.get("compatibility") or "unknown"
+            print(f"  {entry['patch_id']} ({compatibility}){marker}")
+    else:
+        print("Installed patches: none")
+    if report["sources"]:
+        print("Patch sources:")
+        for source in report["sources"]:
+            print(f"  {source['id']} ({source['type']}): {source['location']}")
+    else:
+        print("Patch sources: none configured")
+    for warning in report["warnings"]:
+        print(f"Warning: {warning}")
+    for failure in report["source_errors"]:
+        print(f"Source error ({failure.get('source_id')}): {failure.get('detail')}")
+    return 0
 
 
 def main() -> int:
@@ -67,7 +142,26 @@ def main() -> int:
         "--keyfile",
         help="TLS private key file paired with --certfile",
     )
+    patches = parser.add_argument_group("Cryptex patch overlay")
+    patches.add_argument(
+        "--apply-patch",
+        metavar="ARCHIVE",
+        help="verify and install a .loapatch archive, then activate it",
+    )
+    patches.add_argument(
+        "--rollback-patch",
+        action="store_true",
+        help="deactivate the active patch overlay and keep the files on disk",
+    )
+    patches.add_argument(
+        "--patch-status",
+        action="store_true",
+        help="show patch overlay state, sources, and installed patches",
+    )
     args = parser.parse_args()
+
+    if args.apply_patch or args.rollback_patch or args.patch_status:
+        return _run_patch_command(args)
 
     web_operation = args.web or args.install_web_service
     if args.reset_web_password and not args.web:
@@ -172,4 +266,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from loa_cryptex import mark_healthy, report_boot_failure
+
+    try:
+        _exit_code = main()
+    except BaseException as _error:  # noqa: BLE001 - roll back on any crash
+        report_boot_failure("boot_error", f"{type(_error).__name__}: {_error}")
+        raise
+    if _exit_code == 0:
+        mark_healthy()
+    raise SystemExit(_exit_code)
