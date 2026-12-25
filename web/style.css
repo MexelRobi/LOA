@@ -866,9 +866,10 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   flex-direction: column;
   gap: 0;
   overflow: auto;
+  overflow-anchor: none;
   padding: 32px 18px 48px;
   scrollbar-color: #43536c transparent;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
 }
 
 .message {

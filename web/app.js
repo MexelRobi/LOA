@@ -1175,6 +1175,22 @@ function scrollMessages(smooth) {
   });
 }
 
+let pendingMessageScrollFrame = null;
+function scheduleMessageScroll(scrollTop, followBottom) {
+  if (typeof cancelAnimationFrame === "function" && pendingMessageScrollFrame !== null) {
+    cancelAnimationFrame(pendingMessageScrollFrame);
+  }
+  pendingMessageScrollFrame = requestAnimationFrame(() => {
+    pendingMessageScrollFrame = null;
+    if (followBottom) {
+      userScrolledUp = false;
+      scrollMessages(false);
+    } else {
+      elements.messages.scrollTop = Math.max(0, scrollTop);
+    }
+  });
+}
+
 async function copyText(text) {
   if (navigator.clipboard?.writeText) {
     try {
@@ -3340,6 +3356,18 @@ function showChatTranscript(result) {
   if (!readOnlyChat) elements.messageInput.focus();
 }
 
+function updateStreamingAssistant(message) {
+  const item = elements.messages.querySelector(".message.assistant.streaming");
+  const body = item?.querySelector(".markdown-body");
+  if (!item || !body) return false;
+  const codeTexts = [];
+  body.innerHTML = renderMarkdown(message.content || "", codeTexts);
+  body.querySelectorAll(".copy-code").forEach((button, index) => {
+    copyTexts.set(button, codeTexts[index]);
+  });
+  return true;
+}
+
 async function pollSession(chatId) {
   const generation = ++sessionPollGeneration;
   void pollImageGenerationProgress(() => generation !== sessionPollGeneration || !chatBusy);
@@ -3368,6 +3396,24 @@ async function pollSession(chatId) {
       ) {
         const shouldAutoScroll = isNearMessagesBottom();
         const scrollTop = elements.messages.scrollTop;
+        let previousTranscript = [];
+        try {
+          previousTranscript = displayedTranscript ? JSON.parse(displayedTranscript) : [];
+        } catch {
+          previousTranscript = [];
+        }
+        const streamingOnly = streamingAssistant
+          && previousTranscript.length === transcript.length
+          && previousTranscript.length > 0
+          && previousTranscript.slice(0, -1).every(
+            (message, index) => JSON.stringify(message) === JSON.stringify(transcript[index])
+          );
+        if (streamingOnly && updateStreamingAssistant(lastMessage)) {
+          scheduleMessageScroll(scrollTop, shouldAutoScroll);
+          displayedTranscript = snapshot;
+          displayedTranscriptStreaming = streamingAssistant;
+          syncThinkingIndicator();
+        } else {
         const blockStates = [...elements.messages.querySelectorAll("details.tool-round, details.tool-step")].map((d) => {
           const pre = d.querySelector(":scope > pre.tool-output");
           return {
@@ -3401,10 +3447,10 @@ async function pollSession(chatId) {
             pre.scrollTop = (st.atBottom && st.scrolled) ? pre.scrollHeight : st.scrollTop;
           }
         });
-        if (shouldAutoScroll) scrollMessages(false);
-        else elements.messages.scrollTop = scrollTop;
+        scheduleMessageScroll(scrollTop, shouldAutoScroll);
         displayedTranscript = snapshot;
         displayedTranscriptStreaming = streamingAssistant;
+        }
       }
       syncThinkingIndicator();
       if (result.chat?.title) {

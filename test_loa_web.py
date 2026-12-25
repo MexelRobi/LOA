@@ -247,6 +247,10 @@ assert(css.includes(".app-shell { grid-template-columns: 56px minmax(0, 1fr); }"
 assert(css.includes("body.chat-responding:not(.sidebar-collapsed) .workspace-sidebar { display: none !important; }"));
 assert.match(css, /@media \(max-width: 680px\) \{\s*\.app-shell \{ grid-template-columns: 56px minmax\(0, 1fr\); \}[\s\S]*?\.chat-topbar \{ height: 49px; min-height: 49px; flex-wrap: nowrap; \}/);
 assert(css.includes("body.chat-responding .chat-topbar { height: 49px; min-height: 49px; }"));
+assert(source.includes("function scheduleMessageScroll(scrollTop, followBottom)"));
+assert(source.includes("scheduleMessageScroll(scrollTop, shouldAutoScroll);"));
+assert(source.includes("function updateStreamingAssistant(message)"));
+assert(css.includes("overflow-anchor: none"));
 assert(css.includes("grid-column: 1 / -1"));
 assert(css.includes("body.chat-responding .chat-topbar-info > :not(.usage-popover)"));
 assert(css.includes("body.chat-responding .chat-topbar-actions"));
