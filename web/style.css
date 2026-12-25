@@ -1230,6 +1230,34 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   flex: 0 0 auto;
 }
 .composer-popover .icon-button .menu-label { display: block; }
+.mode-selector {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border);
+}
+.mode-selector-label {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: .68rem;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+}
+.mode-button {
+  min-height: 30px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--control-bg);
+  color: #d7dfeb;
+  font-size: .72rem;
+}
+.mode-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--control-bg));
+  color: #fff;
+}
 #allow-all-button[aria-pressed="true"] {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent), 0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);

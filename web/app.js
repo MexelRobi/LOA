@@ -76,6 +76,9 @@ const elements = {
   composerMenuToggle: document.querySelector("#composer-menu-toggle"),
   composerMenu: document.querySelector("#composer-menu"),
   allowAllButton: document.querySelector("#allow-all-button"),
+  planControls: document.querySelector("#plan-controls"),
+  planInteractive: document.querySelector("#plan-interactive"),
+  planAutopilot: document.querySelector("#plan-autopilot"),
   reasoningEffortButton: document.querySelector("#reasoning-effort-button"),
   reasoningEffortOptions: document.querySelector("#reasoning-effort-options"),
   allowAllIndicator: document.querySelector("#allow-all-indicator"),
@@ -372,6 +375,7 @@ let editingProjectId = null;
 let editingCronJobId = null;
 let allowAll = false;
 let reasoningEffort = "default";
+let operatingMode = "interactive";
 let sessionPollGeneration = 0;
 let displayedTranscript = "";
 let displayedTranscriptStreaming = false;
@@ -1448,6 +1452,20 @@ function updateAllowAll(enabled) {
   elements.allowAllIndicator.hidden = !enabled;
 }
 
+function updateOperatingMode(mode) {
+  if (!["interactive", "autopilot", "planning"].includes(mode)) return;
+  operatingMode = mode;
+  document.querySelectorAll("[data-operating-mode]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.operatingMode === mode));
+  });
+  const locked = mode === "autopilot";
+  elements.allowAllButton.disabled = locked;
+  elements.allowAllButton.title = locked
+    ? "Allow All is locked while Autopilot is active"
+    : "Automatically approve actions across the whole server";
+  elements.planControls.hidden = mode !== "planning";
+}
+
 function updateReasoningEffort(effort) {
   const choices = ["default", "off", "low", "medium", "high"];
   if (!choices.includes(effort)) return;
@@ -1476,6 +1494,47 @@ elements.composerMenuToggle.addEventListener("click", () => {
 document.addEventListener("click", (event) => {
   if (!event.target.closest?.(".composer-menu")) closeComposerMenu();
 });
+document.querySelectorAll("[data-operating-mode]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    if (!activeChatId) return;
+    const mode = button.dataset.operatingMode;
+    button.disabled = true;
+    try {
+      const result = await api("/api/chats", {
+        action: "set_mode",
+        chat_id: activeChatId,
+        operating_mode: mode,
+      });
+      updateOperatingMode(result.operating_mode);
+      updateAllowAll(Boolean(result.allow_all));
+      closeComposerMenu();
+    } catch (error) {
+      setStatus(elements.connectionStatus, error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+});
+
+async function executeFromPlan(mode) {
+  if (!activeChatId || chatBusy) return;
+  try {
+    await api("/api/chats", {
+      action: "set_mode",
+      chat_id: activeChatId,
+      operating_mode: mode,
+    });
+    updateOperatingMode(mode);
+    updateAllowAll(mode === "autopilot");
+    elements.messageInput.value = "Use the plan above and execute it now.";
+    elements.chatForm.requestSubmit();
+  } catch (error) {
+    setStatus(elements.connectionStatus, error.message);
+  }
+}
+elements.planInteractive.addEventListener("click", () => void executeFromPlan("interactive"));
+elements.planAutopilot.addEventListener("click", () => void executeFromPlan("autopilot"));
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !elements.composerMenu.hidden) {
     closeComposerMenu();
@@ -3269,6 +3328,7 @@ function showChatTranscript(result) {
   setStatus(elements.homeStatus, "");
   sessionPollGeneration += 1;
   if (typeof result.allow_all === "boolean") updateAllowAll(result.allow_all);
+  updateOperatingMode(result.operating_mode || "interactive");
   updateChatUsage(result.usage, result.telemetry);
   activeChatId = result.active_chat_id;
   currentChatProjectId = result.chat?.project_id || null;
@@ -3357,6 +3417,7 @@ async function pollSession(chatId) {
       renderQueue(result.queue, result.queue_revision);
       if (result.running) pollInterval = 120;
       if (!elements.allowAllButton.disabled) updateAllowAll(result.allow_all);
+      updateOperatingMode(result.operating_mode || "interactive");
       if (!elements.reasoningEffortButton.disabled) {
         updateReasoningEffort(result.reasoning_effort);
       }

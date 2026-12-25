@@ -4,6 +4,12 @@ LOA is a local assistant that uses Ollama for chat and DuckDuckGo for requested 
 
 The WebUI chat header shows reported chat tokens and the latest prompt's estimated context fill. Open the usage pill for chat, server-session, and lifetime totals; hover over an assistant message for its reported usage. The context indicator warns above 80%. Counts are cumulative across model requests, including repeated prompts, not unique context tokens. Completed requests are recorded in a private local `usage.sqlite3` database; a server session is the lifetime of the LOA process, and lifetime totals remain after chats are deleted. Earlier saved messages are included in their chat totals when possible, but are not retroactively included in session or lifetime totals. Missing provider counts or rates are shown as `N/A`, not zero. Canceled requests without final provider usage cannot be counted. Image generation costs are not included.
 
+LOA chats can use three operating modes from the composer menu:
+
+- **Interactive** asks for approval before state-changing actions.
+- **Autopilot** approves actions automatically for the active chat workflow.
+- **Plan** creates an implementation plan without executing it, then offers **Interactive** or **Autopilot** as the execution mode.
+
 In **Settings > General**, maintain a **Saved models** list and choose the default for new chats. The chat header's model selector changes the model for the active chat; that choice is saved with the conversation, while chats without an override follow the current default. Existing settings with only one `model` are migrated automatically into a one-item saved list. Model IDs may refer to local or cloud models available through the configured Ollama host. The optional **Fast model** setting routes short steering responses to a saved model; leave it set to **Same as chat model** to use the active chat's selected model instead. Main chat turns and context usage continue to use the chat model.
 
 The **Execute fenced shell/AppleScript code blocks** setting controls whether fenced `bash`, `zsh`, `sh`, and `applescript` blocks in assistant replies are turned into approval actions when no native tool call was emitted. It is disabled by default; when disabled, these code blocks remain visible as ordinary reply text.

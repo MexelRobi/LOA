@@ -36,6 +36,7 @@ class ChatSession(TypedDict):
     id: str
     project_id: str | None
     model: str | None
+    operating_mode: str
     title: str
     created_at: str
     updated_at: str
@@ -104,6 +105,7 @@ def new_chat_session() -> ChatSession:
         "id": uuid.uuid4().hex,
         "project_id": project["id"] if project else None,
         "model": None,
+        "operating_mode": "interactive",
         "title": "New Chat",
         "created_at": timestamp,
         "updated_at": timestamp,
@@ -189,6 +191,8 @@ def save_chat_session(session: ChatSession) -> None:
     messages = session.get("messages")
     if not isinstance(messages, list):
         raise ValueError("Chat messages must be a list.")
+    if session.get("operating_mode") not in {"interactive", "autopilot", "planning"}:
+        session["operating_mode"] = "interactive"
     session.setdefault("hidden", False)
     session.setdefault("archived", False)
 

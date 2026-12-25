@@ -334,6 +334,7 @@ class WebChatState:
     ) -> None:
         self.config = {**(config or default_config()), "name": DEFAULT_NAME, "prompt": DEFAULT_PROMPT}
         self.allow_all = allow_all is True
+        self.allow_all_before_autopilot: bool | None = None
         self.reasoning_effort = normalize_reasoning_effort(
             reasoning_effort
             if reasoning_effort is not None
@@ -994,6 +995,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(enabled, bool):
             raise ValueError("Allow All must be a boolean.")
         state = self.server.state
+        if state.session and state.session.get("operating_mode") == "autopilot":
+            raise ValueError("Allow All is locked while Autopilot is active.")
         if enabled and state.session and state.session["archived"]:
             raise ValueError("Archived chats are read-only.")
         if enabled and state.session and state.session["hidden"] and not self._hidden_unlocked():
@@ -1778,6 +1781,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "open",
             "home",
             "set_model",
+            "set_mode",
             "clear",
             "rename",
             "delete",
@@ -1808,6 +1812,29 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if model not in state.config["models"]:
                 raise ValueError("Choose a model saved in Settings.")
             session["model"] = model
+            save_chat_session(session)
+            self._send_json(self._session_snapshot(session))
+            return
+        if operation == "set_mode":
+            session = state.session
+            if session is None or payload.get("chat_id") != session["id"]:
+                raise WebChatConflictError("Reopen this conversation before changing its mode.")
+            if state.chat_operations.get(session["id"], {}).get("running"):
+                raise WebChatConflictError("Wait for this chat's operation to finish before changing its mode.")
+            if state.pending_action is not None:
+                raise WebChatConflictError("Resolve the pending action before changing modes.")
+            operating_mode = payload.get("operating_mode")
+            if operating_mode not in {"interactive", "autopilot", "planning"}:
+                raise ValueError("Operating mode must be interactive, autopilot, or planning.")
+            previous_mode = session.get("operating_mode", "interactive")
+            if previous_mode == "autopilot" and operating_mode != "autopilot":
+                if state.allow_all_before_autopilot is not None:
+                    state.allow_all = state.allow_all_before_autopilot
+                state.allow_all_before_autopilot = None
+            elif previous_mode != "autopilot" and operating_mode == "autopilot":
+                state.allow_all_before_autopilot = state.allow_all
+                state.allow_all = True
+            session["operating_mode"] = operating_mode
             save_chat_session(session)
             self._send_json(self._session_snapshot(session))
             return
@@ -2106,6 +2133,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         return {
             "allow_all": self.server.state.allow_all,
             "reasoning_effort": self.server.state.reasoning_effort,
+            "operating_mode": (
+                session.get("operating_mode", "interactive")
+                if session else "interactive"
+            ),
             "read_only": read_only,
             "active_chat_id": chat_id,
             "chat_id": chat_id,
@@ -2134,7 +2165,19 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         if session["archived"]:
             raise ValueError("Archived chats are read-only.")
         state = self.server.state
+        previous = state.session
+        if previous and previous.get("operating_mode") == "autopilot" and (
+            previous["id"] != session["id"]
+            or session.get("operating_mode") != "autopilot"
+        ):
+            if state.allow_all_before_autopilot is not None:
+                state.allow_all = state.allow_all_before_autopilot
+            state.allow_all_before_autopilot = None
         state.session = session
+        if session.get("operating_mode") == "autopilot":
+            if state.allow_all_before_autopilot is None:
+                state.allow_all_before_autopilot = state.allow_all
+            state.allow_all = True
         state.messages = [message.copy() for message in session["messages"]]
         system_prompt = build_system_prompt(
             session["id"],
@@ -2169,6 +2212,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
 
     def _deactivate_chat(self) -> None:
         state = self.server.state
+        if state.session and state.session.get("operating_mode") == "autopilot":
+            if state.allow_all_before_autopilot is not None:
+                state.allow_all = state.allow_all_before_autopilot
+            state.allow_all_before_autopilot = None
         state.session = None
         state.messages = []
         state.transcript = []
@@ -2745,6 +2792,15 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
 
         text = text.strip()
         user_text = text
+        saved_text = text
+        if state.session is not None and state.session.get("operating_mode") == "planning":
+            text = (
+                "Operating mode: planning. Do not execute actions or call state-changing tools. "
+                "First create a concise numbered implementation plan with goals, steps, risks, "
+                "and verification. End by stating that the user can choose Interactive or Autopilot "
+                "execution. User request:\n\n"
+                + text
+            )
         selected_skill_names = _selected_skill_names(payload)
         requested_attachments = payload.get("attachments", [])
         if not isinstance(requested_attachments, list) or len(requested_attachments) > MAX_CHAT_ATTACHMENTS:
@@ -2778,9 +2834,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "mime_type": mime_type,
             })
         if attachments:
-            text += "\n\n[Attached files: " + ", ".join(
+            attachment_suffix = "\n\n[Attached files: " + ", ".join(
                 item["name"] for item in attachments
             ) + "]"
+            text += attachment_suffix
+            saved_text += attachment_suffix
         skills = [
             resolve_skill_command(
                 user_text, state.config.get("skill_states", {}), selected_name
@@ -2796,7 +2854,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 state.config.get("skill_states", {}),
                 mcp_servers=state.config.get("mcp_servers", []),
             )
-        user_message = {"role": "user", "content": text}
+        user_message = {"role": "user", "content": saved_text}
         if attachments:
             user_message["attachments"] = attachments
         state.messages.append(user_message)
