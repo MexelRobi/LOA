@@ -18,6 +18,82 @@ import loa_config
 import loa_storage
 
 
+class OperatingChatTests(unittest.TestCase):
+    def test_operating_chat_prompt_requires_finish_task(self):
+        chat = loa_storage.new_chat_session("operating", False)
+        loa_storage.save_chat_session(chat)
+        try:
+            prompt = loa_config.build_system_prompt(
+                chat["id"],
+                compact_tools=True,
+            )
+            self.assertIn("Operating Chat mode:", prompt)
+            self.assertIn("finish_task(summary=...)", prompt)
+            self.assertIn("native approval cards", prompt)
+        finally:
+            loa_storage.delete_chat_session(chat["id"])
+
+    def test_finish_task_returns_the_summary_as_the_final_result(self):
+        chat = loa_storage.new_chat_session("operating", False)
+        loa_storage.save_chat_session(chat)
+        call = {
+            "function": {
+                "name": "finish_task",
+                "arguments": {"summary": "Project analysis and fixes are complete."},
+            }
+        }
+        try:
+            with patch("loa_agent.configure_runtime_tools"), \
+                 patch("loa_agent.ollama.Client", return_value=Mock()), \
+                 patch("loa_agent._request_assistant_message", return_value=(
+                     {"content": "", "tool_calls": [call]}, True
+                 )):
+                reply = loa_agent.get_assistant_reply(
+                    loa_config.default_config(),
+                    [{"role": "user", "content": "Complete the project"}],
+                    active_chat_id=chat["id"],
+                )
+            self.assertEqual(reply["text"], "Project analysis and fixes are complete.")
+            self.assertIsNone(reply["action"])
+        finally:
+            loa_storage.delete_chat_session(chat["id"])
+
+    def test_text_only_progress_continues_until_finish_task(self):
+        chat = loa_storage.new_chat_session("operating", False)
+        loa_storage.save_chat_session(chat)
+        finish_call = {
+            "function": {
+                "name": "finish_task",
+                "arguments": {"summary": "The work was completed."},
+            }
+        }
+        try:
+            with patch("loa_agent.configure_runtime_tools"), \
+                 patch("loa_agent.ollama.Client", return_value=Mock()), \
+                 patch(
+                     "loa_agent._request_assistant_message",
+                     side_effect=[
+                         ({"content": "Progress update.", "tool_calls": []}, True),
+                         ({"content": "", "tool_calls": [finish_call]}, True),
+                     ],
+                 ) as request:
+                reply = loa_agent.get_assistant_reply(
+                    loa_config.default_config(),
+                    [{"role": "user", "content": "Finish the project"}],
+                    active_chat_id=chat["id"],
+                )
+            self.assertEqual(request.call_count, 2)
+            self.assertEqual(reply["text"], "The work was completed.")
+            self.assertTrue(
+                any(
+                    "a text-only response does not complete" in str(message.get("content") or "")
+                    for message in reply["history"]
+                )
+            )
+        finally:
+            loa_storage.delete_chat_session(chat["id"])
+
+
 class FetchUrlSecurityTests(unittest.TestCase):
     def addresses(self, *addresses):
         return [(socket.AF_INET6 if ":" in address else socket.AF_INET,
@@ -430,6 +506,7 @@ class RuntimeContextTests(unittest.TestCase):
                 patch("loa_storage.build_chat_catalog", return_value=""),
                 patch("loa_brain.about_me_context", return_value=""),
                 patch("loa_brain.list_brain_entries", side_effect=AssertionError),
+                patch("loa_brain.pinned_brain_entries", return_value=[]),
                 patch("loa_skills.list_user_skills", return_value=[
                     {
                         "name": "writing.md",

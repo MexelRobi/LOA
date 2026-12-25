@@ -37,6 +37,10 @@ const elements = {
   homeLogout: document.querySelector("#home-logout"),
   homeRecentChats: document.querySelector("#home-recent-chats"),
   homeStatus: document.querySelector("#home-status"),
+  chatModeNormal: document.querySelector("#chat-mode-normal"),
+  chatModeOperating: document.querySelector("#chat-mode-operating"),
+  operatingAutoApproveRow: document.querySelector("#operating-auto-approve-row"),
+  operatingAutoApprove: document.querySelector("#operating-auto-approve"),
   projectsPanel: document.querySelector("#projects-panel"),
   projectWorkspaceTitle: document.querySelector("#project-workspace-title"),
   projectWorkspaceDescription: document.querySelector("#project-workspace-description"),
@@ -372,6 +376,8 @@ let editingProjectId = null;
 let editingCronJobId = null;
 let allowAll = false;
 let reasoningEffort = "default";
+let newChatMode = "normal";
+let newOperatingAutoApprove = false;
 let sessionPollGeneration = 0;
 let displayedTranscript = "";
 let displayedTranscriptStreaming = false;
@@ -1156,7 +1162,7 @@ elements.messages?.addEventListener("scroll", () => {
 }, { passive: true });
 
 function isNearMessagesBottom() {
-  if (userScrolledUp) return false;
+  if (typeof userScrolledUp === "boolean" && userScrolledUp) return false;
   return elements.messages.scrollHeight
     - elements.messages.scrollTop
     - elements.messages.clientHeight <= 48;
@@ -1431,6 +1437,22 @@ function updateAllowAll(enabled) {
   elements.allowAllButton.setAttribute("aria-pressed", String(enabled));
   elements.allowAllIndicator.hidden = !enabled;
 }
+
+function updateNewChatMode(mode) {
+  newChatMode = mode === "operating" ? "operating" : "normal";
+  const operating = newChatMode === "operating";
+  elements.chatModeNormal.classList.toggle("active", !operating);
+  elements.chatModeOperating.classList.toggle("active", operating);
+  elements.chatModeNormal.setAttribute("aria-selected", String(!operating));
+  elements.chatModeOperating.setAttribute("aria-selected", String(operating));
+  elements.operatingAutoApproveRow.hidden = !operating;
+}
+
+elements.chatModeNormal.addEventListener("click", () => updateNewChatMode("normal"));
+elements.chatModeOperating.addEventListener("click", () => updateNewChatMode("operating"));
+elements.operatingAutoApprove.addEventListener("change", () => {
+  newOperatingAutoApprove = elements.operatingAutoApprove.checked;
+});
 
 function updateReasoningEffort(effort) {
   const choices = ["default", "off", "low", "medium", "high"];
@@ -2046,6 +2068,9 @@ async function showHome() {
   activeChatId = null;
   closeModelMenu();
   setActiveChatModel(settingsDefaultModel);
+  updateNewChatMode("normal");
+  newOperatingAutoApprove = false;
+  elements.operatingAutoApprove.checked = false;
   currentChatProjectId = null;
   selectedChatId = null;
   elements.messageInput.value = "";
@@ -4619,6 +4644,10 @@ elements.chatForm.addEventListener("submit", async (event) => {
       showChatTranscript(await api("/api/chats", {
         action: "new",
         project_id: projectComposer ? activeWorkspaceProjectId : null,
+        chat_mode: projectComposer ? "normal" : newChatMode,
+        operating_auto_approve: (
+          projectComposer ? false : newOperatingAutoApprove
+        ),
       }));
       selectedChatId = activeChatId;
     } catch (error) {

@@ -102,6 +102,19 @@
     <section id="home-panel" class="home-panel" hidden>
       <div class="home-card">
         <h2>What would you like to work on?</h2>
+        <div class="chat-mode-tabs" role="tablist" aria-label="Chat type">
+          <button id="chat-mode-normal" class="chat-mode-tab active" type="button"
+            role="tab" aria-selected="true" data-chat-mode="normal">Normal Chat</button>
+          <button id="chat-mode-operating" class="chat-mode-tab" type="button"
+            role="tab" aria-selected="false" data-chat-mode="operating">Operating Chat</button>
+        </div>
+        <label id="operating-auto-approve-row" class="operating-auto-approve" hidden>
+          <input id="operating-auto-approve" type="checkbox">
+          <span>
+            <strong>Auto-approve actions</strong>
+            <small>Run approval-gated actions without stopping for confirmation.</small>
+          </span>
+        </label>
         <div id="home-composer" class="home-composer"></div>
         <div class="home-quick-actions" aria-label="Quick actions">
           <button id="home-explore-project" class="home-quick-action" type="button">

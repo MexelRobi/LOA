@@ -1853,7 +1853,13 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Unlock hidden chats first.")
         if operation == "new":
             self._discard_empty_active_chat()
-            session = new_chat_session()
+            chat_mode = payload.get("chat_mode", "normal")
+            operating_auto_approve = payload.get("operating_auto_approve", False)
+            if chat_mode not in {"normal", "operating"}:
+                raise ValueError("Chat mode must be normal or operating.")
+            if not isinstance(operating_auto_approve, bool):
+                raise ValueError("Operating automatic approval must be a boolean.")
+            session = new_chat_session(chat_mode, operating_auto_approve)
             if "project_id" in payload:
                 project_id = payload["project_id"]
                 if project_id is not None and not isinstance(project_id, str):
@@ -1957,6 +1963,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "updated_at": state.session["updated_at"],
                         "summary": state.session["summary"],
                         "model": state.session.get("model"),
+                        "chat_mode": state.session.get("chat_mode", "normal"),
+                        "operating_auto_approve": state.session.get(
+                            "operating_auto_approve", False
+                        ),
                     }
                     if state.session
                     else None
@@ -2116,7 +2126,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "title": session["title"] if session else None,
             "chat": (
                 {key: session[key] for key in (
-                    "id", "project_id", "title", "updated_at", "summary"
+                    "id", "project_id", "title", "updated_at", "summary",
+                    "chat_mode", "operating_auto_approve"
                 )}
                 if session else None
             ),
@@ -2656,7 +2667,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         _save_active_chat(worker_state)
                         if operation["result"] is not None:
                             operation["result"]["transcript"] = worker_state.transcript
-                    if (state.allow_all
+                    if ((state.allow_all or (
+                            worker_state.session
+                            and worker_state.session.get("operating_auto_approve") is True
+                        ))
                             and not cancellation.event.is_set()
                             and worker_state.pending_action is not None
                             and operation["error"] is None):

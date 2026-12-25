@@ -147,6 +147,7 @@ def _check_cancellation(cancellation: AgentCancellation | None) -> None:
     if cancellation is not None:
         cancellation.check()
 SUPPORTED_TOOL_NAMES = {
+    "finish_task",
     "propose_shell_command",
     "inspect_shell_session",
     "web_search",
@@ -712,6 +713,26 @@ TOOLS = [
                     },
                 },
                 "required": ["servers"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "finish_task",
+            "description": (
+                "Complete an Operating Chat task. Call only when all required work "
+                "is finished and verified."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "Concise final result and any important next step.",
+                    }
+                },
+                "required": ["summary"],
             },
         },
     },
@@ -2428,6 +2449,7 @@ def _compact_tools(
 ) -> list[dict[str, Any]]:
     compact = deepcopy(tools)
     descriptions = {
+        "finish_task": "Complete and verify the task in Operating Chat mode.",
         "propose_shell_command": "Propose zsh command; persistent session retains cwd/env.",
         "inspect_shell_session": "Read status/output or list sessions, even exited; read-only. Name defaults to default.",
         "web_search": "Search DuckDuckGo.",
@@ -3062,6 +3084,16 @@ def get_assistant_reply(
     history = [message.copy() for message in messages]
     _normalize_tool_history(history)
     from loa_projects import project_context_for_chat
+    from loa_storage import load_chat_session
+
+    operating_chat = False
+    if active_chat_id:
+        try:
+            operating_chat = (
+                load_chat_session(active_chat_id)["chat_mode"] == "operating"
+            )
+        except (RuntimeError, ValueError):
+            operating_chat = False
 
     active_project = project_context_for_chat(active_chat_id)
     brain_project_id = active_project["id"] if active_project is not None else None
@@ -3273,6 +3305,19 @@ def get_assistant_reply(
                 _, steered = step_boundary("before_finish")
                 if steered:
                     continue
+                if operating_chat:
+                    history.append({
+                        "role": "user",
+                        "content": (
+                            "Operating Chat control: a text-only response does not complete "
+                            "the task. Continue work now, call another tool if needed, or "
+                            "call finish_task(summary=...) only after the objective is "
+                            "actually complete and verified."
+                        ),
+                    })
+                    if on_history is not None:
+                        on_history(history)
+                    continue
                 return {
                     "text": content,
                     "sources": sources,
@@ -3413,6 +3458,38 @@ def get_assistant_reply(
                     break
                 _check_cancellation(cancellation)
                 name, arguments = _tool_function(call)
+                if name == "finish_task":
+                    if not operating_chat:
+                        _append_tool_result(
+                            history,
+                            name,
+                            "Error: finish_task is only available in Operating Chat mode.",
+                        )
+                        continue
+                    summary = str(arguments.get("summary") or "").strip()
+                    if not summary:
+                        _append_tool_result(
+                            history,
+                            name,
+                            "Error: Provide a non-empty summary.",
+                        )
+                        continue
+                    _append_tool_result(
+                        history,
+                        name,
+                        f"Task completed: {summary}",
+                    )
+                    if on_history is not None:
+                        on_history(history)
+                    return {
+                        "text": summary,
+                        "sources": sources,
+                        "tasks": tasks,
+                        "history": history,
+                        "command": None,
+                        "command_reason": None,
+                        "action": None,
+                    }
                 server_info = mcp_manager.tool_info(name)
                 if server_info is not None:
                     active_mcp_servers.add(server_info[0])
