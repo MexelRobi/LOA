@@ -5570,14 +5570,14 @@ loadApplication();
       const report = await api("/api/patches");
       const patches = Array.isArray(report.patches) ? report.patches : [];
       const instBeta = patches.find((p) => p.patch_id === "beta" && p.installed);
-      const hasBeta = report.patch_id === "beta" || Boolean(instBeta);
+      const hasBeta = report.overlay_active === true && report.patch_id === "beta";
       const installedHashes = JSON.parse(localStorage.getItem("loa_installed_patch_sha") || "{}");
       if (instBeta?.archive_sha256 && !installedHashes.beta) {
         installedHashes.beta = instBeta.archive_sha256;
         localStorage.setItem("loa_installed_patch_sha", JSON.stringify(installedHashes));
       }
       const betaUpdate = Boolean(
-        instBeta?.archive_sha256 && installedHashes.beta && instBeta.archive_sha256 !== installedHashes.beta
+        hasBeta && instBeta?.archive_sha256 && installedHashes.beta && instBeta.archive_sha256 !== installedHashes.beta
       );
       const flag = document.getElementById("cryptex-beta-flag");
       if (flag) {
