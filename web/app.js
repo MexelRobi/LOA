@@ -5572,6 +5572,10 @@ loadApplication();
   const applyTheme = (theme) => {
     const isLight = theme === "light";
     root.classList.toggle("loa-light-theme", isLight);
+    document.querySelector('meta[name="color-scheme"]')?.setAttribute(
+      "content",
+      isLight ? "light" : "dark",
+    );
     const btn = document.getElementById("cryptex-theme-toggle");
     if (btn) {
       btn.innerHTML = isLight ? MOON_SVG : SUN_SVG;

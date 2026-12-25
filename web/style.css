@@ -2365,18 +2365,20 @@ body.chat-responding .thinking-dot {
   content: "";
 }
 
-/* Inverted Light Theme with Toggle */
+/* Global warm light rendering */
 html {
   transition: filter 220ms ease, background-color 220ms ease;
 }
 
 html.loa-light-theme {
-  filter: invert(1) hue-rotate(180deg);
-  background: #ffffff;
+  filter: invert(1) hue-rotate(180deg) sepia(.49) saturate(.72) contrast(.94) brightness(.98);
+  color-scheme: light;
+  background: #ffe8a4;
 }
 
 html.loa-light-theme img,
-html.loa-light-theme video {
+html.loa-light-theme video,
+html.loa-light-theme svg image {
   filter: invert(1) hue-rotate(180deg);
 }
 
@@ -2388,7 +2390,7 @@ html.loa-light-theme video {
   color: #e2e5e8;
 }
 
-/* Beta: Smooth micro-transitions */
+/* Smooth micro-transitions */
 .copy-message, .tool-round > summary::after, .sidebar-nav-button { transition: opacity 180ms ease, background-color 180ms ease, transform 180ms ease; }
 
 /* Spotlight Search Modal */
