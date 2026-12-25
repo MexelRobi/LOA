@@ -1381,6 +1381,9 @@ function setBusy(busy, paused = false) {
   elements.chatsToggle.disabled = busy || commandPending;
   elements.logoutButton.disabled = busy || commandPending;
   elements.modelPill.disabled = busy || readOnlyChat || configuredModels.length < 2;
+  if (elements.compactConversation) {
+    elements.compactConversation.disabled = busy || readOnlyChat || commandPending;
+  }
   elements.steerButton.hidden = !busy;
   elements.pausedControls.hidden = !chatPaused;
   setBreakLoopVisible(busy || commandPending);

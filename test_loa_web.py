@@ -206,6 +206,7 @@ const elements = {
   settingsToggle: new Element(),
   chatsToggle: new Element(),
   logoutButton: new Element(),
+  compactConversation: new Element(),
   steerButton: new Element(),
   pausedControls: new Element(),
   breakLoopButton: new Element(),
@@ -245,6 +246,7 @@ const controller = new Function("document", "elements", "configured", "commandPe
 controller.setBusy(true);
 assert(classNames.has("chat-responding"));
 assert.equal(messages.scrollTop, 250);
+assert.equal(elements.compactConversation.disabled, true);
 let indicator = messages.querySelector(".thinking-indicator");
 assert(indicator);
 assert.equal(indicator.parent, messages);
@@ -257,6 +259,7 @@ controller.syncThinkingIndicator();
 assert(messages.querySelector(".thinking-indicator"));
 controller.setBusy(false);
 assert(!classNames.has("chat-responding"));
+assert.equal(elements.compactConversation.disabled, false);
 assert.equal(messages.scrollTop, 200);
 assert.equal(messages.querySelector(".thinking-indicator"), null);
 messages.scrollTop = 400;
