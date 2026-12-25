@@ -738,6 +738,13 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 }
 
 .usage-breakdown p { margin: 4px 0; }
+.usage-breakdown .compact-conversation {
+  width: 100%;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 6px 6px;
+  color: #bcd7ff;
+}
 .chat-topbar-actions button { min-height: 29px; padding: 0 8px; font-size: .72rem; }
 .chat-topbar-actions #home-toggle,
 .chat-topbar-actions #chats-toggle,

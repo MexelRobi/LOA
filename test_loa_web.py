@@ -27,6 +27,28 @@ import loa_storage
 import loa_usage
 
 
+class ManualChatCompactionTests(unittest.TestCase):
+    def test_manual_compaction_targets_80_percent_and_archives_original(self):
+        session = loa_storage.new_chat_session()
+        session["messages"] = [
+            {"role": "user", "content": "old " * 100},
+            {"role": "assistant", "content": "old answer " * 100},
+            {"role": "user", "content": "middle " * 100},
+            {"role": "assistant", "content": "middle answer " * 100},
+            {"role": "user", "content": "latest " * 100},
+            {"role": "assistant", "content": "latest answer " * 100},
+        ]
+        result = loa_storage.compact_chat_session(session, 1000)
+        self.assertEqual(result["target_tokens"], 800)
+        self.assertLessEqual(result["compacted_tokens"], 800)
+        self.assertEqual(len(session["compaction_archive"]), 6)
+        synthetic = [m for m in session["messages"]
+                     if isinstance(m.get("ui"), dict) and m["ui"].get("compaction")]
+        self.assertEqual(len(synthetic), 1)
+        self.assertIn("Conversation compacted", synthetic[0]["content"])
+        self.assertEqual(session["messages"][-1]["content"], "latest answer " * 100)
+
+
 class ChatActivationPersistenceTests(unittest.TestCase):
     def test_open_only_persists_when_the_system_prompt_changes(self):
         state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)

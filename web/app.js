@@ -73,6 +73,7 @@ const elements = {
   deleteActiveChat: document.querySelector("#delete-active-chat"),
   chatUsage: document.querySelector("#chat-usage"),
   usageBreakdown: document.querySelector("#usage-breakdown"),
+  compactConversation: document.querySelector("#compact-conversation"),
   composerMenuToggle: document.querySelector("#composer-menu-toggle"),
   composerMenu: document.querySelector("#composer-menu"),
   allowAllButton: document.querySelector("#allow-all-button"),
@@ -347,6 +348,7 @@ let queueChatId = null;
 let defaultOllamaHost = "http://127.0.0.1:11434";
 let commandPending = false;
 let activeChatId = null;
+let latestChatPromptTokens = null;
 let configuredModels = [];
 let settingsModelIds = [];
 let settingsDefaultModel = "";
@@ -1125,6 +1127,7 @@ function updateChatUsage(usage, telemetry) {
   const chat = telemetry?.chat || usage || {};
   const count = (value) => Number.isInteger(value) ? value.toLocaleString("en-US") : "N/A";
   const prompt = chat.current_prompt_tokens;
+  latestChatPromptTokens = Number.isInteger(prompt) && prompt > 0 ? prompt : null;
   const limit = chat.context_limit;
   const fill = Number.isInteger(prompt) && Number.isInteger(limit) && limit > 0
     ? prompt / limit * 100 : null;
@@ -1135,7 +1138,9 @@ function updateChatUsage(usage, telemetry) {
   elements.chatUsage.title = chat.context_estimated
     ? "Context fill uses the fallback limit; configure the model limit in Settings."
     : "Context fill uses the most recent reported prompt token count.";
-  elements.usageBreakdown.replaceChildren();
+  for (const child of [...elements.usageBreakdown.children]) {
+    if (child !== elements.compactConversation) child.remove();
+  }
   for (const [label, value] of [
     ["Chat", chat], ["Server session", telemetry?.session || {}],
     ["Overall", telemetry?.overall || {}],
@@ -1148,6 +1153,32 @@ function updateChatUsage(usage, telemetry) {
   contextRow.textContent = `Latest prompt: ${count(prompt)} / ${count(limit)} tokens${chat.context_estimated ? " (fallback limit)" : ""}`;
   elements.usageBreakdown.append(contextRow);
 }
+
+elements.compactConversation?.addEventListener("click", async () => {
+  if (!activeChatId || readOnlyChat || chatBusy || assistantStreaming) return;
+  const button = elements.compactConversation;
+  button.disabled = true;
+  button.textContent = "Compacting...";
+  try {
+    const result = await api("/api/chat/compact", {
+      chat_id: activeChatId,
+      current_tokens: latestChatPromptTokens,
+    });
+    const current = Number.isInteger(result.current_tokens) ? result.current_tokens : null;
+    const compacted = Number.isInteger(result.compacted_tokens) ? result.compacted_tokens : null;
+    setStatus(elements.statusLine, current !== null && compacted !== null
+      ? `Conversation compacted: ${current.toLocaleString("en-US")} -> ${compacted.toLocaleString("en-US")} tokens`
+      : "Conversation compacted");
+    const popover = button.closest("details");
+    if (popover) popover.open = false;
+    await openChat(activeChatId);
+  } catch (error) {
+    setStatus(elements.statusLine, error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Compact conversation";
+  }
+});
 
 let userScrolledUp = false;
 elements.messages?.addEventListener("scroll", () => {

@@ -88,6 +88,7 @@ from loa_config import (
 from loa_storage import (
     ChatSession,
     assign_chat_project,
+    compact_chat_session,
     delete_chat_session,
     list_chat_sessions,
     load_chat_session,
@@ -865,7 +866,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 self._check_image_generation(payload, config)
                 return
             if path in {
-                "/api/settings", "/api/skills", "/api/mcp", "/api/chat",
+                "/api/settings", "/api/skills", "/api/mcp", "/api/chat", "/api/chat/compact",
                 "/api/command", "/api/approve", "/api/cronjobs",
             }:
                 self.server.state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
@@ -915,6 +916,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 elif path == "/api/chat":
                     self._check_active_chat_id(payload)
                     self._send_message(payload)
+                elif path == "/api/chat/compact":
+                    self._check_active_chat_id(payload)
+                    self._compact_chat(payload)
                 elif path == "/api/chat/queue":
                     self._check_active_chat_id(payload)
                     self._manage_queue(payload)
@@ -2774,6 +2778,35 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             state.chat_operations.pop(chat_id, None)
             raise
+
+    def _compact_chat(self, payload: dict[str, Any]) -> None:
+        state = self.server.state
+        chat_id = state.session["id"] if state.session else None
+        if not chat_id:
+            raise ValueError("No active chat.")
+        if self._operation_status(chat_id)["running"]:
+            raise ValueError("Wait for the active response before compacting.")
+
+        current_tokens = payload.get("current_tokens")
+        if current_tokens is not None and (
+            not isinstance(current_tokens, int)
+            or isinstance(current_tokens, bool)
+            or current_tokens <= 0
+        ):
+            raise ValueError("Current token count must be a positive integer.")
+
+        session = load_chat_session(chat_id)
+        with state.lock:
+            result = compact_chat_session(session, current_tokens)
+            save_chat_session(session)
+            state.session = session
+            state.messages = deepcopy(session["messages"])
+            state.transcript = _session_transcript(state.messages)
+        self._send_json({
+            "ok": True,
+            "chat_id": chat_id,
+            **result,
+        })
 
     def _send_message(self, payload: dict[str, Any]) -> None:
         text = payload.get("message")
