@@ -128,28 +128,6 @@ def build_system_prompt(
         f"- cwd: {os.getcwd()}\n"
         f"- chats: {chats_directory_path()}\n"
     )
-    if active_chat_id:
-        from loa_storage import load_chat_session
-
-        try:
-            chat = load_chat_session(active_chat_id)
-            if chat["chat_mode"] == "operating":
-                approval_text = (
-                    "Automatic approval is enabled for every approval-gated action."
-                    if chat["operating_auto_approve"]
-                    else "Automatic approval is disabled; stop and present native approval cards when an approval-gated action is needed."
-                )
-                dynamic_context += (
-                    "\nOperating Chat mode:\n"
-                    "- Work through the user's objective in continuous tool/action rounds.\n"
-                    "- Do not stop after a progress update or ordinary status text.\n"
-                    "- Continue until the objective is complete, the user steers/stops it, or a hard limit is reached.\n"
-                    "- Call finish_task(summary=...) only when the objective is complete and verified.\n"
-                    "- Use native tool calls for actions; never ask for approval by normal text. "
-                    f"{approval_text}\n"
-                )
-        except (RuntimeError, ValueError):
-            pass
     project = project_context_for_chat(active_chat_id)
     if project is not None:
         project_details = [f"Project: {project['name']} ({project['id']})"]

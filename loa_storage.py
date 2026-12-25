@@ -44,8 +44,6 @@ class ChatSession(TypedDict):
     messages: list[dict[str, Any]]
     hidden: bool
     archived: bool
-    chat_mode: str
-    operating_auto_approve: bool
 
 
 def config_file_path() -> Path:
@@ -96,19 +94,12 @@ def ensure_skills_directory() -> Path:
     return directory
 
 
-def new_chat_session(
-    chat_mode: str = "normal",
-    operating_auto_approve: bool = False,
-) -> ChatSession:
+def new_chat_session() -> ChatSession:
     """Create an unsaved chat record with a unique id and empty transcript."""
     from loa_projects import get_active_project
 
     timestamp = _timestamp()
     project = get_active_project()
-    chat_mode = chat_mode if chat_mode in {"normal", "operating"} else "normal"
-    operating_auto_approve = (
-        chat_mode == "operating" and operating_auto_approve is True
-    )
     return {
         "id": uuid.uuid4().hex,
         "project_id": project["id"] if project else None,
@@ -121,8 +112,6 @@ def new_chat_session(
         "messages": [],
         "hidden": False,
         "archived": False,
-        "chat_mode": chat_mode,
-        "operating_auto_approve": operating_auto_approve,
     }
 
 
@@ -202,12 +191,6 @@ def save_chat_session(session: ChatSession) -> None:
         raise ValueError("Chat messages must be a list.")
     session.setdefault("hidden", False)
     session.setdefault("archived", False)
-    if session.get("chat_mode") not in {"normal", "operating"}:
-        session["chat_mode"] = "normal"
-    session["operating_auto_approve"] = (
-        session["chat_mode"] == "operating"
-        and session.get("operating_auto_approve") is True
-    )
 
     now = _timestamp()
     session["updated_at"] = now
@@ -498,15 +481,6 @@ def _load_chat_file(path: Path) -> ChatSession:
         "messages": data["messages"],
         "hidden": data.get("hidden") is True,
         "archived": data.get("archived") is True,
-        "chat_mode": (
-            data["chat_mode"]
-            if data.get("chat_mode") in {"normal", "operating"}
-            else "normal"
-        ),
-        "operating_auto_approve": (
-            data.get("chat_mode") == "operating"
-            and data.get("operating_auto_approve") is True
-        ),
     }
 
 
