@@ -46,6 +46,10 @@ WEB_DIRECTORY = "web"
 MANIFEST_NAME = "manifest.json"
 ACTIVE_STATE_NAME = "active.json"
 SOURCES_STATE_NAME = "sources.json"
+OFFICIAL_PATCH_SOURCE_ID = "official"
+OFFICIAL_PATCH_SOURCE_URL = (
+    "https://raw.githubusercontent.com/MexelRobi/LOA/main/patches/index.json"
+)
 
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_INDEX_BYTES = 256 * 1024
@@ -986,7 +990,17 @@ def resolve_web_asset(name: str) -> Path | None:
 
 
 def _default_sources() -> dict[str, Any]:
-    return {"format": CRYPTEX_FORMAT, "sources": []}
+    return {
+        "format": CRYPTEX_FORMAT,
+        "sources": [
+            {
+                "id": OFFICIAL_PATCH_SOURCE_ID,
+                "type": "http",
+                "location": OFFICIAL_PATCH_SOURCE_URL,
+                "enabled": True,
+            }
+        ],
+    }
 
 
 def read_sources() -> dict[str, Any]:

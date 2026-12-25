@@ -382,13 +382,22 @@ class ModeTests(CryptexTestCase):
 
 
 class SourceTests(CryptexTestCase):
+    def test_official_source_is_default_and_can_be_removed(self):
+        sources = loa_cryptex.read_sources()["sources"]
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["id"], loa_cryptex.OFFICIAL_PATCH_SOURCE_ID)
+        self.assertEqual(sources[0]["location"], loa_cryptex.OFFICIAL_PATCH_SOURCE_URL)
+
+        loa_cryptex.remove_source(loa_cryptex.OFFICIAL_PATCH_SOURCE_ID)
+        self.assertEqual(loa_cryptex.list_sources(), [])
+
     def test_sources_can_be_added_listed_and_removed(self):
         local = self.home / "patches"
         local.mkdir()
 
         entry = loa_cryptex.add_source(str(local))
         self.assertEqual(entry["type"], "local")
-        self.assertEqual(len(loa_cryptex.list_sources()), 1)
+        self.assertEqual(len(loa_cryptex.list_sources()), 2)
 
         with self.assertRaises(loa_cryptex.CryptexError):
             loa_cryptex.add_source(str(local))
@@ -397,10 +406,13 @@ class SourceTests(CryptexTestCase):
 
         remote = loa_cryptex.add_source("https://example.com/index.json")
         self.assertEqual(remote["type"], "http")
-        self.assertEqual(len(loa_cryptex.list_sources()), 2)
+        self.assertEqual(len(loa_cryptex.list_sources()), 3)
 
         loa_cryptex.remove_source(entry["id"])
-        self.assertEqual([item["id"] for item in loa_cryptex.list_sources()], [remote["id"]])
+        self.assertEqual(
+            [item["id"] for item in loa_cryptex.list_sources()],
+            [loa_cryptex.OFFICIAL_PATCH_SOURCE_ID, remote["id"]],
+        )
 
     def test_local_source_patches_are_discovered(self):
         source_dir = self.home / "source"
