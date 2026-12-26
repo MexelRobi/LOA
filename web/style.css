@@ -961,7 +961,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   font-size: .68rem;
 }
 
-.message-group .copy-message { opacity: 0; transition: opacity 150ms ease; }
+.message-group .copy-message { opacity: 0.5; transition: opacity 150ms ease; }
 .message-group:hover .copy-message,
 .message-group:focus-within .copy-message { opacity: 1; }
 .copy-message svg { width: 15px; height: 15px; }
@@ -1080,7 +1080,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   border-right: 1px solid #71819a;
   border-bottom: 1px solid #71819a;
   content: "";
-  opacity: 0;
+  opacity: 0.5;
   transform: rotate(-45deg);
   transition: opacity 140ms ease, transform 140ms ease;
 }
