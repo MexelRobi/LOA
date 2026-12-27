@@ -2966,6 +2966,44 @@ class ImageGenerationTests(unittest.TestCase):
                 self.assertEqual(settings["model"], "gpt-image-1")
 
 
+class SubagentResultTests(unittest.TestCase):
+    def test_approved_read_tools_include_subagent_inspection_and_listing(self):
+        subagent_id = "subagent-test"
+        with loa_agent.SUBAGENTS_LOCK:
+            loa_agent.SUBAGENTS[subagent_id] = {
+                "id": subagent_id,
+                "name": "Reviewer",
+                "status": "completed",
+                "task": "Review",
+                "system_prompt": "Review carefully.",
+                "result": "Final answer.",
+                "history": [],
+                "loa_calls": [],
+                "error": None,
+                "started_at": "2026-12-27T00:00:00",
+                "finished_at": "2026-12-27T00:01:00",
+                "_cancellation": loa_agent.AgentCancellation(),
+            }
+        try:
+            inspected = json.loads(
+                loa_agent._execute_approved_read_tool(
+                    "inspect_subagent",
+                    {"subagent_id": subagent_id},
+                )
+            )
+            listed = json.loads(
+                loa_agent._execute_approved_read_tool(
+                    "list_subagents",
+                    {},
+                )
+            )
+            self.assertEqual(inspected["result"], "Final answer.")
+            self.assertEqual(listed[0]["result"], "Final answer.")
+        finally:
+            with loa_agent.SUBAGENTS_LOCK:
+                loa_agent.SUBAGENTS.pop(subagent_id, None)
+
+
 class BundledRunnerPathTests(unittest.TestCase):
     def test_frozen_runner_is_resolved_from_nuitka_extraction_directory(self):
         with tempfile.TemporaryDirectory() as directory:

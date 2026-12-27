@@ -212,9 +212,53 @@ def _spawn_subagent(
                 record["action"] = deepcopy(reply["action"])
                 record["finished_at"] = datetime.now().isoformat()
                 record["nudge_sent"] = True
+            if not cancellation.event.is_set():
+                loa_question = (
+                    "A subagent just finished. Review its task and final answer, "
+                    "state briefly whether it appears complete, and add only the "
+                    "most important missing follow-up if anything is missing.\n\n"
+                    f"Subagent: {name}\n"
+                    f"Task:\n{task.strip()}\n\n"
+                    f"Final answer:\n{reply['text'] or '(no text returned)'}"
+                )
+                try:
+                    loa_review = get_assistant_reply(
+                        subagent_config,
+                        [{"role": "user", "content": loa_question}],
+                        active_chat_id=active_chat_id,
+                        cancellation=cancellation,
+                        subagent_id=subagent_id,
+                    )
+                    loa_review_result = json.dumps(
+                        {
+                            "text": loa_review["text"],
+                            "tasks": loa_review["tasks"],
+                            "pending_action": (
+                                public_action(loa_review["action"])
+                                if loa_review["action"] is not None
+                                else None
+                            ),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                except AgentCancelled:
+                    loa_review_result = "Error: LOA review was canceled."
+                except Exception as error:
+                    loa_review_result = f"Error: LOA review could not be completed: {error}"
+                with SUBAGENTS_LOCK:
+                    record.setdefault("loa_calls", []).append({
+                        "question": loa_question,
+                        "result": loa_review_result,
+                        "automatic": True,
+                        "at": datetime.now().isoformat(),
+                    })
+                    record["loa_review"] = loa_review_result
             nudge = (
                 f"[Subagent {name} finished: {subagent_id}. "
                 f"Status: {record['status']}. "
+                f"Final answer:\n{record['result'] or '(no text returned)'}\n"
+                f"Automatic LOA review:\n{record.get('loa_review') or '(not available)'}\n"
                 f"Use inspect_subagent(subagent_id={subagent_id!r}) to review its full work.]"
             )
             parent_history.append({
@@ -3604,7 +3648,12 @@ def get_assistant_reply(
                 if server_info is not None:
                     active_mcp_servers.add(server_info[0])
                 call_key = _tool_call_key(name, arguments)
-                if not scheduled and recent_calls[-8:].count(call_key) >= 2:
+                subagent_poll = name in {"inspect_subagent", "list_subagents"}
+                if (
+                    not scheduled
+                    and not subagent_poll
+                    and recent_calls[-8:].count(call_key) >= 2
+                ):
                     blocked_calls += 1
                     _append_tool_result(
                         history,
@@ -3697,6 +3746,7 @@ def get_assistant_reply(
                                 "name": record["name"],
                                 "status": record["status"],
                                 "task": record["task"],
+                                "result": record.get("result"),
                                 "started_at": record["started_at"],
                                 "finished_at": record["finished_at"],
                             }
@@ -5383,6 +5433,36 @@ def _execute_approved_read_tool(
     name: str, arguments: dict[str, Any], active_chat_id: str | None = None,
 ) -> str:
     """Execute one built-in read tool after an explicit approval."""
+    if name == "inspect_subagent":
+        subagent_id = arguments.get("subagent_id")
+        with SUBAGENTS_LOCK:
+            source = SUBAGENTS.get(subagent_id) if isinstance(subagent_id, str) else None
+            record = (
+                {key: deepcopy(value) for key, value in source.items()
+                 if not key.startswith("_")}
+                if source is not None
+                else None
+            )
+        return (
+            json.dumps(record, ensure_ascii=False, indent=2)
+            if record is not None
+            else "Error: Unknown subagent id."
+        )
+    if name == "list_subagents":
+        with SUBAGENTS_LOCK:
+            records = [
+                {
+                    "id": record["id"],
+                    "name": record["name"],
+                    "status": record["status"],
+                    "task": record["task"],
+                    "result": record.get("result"),
+                    "started_at": record["started_at"],
+                    "finished_at": record["finished_at"],
+                }
+                for record in SUBAGENTS.values()
+            ]
+        return json.dumps(records, ensure_ascii=False, indent=2)
     if name == "web_search":
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
