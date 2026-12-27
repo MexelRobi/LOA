@@ -374,6 +374,12 @@ class WebChatState:
     ) -> None:
         self.config = {**(config or default_config()), "name": DEFAULT_NAME, "prompt": DEFAULT_PROMPT}
         self.allow_all = allow_all is True
+        if self.allow_all:
+            try:
+                from loa_agent import set_subagent_allow_all
+                set_subagent_allow_all(True)
+            except Exception:
+                pass
         self.allow_all_before_autopilot: bool | None = None
         self.reasoning_effort = normalize_reasoning_effort(
             reasoning_effort
@@ -1079,6 +1085,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if not state.chat_operations.get(state.session["id"], {}).get("running"):
                 state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
         state.allow_all = enabled
+        try:
+            from loa_agent import set_subagent_allow_all
+            set_subagent_allow_all(enabled)
+        except Exception:
+            pass
         if enabled:
             try:
                 from loa_agent import SUBAGENTS, SUBAGENTS_LOCK, resolve_subagent_approval
@@ -1929,6 +1940,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             elif previous_mode != "autopilot" and operating_mode == "autopilot":
                 state.allow_all_before_autopilot = state.allow_all
                 state.allow_all = True
+            try:
+                from loa_agent import set_subagent_allow_all
+                set_subagent_allow_all(operating_mode == "autopilot" or state.allow_all)
+            except Exception:
+                pass
             session["operating_mode"] = operating_mode
             save_chat_session(session)
             self._send_json(self._session_snapshot(session))
@@ -2374,6 +2390,17 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if state.allow_all_before_autopilot is None:
                 state.allow_all_before_autopilot = state.allow_all
             state.allow_all = True
+            try:
+                from loa_agent import set_subagent_allow_all
+                set_subagent_allow_all(True)
+            except Exception:
+                pass
+        else:
+            try:
+                from loa_agent import set_subagent_allow_all
+                set_subagent_allow_all(state.allow_all)
+            except Exception:
+                pass
         state.messages = [message.copy() for message in session["messages"]]
         system_prompt = build_system_prompt(
             session["id"],
@@ -2433,6 +2460,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if state.allow_all_before_autopilot is not None:
                 state.allow_all = state.allow_all_before_autopilot
             state.allow_all_before_autopilot = None
+        try:
+            from loa_agent import set_subagent_allow_all
+            set_subagent_allow_all(state.allow_all)
+        except Exception:
+            pass
         state.session = None
         state.messages = []
         state.transcript = []

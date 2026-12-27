@@ -2967,6 +2967,68 @@ class ImageGenerationTests(unittest.TestCase):
 
 
 class SubagentResultTests(unittest.TestCase):
+    def test_subagent_turn_auto_executes_actions_when_allow_all_is_enabled(self):
+        subagent_id = "subagent-auto-allow"
+        action = {
+            "type": "shell_command",
+            "tool_name": "propose_shell_command",
+            "command": "echo approved",
+            "reason": "test",
+        }
+        record = {
+            "id": subagent_id,
+            "name": "Worker",
+            "status": "running",
+            "task": "Run automatically.",
+            "chat_id": "chat-allow",
+            "system_prompt": "Be useful.",
+            "result": None,
+            "history": [],
+            "action": None,
+            "loa_calls": [],
+            "_cancellation": loa_agent.AgentCancellation(),
+            "_parent_history": [],
+        }
+        replies = [
+            {
+                "text": "Executing.",
+                "history": [
+                    {"role": "user", "content": "Run automatically."},
+                ],
+                "tasks": [],
+                "action": action,
+            },
+            {
+                "text": "Done.",
+                "history": [
+                    {"role": "user", "content": "Run automatically."},
+                    {"role": "tool", "tool_name": "propose_shell_command", "content": "ok"},
+                ],
+                "tasks": [],
+                "action": None,
+            },
+        ]
+
+        loa_agent.set_subagent_allow_all(True)
+        try:
+            with (
+                patch("loa_agent.get_assistant_reply", side_effect=replies),
+                patch("loa_agent.execute_approved_action", return_value="ok") as execute,
+            ):
+                loa_agent._run_subagent_turn(
+                    record,
+                    loa_config.default_config(),
+                    [{"role": "user", "content": "Run automatically."}],
+                )
+            execute.assert_called_once()
+            self.assertEqual(record["status"], "completed")
+            self.assertEqual(record["result"], "Done.")
+            self.assertTrue(record["approval"]["allow_all"])
+        finally:
+            loa_agent.set_subagent_allow_all(False)
+            with loa_agent.SUBAGENTS_LOCK:
+                loa_agent.SUBAGENTS.pop(subagent_id, None)
+
     def test_subagent_completion_does_not_call_main_loa_for_review(self):
         subagent_id = "subagent-no-auto-review"
         record = {

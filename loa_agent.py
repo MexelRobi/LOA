@@ -156,6 +156,20 @@ SUBAGENT_EVENTS_LOCK = threading.RLock()
 SUBAGENT_EVENT_CALLBACKS: dict[str, Callable[[dict[str, Any]], None]] = {}
 SUBAGENT_EVENT_CALLBACKS_LOCK = threading.RLock()
 MAX_SUBAGENT_EVENTS_PER_CHAT = 100
+SUBAGENT_ALLOW_ALL = False
+SUBAGENT_ALLOW_ALL_LOCK = threading.RLock()
+
+
+def set_subagent_allow_all(enabled: bool) -> None:
+    """Set whether blocked subagent actions may execute automatically."""
+    global SUBAGENT_ALLOW_ALL
+    with SUBAGENT_ALLOW_ALL_LOCK:
+        SUBAGENT_ALLOW_ALL = enabled is True
+
+
+def subagent_allow_all_enabled() -> bool:
+    with SUBAGENT_ALLOW_ALL_LOCK:
+        return SUBAGENT_ALLOW_ALL
 
 
 def register_subagent_event_callback(
@@ -371,16 +385,51 @@ def _run_subagent_turn(
         cancellation = AgentCancellation()
         record["_cancellation"] = cancellation
     try:
-        reply = get_assistant_reply(
-            config,
-            messages,
-            active_chat_id=(
-                record["chat_id"] if isinstance(record.get("chat_id"), str) else None
-            ),
-            cancellation=cancellation,
-            system_prompt=str(record.get("system_prompt") or "") or None,
-            subagent_id=str(record["id"]),
-        )
+        history = [message.copy() for message in messages]
+        while True:
+            reply = get_assistant_reply(
+                config,
+                history,
+                active_chat_id=(
+                    record["chat_id"] if isinstance(record.get("chat_id"), str) else None
+                ),
+                cancellation=cancellation,
+                system_prompt=str(record.get("system_prompt") or "") or None,
+                subagent_id=str(record["id"]),
+            )
+            action = reply["action"]
+            if action is None or not subagent_allow_all_enabled():
+                break
+            try:
+                output = execute_approved_action(
+                    action,
+                    cancellation=cancellation,
+                )
+            except Exception as error:
+                output = f"Command approval failed: {error}"
+            task = action_task(action, output)
+            history = deepcopy(reply["history"])
+            history.append({
+                "role": "tool",
+                "tool_name": str(action["tool_name"]),
+                "content": output,
+                **tool_output_security_metadata(output),
+                "ui": {
+                    "type": "action",
+                    "summary": task["label"],
+                    "details": task["details"],
+                },
+            })
+            with SUBAGENTS_LOCK:
+                record["history"] = deepcopy(history)
+                record["status"] = "running"
+                record["action"] = None
+                record["approval"] = {
+                    "approved": True,
+                    "allow_all": True,
+                    "at": datetime.now().isoformat(),
+                    "output": output,
+                }
         _finish_subagent_reply(record, reply, config)
     except Exception as error:
         with SUBAGENTS_LOCK:
