@@ -238,6 +238,45 @@ def _chat_usage(messages: list[dict[str, Any]]) -> dict[str, Any]:
     return {key: value if found and complete[key] else None for key, value in totals.items()}
 
 
+def _publish_subagent_loa_event(
+    state: WebChatState,
+    chat_id: str,
+    event: dict[str, Any],
+) -> None:
+    event_id = event.get("id")
+    if not event_id:
+        return
+    with state.lock:
+        if state.session is None or state.session.get("id") != chat_id:
+            return
+        if any(
+            isinstance(message.get("ui"), dict)
+            and message["ui"].get("subagent_event_id") == event_id
+            for message in state.messages
+        ):
+            return
+        subagent_name = str(event.get("subagent_name") or "Subagent")
+        ui = {
+            "synthetic": True,
+            "subagent_loa": True,
+            "subagent_event_id": event_id,
+            "subagent_name": subagent_name,
+        }
+        state.messages.append({
+            "role": "user",
+            "content": str(event.get("question") or ""),
+            "ui": ui,
+        })
+        state.messages.append({
+            "role": "assistant",
+            "content": str(event.get("answer") or ""),
+            "ui": ui,
+        })
+        state.transcript = _session_transcript(state.messages)
+        state.operation_status = f"{subagent_name} asked LOA"
+    _save_active_chat(state)
+
+
 def _save_active_chat(state: WebChatState, *, skip_if_unchanged: bool = False) -> None:
     with state.lock:
         if state.session is None:
@@ -2310,6 +2349,15 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Archived chats are read-only.")
         state = self.server.state
         previous = state.session
+        if previous is not None:
+            try:
+                from loa_agent import unregister_subagent_event_callback
+                unregister_subagent_event_callback(
+                    previous["id"],
+                    getattr(state, "_subagent_event_callback", lambda event: None),
+                )
+            except Exception:
+                pass
         if previous and previous.get("operating_mode") == "autopilot" and (
             previous["id"] != session["id"]
             or session.get("operating_mode") != "autopilot"
@@ -2340,6 +2388,18 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             state.pending_action = deepcopy(operation["state"].pending_action)
         else:
             state.pending_action = restore_pending_action(state.messages, session["id"])
+        chat_id = session["id"]
+        callback = lambda event, cid=chat_id: _publish_subagent_loa_event(
+            state,
+            cid,
+            event,
+        )
+        state._subagent_event_callback = callback
+        try:
+            from loa_agent import register_subagent_event_callback
+            register_subagent_event_callback(chat_id, callback)
+        except Exception:
+            pass
         state.pending_command = (
             state.pending_action.get("command")
             if state.pending_action
@@ -2356,6 +2416,15 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
 
     def _deactivate_chat(self) -> None:
         state = self.server.state
+        if state.session is not None:
+            try:
+                from loa_agent import unregister_subagent_event_callback
+                unregister_subagent_event_callback(
+                    state.session["id"],
+                    getattr(state, "_subagent_event_callback", lambda event: None),
+                )
+            except Exception:
+                pass
         if state.session and state.session.get("operating_mode") == "autopilot":
             if state.allow_all_before_autopilot is not None:
                 state.allow_all = state.allow_all_before_autopilot

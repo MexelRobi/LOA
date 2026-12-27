@@ -49,6 +49,31 @@ class ManualChatCompactionTests(unittest.TestCase):
         self.assertEqual(session["messages"][-1]["content"], "latest answer " * 100)
 
 
+class SubagentLiveEventTests(unittest.TestCase):
+    def test_subagent_loa_event_is_published_to_active_chat(self):
+        state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)
+        chat = loa_storage.new_chat_session()
+        chat["messages"] = [{"role": "system", "content": "System"}]
+        state.session = chat
+        state.messages = deepcopy(chat["messages"])
+        state.transcript = loa_web._session_transcript(state.messages)
+        event = {
+            "id": "subagent-event-test",
+            "subagent_name": "Ask-Test",
+            "question": "Testfrage",
+            "answer": "TESTBESTAETIGUNG",
+        }
+        with patch.object(loa_web, "save_chat_session"):
+            loa_web._publish_subagent_loa_event(state, chat["id"], event)
+        self.assertEqual(state.messages[-2]["role"], "user")
+        self.assertEqual(state.messages[-2]["content"], "Testfrage")
+        self.assertEqual(state.messages[-1]["role"], "assistant")
+        self.assertEqual(state.messages[-1]["content"], "TESTBESTAETIGUNG")
+        self.assertTrue(
+            state.messages[-1]["ui"]["subagent_loa"]
+        )
+
+
 class ChatActivationPersistenceTests(unittest.TestCase):
     def test_open_only_persists_when_the_system_prompt_changes(self):
         state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)

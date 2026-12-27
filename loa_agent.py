@@ -75,6 +75,7 @@ MODEL_KEEP_ALIVE = "5m"
 MAX_TOOL_ITERATIONS = 1500
 MAX_MODEL_TOOL_OUTPUT_CHARS = 5000
 MAX_TOOL_IMAGE_BYTES = 8_000_000
+SUBAGENT_WATCHDOG_SECONDS = 300
 COREML_SD_STEP_COUNTS = {"low": 20, "medium": 40, "high": 100}
 ChatMessage = dict[str, Any]
 CANCELED_ACTION_RESPONSE = (
@@ -152,7 +153,30 @@ SUBAGENTS: dict[str, dict[str, Any]] = {}
 SUBAGENTS_LOCK = threading.RLock()
 SUBAGENT_EVENTS: dict[str, list[dict[str, Any]]] = {}
 SUBAGENT_EVENTS_LOCK = threading.RLock()
+SUBAGENT_EVENT_CALLBACKS: dict[str, Callable[[dict[str, Any]], None]] = {}
+SUBAGENT_EVENT_CALLBACKS_LOCK = threading.RLock()
 MAX_SUBAGENT_EVENTS_PER_CHAT = 100
+
+
+def register_subagent_event_callback(
+    chat_id: str,
+    callback: Callable[[dict[str, Any]], None],
+) -> None:
+    if not isinstance(chat_id, str) or not chat_id:
+        return
+    with SUBAGENT_EVENT_CALLBACKS_LOCK:
+        SUBAGENT_EVENT_CALLBACKS[chat_id] = callback
+
+
+def unregister_subagent_event_callback(
+    chat_id: str,
+    callback: Callable[[dict[str, Any]], None],
+) -> None:
+    if not isinstance(chat_id, str) or not chat_id:
+        return
+    with SUBAGENT_EVENT_CALLBACKS_LOCK:
+        if SUBAGENT_EVENT_CALLBACKS.get(chat_id) is callback:
+            SUBAGENT_EVENT_CALLBACKS.pop(chat_id, None)
 
 
 def _record_subagent_loa_event(
@@ -176,6 +200,19 @@ def _record_subagent_loa_event(
         events.append(event)
         if len(events) > MAX_SUBAGENT_EVENTS_PER_CHAT:
             del events[:-MAX_SUBAGENT_EVENTS_PER_CHAT]
+    with SUBAGENT_EVENT_CALLBACKS_LOCK:
+        callback = (
+            SUBAGENT_EVENT_CALLBACKS.get(chat_id)
+            if isinstance(chat_id, str) and chat_id
+            else None
+        )
+    if callback is not None:
+        try:
+            callback(deepcopy(event))
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Could not publish subagent LOA event to the active chat."
+            )
 
 
 def subagent_loa_events(chat_id: str | None) -> list[dict[str, Any]]:
@@ -275,58 +312,53 @@ def _finish_subagent_reply(
         return
 
     name = str(record.get("name") or "Subagent")
-    task = str(record.get("task") or "")
     subagent_id = str(record["id"])
-    parent_model = record.get("parent_model")
-    if not isinstance(parent_model, str) or not parent_model.strip():
-        parent_model = None
-    loa_question = (
-        "A subagent just finished. Review its task and final answer, "
-        "state briefly whether it appears complete, and add only the "
-        "most important missing follow-up if anything is missing.\n\n"
-        f"Subagent: {name}\n"
-        f"Task:\n{task}\n\n"
-        f"Final answer:\n{reply['text'] or '(no text returned)'}"
-    )
-    try:
-        loa_review_text = _ask_main_loa(
-            config,
-            loa_question,
-            record.get("chat_id") if isinstance(record.get("chat_id"), str) else None,
-            cancellation if isinstance(cancellation, AgentCancellation) else None,
-            model=parent_model,
-        )
-        loa_review_result = json.dumps(
-            {
-                "text": loa_review_text,
-                "tasks": [],
-                "pending_action": None,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    except AgentCancelled:
-        loa_review_result = "Error: LOA review was canceled."
-    except Exception as error:
-        loa_review_result = f"Error: LOA review could not be completed: {error}"
-    with SUBAGENTS_LOCK:
-        record.setdefault("loa_calls", []).append({
-            "question": loa_question,
-            "result": loa_review_result,
-            "automatic": True,
-            "at": datetime.now().isoformat(),
-        })
-        record["loa_review"] = loa_review_result
     _subagent_parent_nudge(
         record,
         (
             f"[Subagent {name} finished: {subagent_id}. "
             f"Status: completed. "
             f"Final answer:\n{record.get('result') or '(no text returned)'}\n"
-            f"Automatic LOA review:\n{record.get('loa_review') or '(not available)'}\n"
             f"Use inspect_subagent(subagent_id={subagent_id!r}) to review its full work.]"
         ),
     )
+
+
+def _start_subagent_watchdog(record: dict[str, Any]) -> None:
+    subagent_id = str(record["id"])
+
+    def watchdog() -> None:
+        if not threading.Event().wait(SUBAGENT_WATCHDOG_SECONDS):
+            with SUBAGENTS_LOCK:
+                if record.get("status") not in {"running", "stopping"}:
+                    return
+                cancellation = record.get("_cancellation")
+                record["status"] = "failed"
+                record["error"] = (
+                    f"Subagent exceeded the {SUBAGENT_WATCHDOG_SECONDS}-second "
+                    "execution limit."
+                )
+                record["action"] = None
+                record["finished_at"] = datetime.now().isoformat()
+                record["nudge_sent"] = True
+                name = str(record.get("name") or "Subagent")
+            if isinstance(cancellation, AgentCancellation):
+                cancellation.cancel()
+            _subagent_parent_nudge(
+                record,
+                (
+                    f"[Subagent {name} failed: {subagent_id}. "
+                    f"Error: {record.get('error')}. "
+                    f"Use inspect_subagent(subagent_id={subagent_id!r}) to review it.]"
+                ),
+            )
+
+    thread = threading.Thread(
+        target=watchdog,
+        name=f"loa-subagent-watchdog-{subagent_id[:8]}",
+        daemon=True,
+    )
+    thread.start()
 
 
 def _run_subagent_turn(
@@ -459,6 +491,7 @@ def resolve_subagent_approval(
         name=f"loa-subagent-resume-{subagent_id[:8]}",
         daemon=True,
     )
+    _start_subagent_watchdog(record)
     thread.start()
     return public
 
@@ -519,6 +552,7 @@ def _spawn_subagent(
         name=f"loa-subagent-{subagent_id[:8]}",
         daemon=True,
     )
+    _start_subagent_watchdog(record)
     thread.start()
     return {
         "subagent_id": subagent_id,

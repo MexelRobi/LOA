@@ -2967,6 +2967,38 @@ class ImageGenerationTests(unittest.TestCase):
 
 
 class SubagentResultTests(unittest.TestCase):
+    def test_subagent_completion_does_not_call_main_loa_for_review(self):
+        subagent_id = "subagent-no-auto-review"
+        record = {
+            "id": subagent_id,
+            "name": "Ask-Test",
+            "status": "running",
+            "task": "Ask once.",
+            "result": None,
+            "history": [],
+            "tasks": [],
+            "action": None,
+            "loa_calls": [],
+            "_cancellation": loa_agent.AgentCancellation(),
+            "_parent_history": [],
+        }
+        reply = {
+            "text": "TESTBESTAETIGUNG",
+            "history": [{"role": "assistant", "content": "TESTBESTAETIGUNG"}],
+            "tasks": [],
+            "action": None,
+        }
+        with patch("loa_agent._ask_main_loa") as ask_main:
+            loa_agent._finish_subagent_reply(
+                record,
+                reply,
+                loa_config.default_config(),
+            )
+        ask_main.assert_not_called()
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(record["result"], "TESTBESTAETIGUNG")
+        self.assertEqual(record["loa_calls"], [])
+
     def test_subagent_loa_event_is_available_for_live_chat(self):
         chat_id = "chat-live-subagent-test"
         try:
