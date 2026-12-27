@@ -3518,6 +3518,70 @@ class WebStartupTests(unittest.TestCase):
                 server_thread.join()
                 server.server_close()
 
+    def test_subagent_approval_does_not_hold_global_request_lock(self):
+        state = loa_web.WebChatState(None)
+        state._runtime_ready.set()
+        server = loa_web.LoaHTTPServer(
+            ("127.0.0.1", 0), loa_web.LoaRequestHandler, state
+        )
+        server_thread = threading.Thread(target=server.serve_forever)
+        server_thread.start()
+        started = threading.Event()
+        release = threading.Event()
+
+        def approve(*_args, **_kwargs):
+            started.set()
+            if not release.wait(2):
+                raise RuntimeError("Test did not release subagent approval.")
+            return {"id": "subagent-test", "status": "running"}
+
+        def run_approval():
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", server.server_address[1], timeout=3
+            )
+            try:
+                connection.request(
+                    "POST",
+                    "/api/subagents",
+                    json.dumps({
+                        "subagent_id": "subagent-test",
+                        "operation": "approve",
+                    }),
+                    {"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                return response.status, response.read()
+            finally:
+                connection.close()
+
+        with (
+            patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True),
+            patch("loa_agent.resolve_subagent_approval", side_effect=approve),
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            try:
+                pending = executor.submit(run_approval)
+                self.assertTrue(started.wait(1))
+                connection = http.client.HTTPConnection(
+                    "127.0.0.1", server.server_address[1], timeout=2
+                )
+                try:
+                    connection.request("GET", "/api/history")
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    response.read()
+                finally:
+                    connection.close()
+                release.set()
+                status, body = pending.result(timeout=2)
+                self.assertEqual(status, 200)
+                self.assertIn(b"subagent-test", body)
+            finally:
+                release.set()
+                server.shutdown()
+                server_thread.join()
+                server.server_close()
+
     def test_busy_request_returns_error_instead_of_waiting_for_chat(self):
         state = loa_web.WebChatState(None)
         state._runtime_ready.set()

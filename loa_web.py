@@ -919,6 +919,27 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "/api/command", "/api/approve", "/api/cronjobs", "/api/subagents",
             }:
                 self.server.state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
+            if path == "/api/subagents":
+                subagent_id = payload.get("subagent_id")
+                operation = payload.get("operation")
+                if not isinstance(subagent_id, str) or not subagent_id:
+                    raise ValueError("Subagent ID is required.")
+                if operation not in {"approve", "reject"}:
+                    raise ValueError("Subagent operation must be approve or reject.")
+                if self._hidden_active_locked():
+                    self._send_json({"error": "Unlock hidden chats first."}, status=403)
+                    return
+                from loa_agent import resolve_subagent_approval
+
+                self._send_json({
+                    "ok": True,
+                    "subagent": resolve_subagent_approval(
+                        subagent_id,
+                        operation == "approve",
+                        self.server.state.config,
+                    ),
+                })
+                return
             with self.server.state.request_lock():
                 if (self._hidden_active_locked()
                         and path not in {"/api/chats", "/auth/logout"}
@@ -951,23 +972,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._handle_cronjobs(payload)
                 elif path == "/api/patches":
                     self._handle_patches(payload)
-                elif path == "/api/subagents":
-                    subagent_id = payload.get("subagent_id")
-                    operation = payload.get("operation")
-                    if not isinstance(subagent_id, str) or not subagent_id:
-                        raise ValueError("Subagent ID is required.")
-                    if operation not in {"approve", "reject"}:
-                        raise ValueError("Subagent operation must be approve or reject.")
-                    from loa_agent import resolve_subagent_approval
-
-                    self._send_json({
-                        "ok": True,
-                        "subagent": resolve_subagent_approval(
-                            subagent_id,
-                            operation == "approve",
-                            self.server.state.config,
-                        ),
-                    })
                 elif path == "/api/shell-sessions":
                     name = payload.get("session_name", "")
                     action = payload.get("action")
