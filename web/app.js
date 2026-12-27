@@ -2591,13 +2591,16 @@ function subagentStatusClass(status) {
 }
 
 function renderSubagentCard(card, subagent) {
+  if (!subagent || typeof subagent !== "object") return;
   const status = card.querySelector(".subagent-status");
   const title = card.querySelector(".subagent-card-header strong");
   const task = card.querySelector(".subagent-task");
-  title.textContent = subagent.name || "Subagent";
-  status.className = subagentStatusClass(subagent.status);
-  status.textContent = subagent.status || "unknown";
-  task.textContent = subagent.task || "";
+  if (title) title.textContent = subagent.name || "Subagent";
+  if (status) {
+    status.className = subagentStatusClass(subagent.status);
+    status.textContent = subagent.status || "unknown";
+  }
+  if (task) task.textContent = subagent.task || "";
 
   let approval = card.querySelector(".subagent-approval");
   const needsApproval = subagent.status === "blocked" && subagent.action;
@@ -2696,7 +2699,7 @@ function renderSubagentCard(card, subagent) {
 function createSubagentCard(subagent) {
   const card = document.createElement("article");
   card.className = "subagent-card";
-  card.dataset.subagentId = subagent.id;
+  card.dataset.subagentId = subagent?.id || "";
   const header = document.createElement("div");
   header.className = "subagent-card-header";
   const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -2708,6 +2711,7 @@ function createSubagentCard(subagent) {
   icon.append(iconPath);
   const title = document.createElement("strong");
   const status = document.createElement("span");
+  status.className = "subagent-status";
   header.append(icon, title, status);
   const task = document.createElement("p");
   task.className = "subagent-task";
@@ -2753,6 +2757,7 @@ async function refreshSubagents(force = false) {
         const existing = new Map([...list.querySelectorAll(".subagent-card")]
           .map((card) => [card.dataset.subagentId, card]));
         for (const subagent of subagents) {
+          if (!subagent || typeof subagent !== "object") continue;
           let card = existing.get(subagent.id);
           if (!card) {
             card = createSubagentCard(subagent);

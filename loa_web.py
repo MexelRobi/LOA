@@ -765,13 +765,13 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/cronjobs":
                 self._send_json({"jobs": list_cron_jobs()})
             elif path == "/api/subagents":
-                from loa_agent import SUBAGENTS, SUBAGENTS_LOCK
+                from loa_agent import SUBAGENTS, SUBAGENTS_LOCK, _public_subagent
 
                 with SUBAGENTS_LOCK:
                     subagents = [
-                        {key: deepcopy(value) for key, value in record.items()
-                         if not key.startswith("_")}
+                        _public_subagent(record)
                         for record in SUBAGENTS.values()
+                        if isinstance(record, dict)
                     ]
                 self._send_json({"subagents": subagents})
             elif path == "/api/shell-sessions":

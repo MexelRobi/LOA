@@ -186,11 +186,22 @@ def _ask_main_loa(
 
 
 def _public_subagent(record: dict[str, Any]) -> dict[str, Any]:
-    return {
+    public = {
         key: deepcopy(value)
         for key, value in record.items()
         if not key.startswith("_")
     }
+    public["id"] = str(record.get("id") or "")
+    public["name"] = str(record.get("name") or "Subagent")
+    status = record.get("status")
+    public["status"] = status if isinstance(status, str) and status else "unknown"
+    public["task"] = str(record.get("task") or "")
+    public["result"] = deepcopy(record.get("result"))
+    public["loa_calls"] = deepcopy(record.get("loa_calls") or [])
+    public["error"] = deepcopy(record.get("error"))
+    public["started_at"] = deepcopy(record.get("started_at"))
+    public["finished_at"] = deepcopy(record.get("finished_at"))
+    return public
 
 
 def _subagent_parent_nudge(
@@ -3898,9 +3909,8 @@ def get_assistant_reply(
                     with SUBAGENTS_LOCK:
                         source = SUBAGENTS.get(subagent_id) if isinstance(subagent_id, str) else None
                         record = (
-                            {key: deepcopy(value) for key, value in source.items()
-                             if not key.startswith("_")}
-                            if source is not None
+                            _public_subagent(source)
+                            if isinstance(source, dict)
                             else None
                         )
                     result = (
@@ -3919,16 +3929,9 @@ def get_assistant_reply(
                 elif name == "list_subagents":
                     with SUBAGENTS_LOCK:
                         records = [
-                            {
-                                "id": record["id"],
-                                "name": record["name"],
-                                "status": record["status"],
-                                "task": record["task"],
-                                "result": record.get("result"),
-                                "started_at": record["started_at"],
-                                "finished_at": record["finished_at"],
-                            }
+                            _public_subagent(record)
                             for record in SUBAGENTS.values()
+                            if isinstance(record, dict)
                         ]
                     result = json.dumps(records, ensure_ascii=False, indent=2)
                     _append_readonly_task(
@@ -5620,12 +5623,7 @@ def _execute_approved_read_tool(
         subagent_id = arguments.get("subagent_id")
         with SUBAGENTS_LOCK:
             source = SUBAGENTS.get(subagent_id) if isinstance(subagent_id, str) else None
-            record = (
-                {key: deepcopy(value) for key, value in source.items()
-                 if not key.startswith("_")}
-                if source is not None
-                else None
-            )
+            record = _public_subagent(source) if isinstance(source, dict) else None
         return (
             json.dumps(record, ensure_ascii=False, indent=2)
             if record is not None
@@ -5634,16 +5632,9 @@ def _execute_approved_read_tool(
     if name == "list_subagents":
         with SUBAGENTS_LOCK:
             records = [
-                {
-                    "id": record["id"],
-                    "name": record["name"],
-                    "status": record["status"],
-                    "task": record["task"],
-                    "result": record.get("result"),
-                    "started_at": record["started_at"],
-                    "finished_at": record["finished_at"],
-                }
+                _public_subagent(record)
                 for record in SUBAGENTS.values()
+                if isinstance(record, dict)
             ]
         return json.dumps(records, ensure_ascii=False, indent=2)
     if name == "web_search":
