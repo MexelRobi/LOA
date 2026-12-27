@@ -181,6 +181,7 @@ def _spawn_subagent(
         "system_prompt": system_prompt.strip(),
         "result": None,
         "history": [],
+        "loa_calls": [],
         "error": None,
         "started_at": datetime.now().isoformat(),
         "finished_at": None,
@@ -201,6 +202,7 @@ def _spawn_subagent(
                 active_chat_id=active_chat_id,
                 cancellation=cancellation,
                 system_prompt=system_prompt.strip(),
+                subagent_id=subagent_id,
             )
             with SUBAGENTS_LOCK:
                 record["status"] = "blocked" if reply["action"] is not None else "completed"
@@ -3288,6 +3290,7 @@ def get_assistant_reply(
     scheduled: bool = False,
     on_thinking: Callable[[str], None] | None = None,
     system_prompt: str | None = None,
+    subagent_id: str | None = None,
 ) -> AssistantReply:
     """Answer with tool calls and return any command for approval."""
     configure_runtime_tools(config)
@@ -3759,6 +3762,15 @@ def get_assistant_reply(
                             result = "Error: LOA call was canceled."
                         except Exception as error:
                             result = f"Error: LOA could not answer: {error}"
+                    if subagent_id is not None:
+                        with SUBAGENTS_LOCK:
+                            record = SUBAGENTS.get(subagent_id)
+                            if record is not None:
+                                record.setdefault("loa_calls", []).append({
+                                    "question": question.strip() if isinstance(question, str) else "",
+                                    "result": result,
+                                    "at": datetime.now().isoformat(),
+                                })
                     _append_readonly_task(
                         history,
                         tasks,
