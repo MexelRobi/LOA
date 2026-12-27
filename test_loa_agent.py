@@ -2967,6 +2967,105 @@ class ImageGenerationTests(unittest.TestCase):
 
 
 class SubagentResultTests(unittest.TestCase):
+    def test_ask_main_loa_uses_one_direct_request(self):
+        message = {"content": "Direct LOA answer."}
+        client = Mock()
+        with (
+            patch("loa_agent.ollama.Client", return_value=client),
+            patch("loa_agent._request_assistant_message", return_value=(message, False)) as request,
+        ):
+            answer = loa_agent._ask_main_loa(
+                loa_config.default_config(),
+                "What should the subagent do?",
+                None,
+                None,
+                model="main-loa",
+            )
+        self.assertEqual(answer, "Direct LOA answer.")
+        kwargs = request.call_args.kwargs
+        self.assertTrue(kwargs["plain_chat"])
+        self.assertEqual(kwargs["tools_override"], [])
+        self.assertEqual(request.call_args.args[0]["model"], "main-loa")
+        client.close.assert_called_once()
+
+    def test_resolve_subagent_approval_resumes_after_approve(self):
+        subagent_id = "subagent-resume"
+        action = {
+            "type": "shell_command",
+            "tool_name": "propose_shell_command",
+            "command": "echo hi",
+            "reason": "test",
+            "shell_session": "default",
+            "wait_seconds": 1,
+        }
+        history = [
+            {"role": "system", "content": "Be careful."},
+            {"role": "user", "content": "Run a command."},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": "propose_shell_command", "arguments": {}}}],
+            },
+        ]
+        parent_history = []
+        with loa_agent.SUBAGENTS_LOCK:
+            loa_agent.SUBAGENTS[subagent_id] = {
+                "id": subagent_id,
+                "name": "Worker",
+                "status": "blocked",
+                "task": "Run a command.",
+                "system_prompt": "Be careful.",
+                "model": "sub-model",
+                "parent_model": "main-model",
+                "chat_id": "chat-1",
+                "result": "",
+                "history": history,
+                "loa_calls": [],
+                "action": action,
+                "error": None,
+                "started_at": "2026-12-27T00:00:00",
+                "finished_at": None,
+                "_cancellation": loa_agent.AgentCancellation(),
+                "_parent_history": parent_history,
+            }
+        resumed = threading.Event()
+        reply = {
+            "text": "Done.",
+            "sources": [],
+            "tasks": [],
+            "history": history + [{"role": "tool", "tool_name": "propose_shell_command", "content": "ok"}],
+            "command": None,
+            "command_reason": None,
+            "action": None,
+        }
+
+        def fake_run(record, config, messages):
+            self.assertEqual(config["model"], "sub-model")
+            self.assertEqual(messages[-1]["content"], "ok")
+            record["status"] = "completed"
+            record["result"] = "Done."
+            record["action"] = None
+            resumed.set()
+
+        try:
+            with (
+                patch("loa_agent.execute_approved_action", return_value="ok"),
+                patch("loa_agent._run_subagent_turn", side_effect=fake_run),
+            ):
+                public = loa_agent.resolve_subagent_approval(
+                    subagent_id,
+                    True,
+                    {**loa_config.default_config(), "model": "main-model"},
+                )
+            self.assertEqual(public["status"], "running")
+            self.assertTrue(resumed.wait(1))
+            with loa_agent.SUBAGENTS_LOCK:
+                self.assertEqual(loa_agent.SUBAGENTS[subagent_id]["status"], "completed")
+                self.assertEqual(loa_agent.SUBAGENTS[subagent_id]["result"], "Done.")
+        finally:
+            with loa_agent.SUBAGENTS_LOCK:
+                loa_agent.SUBAGENTS.pop(subagent_id, None)
+
     def test_approved_read_tools_include_subagent_inspection_and_listing(self):
         subagent_id = "subagent-test"
         with loa_agent.SUBAGENTS_LOCK:

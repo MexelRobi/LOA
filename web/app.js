@@ -1347,24 +1347,37 @@ function pendingActionText(action) {
   return sections.join("\n\n");
 }
 
+let displayedPendingAction = "";
+
 function showPendingAction(action, autoScroll = true) {
+  const nextId = action.subagent_id || null;
+  const snapshot = JSON.stringify(action);
+  const alreadyShowing = commandPending
+    && pendingSubagentApprovalId === nextId
+    && snapshot === displayedPendingAction
+    && !elements.commandControls.hidden;
   commandPending = true;
-  pendingSubagentApprovalId = action.subagent_id || null;
+  pendingSubagentApprovalId = nextId;
+  displayedPendingAction = snapshot;
   setStatus(elements.connectionStatus, "Approval required");
-  const heading = document.createElement("strong");
-  heading.textContent = pendingSubagentApprovalId
-    ? `Subagent approval required: ${action.type || "action"}`
-    : `Approval required: ${action.type || "action"}`;
-  const block = document.createElement("details");
-  const summary = document.createElement("summary");
-  const details = document.createElement("pre");
-  summary.textContent = "Review action details";
-  details.textContent = pendingActionText(action);
-  block.append(summary, details);
-  elements.approvalPreview.replaceChildren(heading, block);
-  elements.commandControls.hidden = false;
+  if (!alreadyShowing) {
+    const heading = document.createElement("strong");
+    heading.textContent = pendingSubagentApprovalId
+      ? `Subagent approval required: ${action.type || "action"}`
+      : `Approval required: ${action.type || "action"}`;
+    const block = document.createElement("details");
+    const summary = document.createElement("summary");
+    const details = document.createElement("pre");
+    summary.textContent = "Review action details";
+    details.textContent = pendingActionText(action);
+    block.append(summary, details);
+    elements.approvalPreview.replaceChildren(heading, block);
+    elements.commandControls.hidden = false;
+    if (autoScroll) {
+      elements.commandControls.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
   setBusy(false);
-  if (autoScroll) elements.commandControls.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function setBusy(busy, paused = false) {
@@ -2568,122 +2581,201 @@ function renderProjects(projects, preferredProjectId = null) {
   renderSidebarProjects();
 }
 
-async function refreshSubagents() {
+let latestSubagentsSnapshot = "";
+let subagentRefreshInFlight = false;
+let subagentRefreshPending = false;
+let subagentActionInFlight = null;
+
+function subagentStatusClass(status) {
+  return `subagent-status subagent-status-${String(status || "unknown").replace(/[^a-z0-9_-]/gi, "-")}`;
+}
+
+function renderSubagentCard(card, subagent) {
+  const status = card.querySelector(".subagent-status");
+  const title = card.querySelector(".subagent-card-header strong");
+  const task = card.querySelector(".subagent-task");
+  title.textContent = subagent.name || "Subagent";
+  status.className = subagentStatusClass(subagent.status);
+  status.textContent = subagent.status || "unknown";
+  task.textContent = subagent.task || "";
+
+  let approval = card.querySelector(".subagent-approval");
+  const needsApproval = subagent.status === "blocked" && subagent.action;
+  if (needsApproval) {
+    const actionText = JSON.stringify(subagent.action, null, 2);
+    if (!approval) {
+      approval = document.createElement("details");
+      approval.className = "subagent-details subagent-approval";
+      approval.open = true;
+      const summary = document.createElement("summary");
+      summary.textContent = "Command approval required";
+      const output = document.createElement("pre");
+      const actions = document.createElement("div");
+      actions.className = "subagent-actions";
+      const approve = document.createElement("button");
+      approve.type = "button";
+      approve.className = "primary-button";
+      approve.textContent = "Approve";
+      const reject = document.createElement("button");
+      reject.type = "button";
+      reject.className = "quiet-button danger-button";
+      reject.textContent = "Reject";
+      const respond = async (approved) => {
+        if (subagentActionInFlight) return;
+        const id = card.dataset.subagentId;
+        subagentActionInFlight = id;
+        approve.disabled = true;
+        reject.disabled = true;
+        try {
+          await api("/api/subagents", {
+            operation: approved ? "approve" : "reject",
+            subagent_id: id,
+          });
+          await refreshSubagents(true);
+        } catch (error) {
+          status.textContent = `${approved ? "approval" : "rejection"} failed: ${error.message}`;
+          approve.disabled = false;
+          reject.disabled = false;
+        } finally {
+          subagentActionInFlight = null;
+        }
+      };
+      approve.addEventListener("click", () => { void respond(true); });
+      reject.addEventListener("click", () => { void respond(false); });
+      actions.append(approve, reject);
+      approval.append(summary, output, actions);
+      card.append(approval);
+    }
+    const output = approval.querySelector("pre");
+    updateScrollableText(output, actionText);
+    const busy = subagentActionInFlight === subagent.id;
+    for (const button of approval.querySelectorAll("button")) {
+      button.disabled = busy;
+    }
+  } else if (approval) {
+    approval.remove();
+  }
+
+  let resultDetails = card.querySelector(".subagent-result");
+  if (subagent.result) {
+    if (!resultDetails) {
+      resultDetails = document.createElement("details");
+      resultDetails.className = "subagent-details subagent-result";
+      const summary = document.createElement("summary");
+      summary.textContent = "Final answer";
+      const output = document.createElement("pre");
+      resultDetails.append(summary, output);
+      card.append(resultDetails);
+    }
+    updateScrollableText(resultDetails.querySelector("pre"), subagent.result);
+  } else if (resultDetails) {
+    resultDetails.remove();
+  }
+
+  let callsDetails = card.querySelector(".subagent-loa-calls");
+  const loaCalls = Array.isArray(subagent.loa_calls) ? subagent.loa_calls : [];
+  if (loaCalls.length) {
+    const callsText = loaCalls.map((call) =>
+      `Question:\n${call.question || ""}\n\nResult:\n${call.result || ""}`
+    ).join("\n\n---\n\n");
+    if (!callsDetails) {
+      callsDetails = document.createElement("details");
+      callsDetails.className = "subagent-details subagent-loa-calls";
+      const summary = document.createElement("summary");
+      const output = document.createElement("pre");
+      callsDetails.append(summary, output);
+      card.append(callsDetails);
+    }
+    callsDetails.querySelector("summary").textContent = `LOA calls (${loaCalls.length})`;
+    updateScrollableText(callsDetails.querySelector("pre"), callsText);
+  } else if (callsDetails) {
+    callsDetails.remove();
+  }
+}
+
+function createSubagentCard(subagent) {
+  const card = document.createElement("article");
+  card.className = "subagent-card";
+  card.dataset.subagentId = subagent.id;
+  const header = document.createElement("div");
+  header.className = "subagent-card-header";
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  icon.classList.add("subagent-icon");
+  const iconPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  iconPath.setAttribute("d", tabIcons.subagents);
+  icon.append(iconPath);
+  const title = document.createElement("strong");
+  const status = document.createElement("span");
+  header.append(icon, title, status);
+  const task = document.createElement("p");
+  task.className = "subagent-task";
+  card.append(header, task);
+  renderSubagentCard(card, subagent);
+  return card;
+}
+
+async function refreshSubagents(force = false) {
   if (!elements.subagentsList) return;
+  const panel = elements.settingsPanel?.querySelector('[data-settings-panel="subagents"]');
+  if (!force && (!panel || panel.hidden || elements.settingsPanel.hidden)) return;
+  if (subagentRefreshInFlight) {
+    subagentRefreshPending = true;
+    return;
+  }
+  subagentRefreshInFlight = true;
   try {
-    const report = await api("/api/subagents");
-    const subagents = Array.isArray(report.subagents) ? report.subagents : [];
-    elements.subagentsList.replaceChildren();
-    if (!subagents.length) {
-      const empty = document.createElement("p");
-      empty.className = "status";
-      empty.textContent = "No subagents.";
-      elements.subagentsList.append(empty);
-      return;
-    }
-    for (const subagent of subagents) {
-      const card = document.createElement("article");
-      card.className = "subagent-card";
-      const header = document.createElement("div");
-      header.className = "subagent-card-header";
-      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      icon.setAttribute("viewBox", "0 0 24 24");
-      icon.setAttribute("aria-hidden", "true");
-      icon.classList.add("subagent-icon");
-      const iconPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      iconPath.setAttribute("d", tabIcons.subagents);
-      icon.append(iconPath);
-      const title = document.createElement("strong");
-      title.textContent = subagent.name || "Subagent";
-      const status = document.createElement("span");
-      status.className = `subagent-status subagent-status-${String(subagent.status || "unknown").replace(/[^a-z0-9_-]/gi, "-")}`;
-      status.textContent = subagent.status || "unknown";
-      header.append(icon, title, status);
-
-      const task = document.createElement("p");
-      task.className = "subagent-task";
-      task.textContent = subagent.task || "";
-      card.append(header, task);
-
-      if (subagent.status === "blocked" && subagent.action) {
-        const approval = document.createElement("details");
-        approval.className = "subagent-details subagent-approval";
-        approval.open = true;
-        const summary = document.createElement("summary");
-        summary.textContent = "Command approval required";
-        const output = document.createElement("pre");
-        output.textContent = JSON.stringify(subagent.action, null, 2);
-        const actions = document.createElement("div");
-        actions.className = "subagent-actions";
-        const approve = document.createElement("button");
-        approve.type = "button";
-        approve.className = "primary-button";
-        approve.textContent = "Approve";
-        approve.addEventListener("click", async () => {
-          approve.disabled = true;
-          try {
-            await api("/api/subagents", {
-              operation: "approve",
-              subagent_id: subagent.id,
-            });
-            await refreshSubagents();
-          } catch (error) {
-            approve.disabled = false;
-            status.textContent = `approval failed: ${error.message}`;
+    do {
+      subagentRefreshPending = false;
+      try {
+        const report = await api("/api/subagents");
+        const subagents = Array.isArray(report.subagents) ? report.subagents : [];
+        const snapshot = JSON.stringify(subagents);
+        if (!force && snapshot === latestSubagentsSnapshot) {
+          continue;
+        }
+        latestSubagentsSnapshot = snapshot;
+        const list = elements.subagentsList;
+        const top = list.scrollTop;
+        const atBottom = list.scrollHeight - top - list.clientHeight <= 2;
+        if (!subagents.length) {
+          list.replaceChildren();
+          const empty = document.createElement("p");
+          empty.className = "status";
+          empty.textContent = "No subagents.";
+          list.append(empty);
+          continue;
+        }
+        if (list.querySelector(".status") && !list.querySelector(".subagent-card")) {
+          list.replaceChildren();
+        }
+        const existing = new Map([...list.querySelectorAll(".subagent-card")]
+          .map((card) => [card.dataset.subagentId, card]));
+        for (const subagent of subagents) {
+          let card = existing.get(subagent.id);
+          if (!card) {
+            card = createSubagentCard(subagent);
+            list.append(card);
+          } else {
+            renderSubagentCard(card, subagent);
+            existing.delete(subagent.id);
           }
-        });
-        const reject = document.createElement("button");
-        reject.type = "button";
-        reject.className = "quiet-button danger-button";
-        reject.textContent = "Reject";
-        reject.addEventListener("click", async () => {
-          reject.disabled = true;
-          try {
-            await api("/api/subagents", {
-              operation: "reject",
-              subagent_id: subagent.id,
-            });
-            await refreshSubagents();
-          } catch (error) {
-            reject.disabled = false;
-            status.textContent = `rejection failed: ${error.message}`;
-          }
-        });
-        actions.append(approve, reject);
-        approval.append(summary, output, actions);
-        card.append(approval);
+        }
+        for (const card of existing.values()) card.remove();
+        list.scrollTop = atBottom ? list.scrollHeight : top;
+      } catch (error) {
+        if (subagentActionInFlight) continue;
+        elements.subagentsList.replaceChildren();
+        latestSubagentsSnapshot = "";
+        const empty = document.createElement("p");
+        empty.className = "status";
+        empty.textContent = `Could not load subagents: ${error.message}`;
+        elements.subagentsList.append(empty);
       }
-
-      if (subagent.result) {
-        const result = document.createElement("details");
-        result.className = "subagent-details";
-        const summary = document.createElement("summary");
-        summary.textContent = "Final answer";
-        const output = document.createElement("pre");
-        output.textContent = subagent.result;
-        result.append(summary, output);
-        card.append(result);
-      }
-      if (Array.isArray(subagent.loa_calls) && subagent.loa_calls.length) {
-        const calls = document.createElement("details");
-        calls.className = "subagent-details";
-        const summary = document.createElement("summary");
-        summary.textContent = `LOA calls (${subagent.loa_calls.length})`;
-        const output = document.createElement("pre");
-        output.textContent = subagent.loa_calls.map((call) =>
-          `Question:\n${call.question || ""}\n\nResult:\n${call.result || ""}`
-        ).join("\n\n---\n\n");
-        calls.append(summary, output);
-        card.append(calls);
-      }
-      elements.subagentsList.append(card);
-    }
-  } catch (error) {
-    elements.subagentsList.replaceChildren();
-    const empty = document.createElement("p");
-    empty.className = "status";
-    empty.textContent = `Could not load subagents: ${error.message}`;
-    elements.subagentsList.append(empty);
+    } while (subagentRefreshPending);
+  } finally {
+    subagentRefreshInFlight = false;
   }
 }
 
@@ -3375,7 +3467,12 @@ async function loadAuthenticatedApplication() {
       elements.chatsToggle.hidden = false;
       const bootstrap = await api("/api/bootstrap");
       updateReasoningEffort(bootstrap.reasoning_effort);
-      if (bootstrap.active_chat_id && (bootstrap.running || bootstrap.pending_approval)) {
+      if (bootstrap.active_chat_id && (
+        bootstrap.running
+        || bootstrap.pending_approval
+        || bootstrap.pending_subagent_approval
+        || bootstrap.active_subagents
+      )) {
         const session = await api(`/api/sessions/${encodeURIComponent(bootstrap.active_chat_id)}`);
         showChatTranscript({ ...session, active_chat_id: bootstrap.active_chat_id });
       } else {
@@ -3545,12 +3642,14 @@ function showChatTranscript(result) {
   renderQueue(result.queue, result.queue_revision);
   setBusy(Boolean(result.running), Boolean(result.paused));
   setStatus(elements.connectionStatus, readOnlyChat ? "Read only" : result.status || "");
-  const pending = result.pending_subagent_approval?.action
-    || result.pending_approval
-    || result.pending_action;
-  if (pending) {
-    showPendingAction(pending);
-  } else if (result.running) {
+  const pendingMain = result.pending_approval || result.pending_action;
+  const pendingSubagent = result.pending_subagent_approval?.action;
+  if (pendingMain) {
+    showPendingAction(pendingMain);
+  } else if (pendingSubagent) {
+    showPendingAction(pendingSubagent);
+    void pollSession(activeChatId);
+  } else if (result.running || result.active_subagents) {
     void pollSession(activeChatId);
   }
   void refreshHomeChats(true).catch((error) => setStatus(elements.homeStatus, error.message));
@@ -3666,25 +3765,44 @@ async function pollSession(chatId) {
       }
       if (result.chat) currentChatProjectId = result.chat.project_id || null;
       setStatus(elements.connectionStatus, result.status || "");
-      const pending = result.pending_subagent_approval?.action
-        || result.pending_approval
-        || result.pending_action;
-      if (pending) {
-        showPendingAction(pending, isNearMessagesBottom());
+      const pendingMain = result.pending_approval || result.pending_action;
+      const pendingSubagent = result.pending_subagent_approval?.action;
+      if (pendingMain) {
+        showPendingAction(pendingMain, isNearMessagesBottom());
         return;
       }
-      if (!result.running) {
-        clearImageGenerationProgress();
-        if (result.error) {
-          appendMessage({ role: "system", content: result.error }, {
-            autoScroll: isNearMessagesBottom(),
-          });
-          setStatus(elements.connectionStatus, result.error);
+      if (pendingSubagent) {
+        showPendingAction(pendingSubagent, isNearMessagesBottom());
+        if (!result.running) {
+          setBusy(false);
+          pollInterval = 1000;
+        } else {
+          setBusy(true, Boolean(result.paused));
         }
-        setBusy(false);
-        return;
+      } else {
+        if (pendingSubagentApprovalId) {
+          pendingSubagentApprovalId = null;
+          displayedPendingAction = "";
+          commandPending = false;
+          elements.commandControls.hidden = true;
+        }
+        if (!result.running) {
+          clearImageGenerationProgress();
+          if (result.error) {
+            appendMessage({ role: "system", content: result.error }, {
+              autoScroll: isNearMessagesBottom(),
+            });
+            setStatus(elements.connectionStatus, result.error);
+          }
+          setBusy(false);
+          if (!result.active_subagents) {
+            return;
+          }
+          pollInterval = 1000;
+        } else {
+          setBusy(true, Boolean(result.paused));
+        }
       }
-      setBusy(true, Boolean(result.paused));
     } catch (error) {
       setStatus(elements.connectionStatus, `Could not refresh chat: ${error.message}`);
     }
@@ -5205,6 +5323,7 @@ async function respondToCommand(approved) {
   approvalInFlight = true;
   elements.commandControls.hidden = true;
   commandPending = false;
+  displayedPendingAction = "";
   setBusy(true);
   setStatus(elements.connectionStatus, approved ? "Running action..." : "Cancelling action...");
   try {
@@ -5214,6 +5333,7 @@ async function respondToCommand(approved) {
         operation: approved ? "approve" : "reject",
       });
       pendingSubagentApprovalId = null;
+      displayedPendingAction = "";
     } else {
       await api("/api/approve", {
         chat_id: activeChatId,

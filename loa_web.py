@@ -23,7 +23,6 @@ import time
 import uuid
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -920,51 +919,16 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         raise ValueError("Subagent ID is required.")
                     if operation not in {"approve", "reject"}:
                         raise ValueError("Subagent operation must be approve or reject.")
-                    from loa_agent import SUBAGENTS, SUBAGENTS_LOCK, AgentCancellation
+                    from loa_agent import resolve_subagent_approval
 
-                    with SUBAGENTS_LOCK:
-                        record = SUBAGENTS.get(subagent_id)
-                        if record is None:
-                            raise ValueError("Unknown subagent ID.")
-                        action = deepcopy(record.get("action"))
-                        cancellation = record.get("_cancellation")
-                        if record.get("status") != "blocked":
-                            raise ValueError("Subagent has no command awaiting approval.")
-                        if operation == "reject":
-                            record["status"] = "canceled"
-                            record["finished_at"] = datetime.now().isoformat()
-                            record["result"] = "Canceled by user before command approval."
-                            record["action"] = None
-                            if isinstance(cancellation, AgentCancellation):
-                                cancellation.cancel()
-                            self._send_json({"ok": True, "subagent": {
-                                key: deepcopy(value) for key, value in record.items()
-                                if not key.startswith("_")
-                            }})
-                            return
-                    try:
-                        output = execute_approved_action(
-                            action,
-                            cancellation=cancellation,
-                        )
-                    except Exception as error:
-                        output = f"Command approval failed: {error}"
-                    with SUBAGENTS_LOCK:
-                        record["status"] = "completed"
-                        record["finished_at"] = datetime.now().isoformat()
-                        record["result"] = (
-                            f"Approved command result:\n{output}"
-                        )
-                        record["action"] = None
-                        record["approval"] = {
-                            "approved": True,
-                            "at": datetime.now().isoformat(),
-                            "output": output,
-                        }
-                    self._send_json({"ok": True, "subagent": {
-                        key: deepcopy(value) for key, value in record.items()
-                        if not key.startswith("_")
-                    }})
+                    self._send_json({
+                        "ok": True,
+                        "subagent": resolve_subagent_approval(
+                            subagent_id,
+                            operation == "approve",
+                            self.server.state.config,
+                        ),
+                    })
                 elif path == "/api/shell-sessions":
                     name = payload.get("session_name", "")
                     action = payload.get("action")
@@ -1074,33 +1038,23 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         state.allow_all = enabled
         if enabled:
             try:
-                from loa_agent import SUBAGENTS, SUBAGENTS_LOCK, AgentCancellation
+                from loa_agent import SUBAGENTS, SUBAGENTS_LOCK, resolve_subagent_approval
 
                 with SUBAGENTS_LOCK:
-                    blocked = [
-                        subagent
+                    blocked_ids = [
+                        str(subagent["id"])
                         for subagent in SUBAGENTS.values()
                         if subagent.get("status") == "blocked"
                         and subagent.get("action") is not None
+                        and isinstance(subagent.get("id"), str)
                     ]
-                for subagent in blocked:
-                    action = deepcopy(subagent.get("action"))
-                    cancellation = subagent.get("_cancellation")
-                    try:
-                        output = execute_approved_action(action, cancellation=cancellation)
-                    except Exception as error:
-                        output = f"Command approval failed: {error}"
-                    with SUBAGENTS_LOCK:
-                        subagent["status"] = "completed"
-                        subagent["finished_at"] = datetime.now().isoformat()
-                        subagent["result"] = f"Approved command result:\n{output}"
-                        subagent["action"] = None
-                        subagent["approval"] = {
-                            "approved": True,
-                            "allow_all": True,
-                            "at": datetime.now().isoformat(),
-                            "output": output,
-                        }
+                for subagent_id in blocked_ids:
+                    resolve_subagent_approval(
+                        subagent_id,
+                        True,
+                        state.config,
+                        allow_all=True,
+                    )
             except Exception:
                 pass
         if enabled and state.pending_action and state.session:
@@ -2100,32 +2054,66 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _chat_status(self) -> dict[str, Any]:
-        state = self.server.state
-        chat_id = state.session["id"] if state.session else None
-        pending_subagent = None
+    def _pending_subagent_approval(
+        self, chat_id: str | None = None
+    ) -> dict[str, Any] | None:
         try:
             from loa_agent import SUBAGENTS, SUBAGENTS_LOCK
 
             with SUBAGENTS_LOCK:
                 for subagent in SUBAGENTS.values():
-                    if subagent.get("status") == "blocked" and subagent.get("action") is not None:
-                        subagent_action = public_action(subagent["action"])
-                        subagent_action["subagent_id"] = subagent["id"]
-                        pending_subagent = {
-                            "subagent_id": subagent["id"],
-                            "name": subagent["name"],
-                            "action": subagent_action,
-                        }
-                        break
+                    if subagent.get("status") != "blocked" or subagent.get("action") is None:
+                        continue
+                    subagent_chat = subagent.get("chat_id")
+                    if (
+                        chat_id is not None
+                        and isinstance(subagent_chat, str)
+                        and subagent_chat
+                        and subagent_chat != chat_id
+                    ):
+                        continue
+                    subagent_action = public_action(subagent["action"])
+                    subagent_action["subagent_id"] = subagent["id"]
+                    return {
+                        "subagent_id": subagent["id"],
+                        "name": subagent["name"],
+                        "action": subagent_action,
+                    }
         except Exception:
-            pending_subagent = None
+            return None
+        return None
+
+    def _active_subagents(self, chat_id: str | None = None) -> bool:
+        try:
+            from loa_agent import SUBAGENTS, SUBAGENTS_LOCK
+
+            with SUBAGENTS_LOCK:
+                for subagent in SUBAGENTS.values():
+                    if subagent.get("status") not in {"running", "stopping", "blocked"}:
+                        continue
+                    subagent_chat = subagent.get("chat_id")
+                    if (
+                        chat_id is not None
+                        and isinstance(subagent_chat, str)
+                        and subagent_chat
+                        and subagent_chat != chat_id
+                    ):
+                        continue
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def _chat_status(self) -> dict[str, Any]:
+        state = self.server.state
+        chat_id = state.session["id"] if state.session else None
         return {
             **self._operation_status(chat_id),
             "pending_approval": (
                 public_action(state.pending_action) if state.pending_action else None
             ),
-            "pending_subagent_approval": pending_subagent,
+            "pending_subagent_approval": self._pending_subagent_approval(chat_id),
+            "active_subagents": self._active_subagents(chat_id),
         }
 
     def _operation_status(self, chat_id: str | None) -> dict[str, Any]:
@@ -2274,6 +2262,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             "pending_action": pending,
             "pending_command": action.get("command") if action else None,
             "command_reason": action.get("reason") if action else None,
+            "pending_subagent_approval": self._pending_subagent_approval(chat_id),
+            "active_subagents": self._active_subagents(chat_id),
             **operation_status,
         }
 

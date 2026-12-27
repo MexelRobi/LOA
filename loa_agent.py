@@ -152,6 +152,274 @@ SUBAGENTS: dict[str, dict[str, Any]] = {}
 SUBAGENTS_LOCK = threading.RLock()
 
 
+def _ask_main_loa(
+    config: AssistantConfig,
+    question: str,
+    active_chat_id: str | None,
+    cancellation: AgentCancellation | None,
+    *,
+    model: str | None = None,
+) -> str:
+    """Send one direct, tool-free request to the main LOA model."""
+    ask_config = config
+    if isinstance(model, str) and model.strip() and model.strip() != config.get("model"):
+        ask_config = {**config, "model": model.strip()}
+    client = ollama.Client(host=ask_config.get("ollama_host") or DEFAULT_OLLAMA_HOST)
+    if cancellation is not None:
+        cancellation.bind_client(client)
+    try:
+        message, _ = _request_assistant_message(
+            ask_config,
+            [{"role": "user", "content": question.strip()}],
+            client,
+            active_chat_id=active_chat_id,
+            tools_enabled=False,
+            plain_chat=True,
+            cancellation=cancellation,
+            tools_override=[],
+            scheduled=True,
+            compact_history=False,
+        )
+    finally:
+        client.close()
+    return str(_field(message, "content") or "").strip()
+
+
+def _public_subagent(record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: deepcopy(value)
+        for key, value in record.items()
+        if not key.startswith("_")
+    }
+
+
+def _subagent_parent_nudge(
+    record: dict[str, Any],
+    content: str,
+) -> None:
+    parent_history = record.get("_parent_history")
+    if not isinstance(parent_history, list):
+        return
+    parent_history.append({
+        "role": "user",
+        "content": content,
+        "ui": {"synthetic": True, "subagent_nudge": True},
+    })
+
+
+def _finish_subagent_reply(
+    record: dict[str, Any],
+    reply: dict[str, Any],
+    config: AssistantConfig,
+) -> None:
+    """Apply one assistant reply to a subagent record and notify the parent when done."""
+    cancellation = record.get("_cancellation")
+    blocked = reply["action"] is not None
+    with SUBAGENTS_LOCK:
+        record["history"] = deepcopy(reply["history"])
+        record["tasks"] = deepcopy(reply["tasks"])
+        record["action"] = deepcopy(reply["action"])
+        record["result"] = reply["text"]
+        if blocked:
+            record["status"] = "blocked"
+            record["finished_at"] = None
+            return
+        record["status"] = "completed"
+        record["finished_at"] = datetime.now().isoformat()
+        record["nudge_sent"] = True
+
+    if isinstance(cancellation, AgentCancellation) and cancellation.event.is_set():
+        return
+
+    name = str(record.get("name") or "Subagent")
+    task = str(record.get("task") or "")
+    subagent_id = str(record["id"])
+    parent_model = record.get("parent_model")
+    if not isinstance(parent_model, str) or not parent_model.strip():
+        parent_model = None
+    loa_question = (
+        "A subagent just finished. Review its task and final answer, "
+        "state briefly whether it appears complete, and add only the "
+        "most important missing follow-up if anything is missing.\n\n"
+        f"Subagent: {name}\n"
+        f"Task:\n{task}\n\n"
+        f"Final answer:\n{reply['text'] or '(no text returned)'}"
+    )
+    try:
+        loa_review_text = _ask_main_loa(
+            config,
+            loa_question,
+            record.get("chat_id") if isinstance(record.get("chat_id"), str) else None,
+            cancellation if isinstance(cancellation, AgentCancellation) else None,
+            model=parent_model,
+        )
+        loa_review_result = json.dumps(
+            {
+                "text": loa_review_text,
+                "tasks": [],
+                "pending_action": None,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    except AgentCancelled:
+        loa_review_result = "Error: LOA review was canceled."
+    except Exception as error:
+        loa_review_result = f"Error: LOA review could not be completed: {error}"
+    with SUBAGENTS_LOCK:
+        record.setdefault("loa_calls", []).append({
+            "question": loa_question,
+            "result": loa_review_result,
+            "automatic": True,
+            "at": datetime.now().isoformat(),
+        })
+        record["loa_review"] = loa_review_result
+    _subagent_parent_nudge(
+        record,
+        (
+            f"[Subagent {name} finished: {subagent_id}. "
+            f"Status: completed. "
+            f"Final answer:\n{record.get('result') or '(no text returned)'}\n"
+            f"Automatic LOA review:\n{record.get('loa_review') or '(not available)'}\n"
+            f"Use inspect_subagent(subagent_id={subagent_id!r}) to review its full work.]"
+        ),
+    )
+
+
+def _run_subagent_turn(
+    record: dict[str, Any],
+    config: AssistantConfig,
+    messages: list[ChatMessage],
+) -> None:
+    cancellation = record.get("_cancellation")
+    if not isinstance(cancellation, AgentCancellation):
+        cancellation = AgentCancellation()
+        record["_cancellation"] = cancellation
+    try:
+        reply = get_assistant_reply(
+            config,
+            messages,
+            active_chat_id=(
+                record["chat_id"] if isinstance(record.get("chat_id"), str) else None
+            ),
+            cancellation=cancellation,
+            system_prompt=str(record.get("system_prompt") or "") or None,
+            subagent_id=str(record["id"]),
+        )
+        _finish_subagent_reply(record, reply, config)
+    except Exception as error:
+        with SUBAGENTS_LOCK:
+            canceled = (
+                record.get("status") == "stopping"
+                or cancellation.event.is_set()
+            )
+            record["status"] = "canceled" if canceled else "failed"
+            record["error"] = None if canceled else str(error)
+            record["action"] = None
+            record["finished_at"] = datetime.now().isoformat()
+            record["nudge_sent"] = True
+            name = str(record.get("name") or "Subagent")
+            subagent_id = str(record["id"])
+        if not canceled:
+            logging.getLogger(__name__).exception("Subagent operation failed.")
+        _subagent_parent_nudge(
+            record,
+            (
+                f"[Subagent {name} "
+                f"{'canceled' if canceled else 'failed'}: "
+                f"{subagent_id}. "
+                f"Use inspect_subagent(subagent_id={subagent_id!r}) to review it.]"
+            ),
+        )
+
+
+def resolve_subagent_approval(
+    subagent_id: str,
+    approved: bool,
+    config: AssistantConfig,
+    *,
+    allow_all: bool = False,
+) -> dict[str, Any]:
+    """Approve or reject one blocked subagent action, resuming work when approved."""
+    with SUBAGENTS_LOCK:
+        record = SUBAGENTS.get(subagent_id)
+        if record is None:
+            raise ValueError("Unknown subagent ID.")
+        if record.get("status") != "blocked" or record.get("action") is None:
+            raise ValueError("Subagent has no command awaiting approval.")
+        action = deepcopy(record["action"])
+        cancellation = record.get("_cancellation")
+        history = deepcopy(record.get("history") or [])
+        model = record.get("model")
+        if not approved:
+            record["status"] = "canceled"
+            record["finished_at"] = datetime.now().isoformat()
+            record["result"] = "Canceled by user before command approval."
+            record["action"] = None
+            record["nudge_sent"] = True
+            if isinstance(cancellation, AgentCancellation):
+                cancellation.cancel()
+            name = str(record.get("name") or "Subagent")
+            public = _public_subagent(record)
+    if not approved:
+        _subagent_parent_nudge(
+            record,
+            (
+                f"[Subagent {name} canceled: {subagent_id}. "
+                f"Use inspect_subagent(subagent_id={subagent_id!r}) to review it.]"
+            ),
+        )
+        return public
+
+    try:
+        output = execute_approved_action(
+            action,
+            cancellation=cancellation if isinstance(cancellation, AgentCancellation) else None,
+        )
+    except Exception as error:
+        output = f"Command approval failed: {error}"
+    task = action_task(action, output)
+    history.append({
+        "role": "tool",
+        "tool_name": str(action["tool_name"]),
+        "content": output,
+        **tool_output_security_metadata(output),
+        "ui": {
+            "type": "action",
+            "summary": task["label"],
+            "details": task["details"],
+        },
+    })
+    resume_config = deepcopy(config)
+    if isinstance(model, str) and model.strip():
+        resume_config["model"] = model.strip()
+    with SUBAGENTS_LOCK:
+        record["status"] = "running"
+        record["history"] = history
+        record["action"] = None
+        record["result"] = None
+        record["finished_at"] = None
+        record["error"] = None
+        record["approval"] = {
+            "approved": True,
+            "allow_all": allow_all,
+            "at": datetime.now().isoformat(),
+            "output": output,
+        }
+        if not isinstance(record.get("_cancellation"), AgentCancellation):
+            record["_cancellation"] = AgentCancellation()
+        public = _public_subagent(record)
+
+    thread = threading.Thread(
+        target=_run_subagent_turn,
+        args=(record, resume_config, history),
+        name=f"loa-subagent-resume-{subagent_id[:8]}",
+        daemon=True,
+    )
+    thread.start()
+    return public
+
+
 def _spawn_subagent(
     config: AssistantConfig,
     arguments: dict[str, Any],
@@ -179,122 +447,32 @@ def _spawn_subagent(
         "status": "running",
         "task": task.strip(),
         "system_prompt": system_prompt.strip(),
+        "model": subagent_config.get("model"),
+        "parent_model": config.get("model"),
+        "chat_id": active_chat_id,
         "result": None,
         "history": [],
         "loa_calls": [],
         "error": None,
         "started_at": datetime.now().isoformat(),
         "finished_at": None,
+        "_parent_history": parent_history,
     }
     cancellation = AgentCancellation()
     record["_cancellation"] = cancellation
     with SUBAGENTS_LOCK:
         SUBAGENTS[subagent_id] = record
 
-    def run() -> None:
-        try:
-            reply = get_assistant_reply(
-                subagent_config,
-                [
-                    {"role": "system", "content": system_prompt.strip()},
-                    {"role": "user", "content": task.strip()},
-                ],
-                active_chat_id=active_chat_id,
-                cancellation=cancellation,
-                system_prompt=system_prompt.strip(),
-                subagent_id=subagent_id,
-            )
-            with SUBAGENTS_LOCK:
-                record["status"] = "blocked" if reply["action"] is not None else "completed"
-                record["result"] = reply["text"]
-                record["history"] = deepcopy(reply["history"])
-                record["tasks"] = deepcopy(reply["tasks"])
-                record["action"] = deepcopy(reply["action"])
-                record["finished_at"] = datetime.now().isoformat()
-                record["nudge_sent"] = True
-            if not cancellation.event.is_set() and record["status"] != "blocked":
-                loa_question = (
-                    "A subagent just finished. Review its task and final answer, "
-                    "state briefly whether it appears complete, and add only the "
-                    "most important missing follow-up if anything is missing.\n\n"
-                    f"Subagent: {name}\n"
-                    f"Task:\n{task.strip()}\n\n"
-                    f"Final answer:\n{reply['text'] or '(no text returned)'}"
-                )
-                try:
-                    loa_review = get_assistant_reply(
-                        subagent_config,
-                        [{"role": "user", "content": loa_question}],
-                        active_chat_id=active_chat_id,
-                        cancellation=cancellation,
-                        subagent_id=subagent_id,
-                    )
-                    loa_review_result = json.dumps(
-                        {
-                            "text": loa_review["text"],
-                            "tasks": loa_review["tasks"],
-                            "pending_action": (
-                                public_action(loa_review["action"])
-                                if loa_review["action"] is not None
-                                else None
-                            ),
-                        },
-                        ensure_ascii=False,
-                        indent=2,
-                    )
-                except AgentCancelled:
-                    loa_review_result = "Error: LOA review was canceled."
-                except Exception as error:
-                    loa_review_result = f"Error: LOA review could not be completed: {error}"
-                with SUBAGENTS_LOCK:
-                    record.setdefault("loa_calls", []).append({
-                        "question": loa_question,
-                        "result": loa_review_result,
-                        "automatic": True,
-                        "at": datetime.now().isoformat(),
-                    })
-                    record["loa_review"] = loa_review_result
-            nudge = (
-                f"[Subagent {name} finished: {subagent_id}. "
-                f"Status: {record['status']}. "
-                f"Final answer:\n{record['result'] or '(no text returned)'}\n"
-                f"Automatic LOA review:\n{record.get('loa_review') or '(not available)'}\n"
-                f"Use inspect_subagent(subagent_id={subagent_id!r}) to review its full work.]"
-            )
-            parent_history.append({
-                "role": "user",
-                "content": nudge,
-                "ui": {"synthetic": True, "subagent_nudge": True},
-            })
-        except Exception as error:
-            with SUBAGENTS_LOCK:
-                record_cancellation = record.get("_cancellation")
-                canceled = (
-                    record["status"] == "stopping"
-                    or (
-                        isinstance(record_cancellation, AgentCancellation)
-                        and record_cancellation.event.is_set()
-                    )
-                )
-                record["status"] = "canceled" if canceled else "failed"
-                record["error"] = None if canceled else str(error)
-                record["finished_at"] = datetime.now().isoformat()
-                record["nudge_sent"] = True
-            if not canceled:
-                logging.getLogger(__name__).exception("Subagent operation failed.")
-            parent_history.append({
-                "role": "user",
-                "content": (
-                    f"[Subagent {name} "
-                    f"{'canceled' if record['status'] == 'canceled' else 'failed'}: "
-                    f"{subagent_id}. "
-                    f"Use inspect_subagent(subagent_id={subagent_id!r}) to review it.]"
-                ),
-                "ui": {"synthetic": True, "subagent_nudge": True},
-            })
-
     thread = threading.Thread(
-        target=run,
+        target=_run_subagent_turn,
+        args=(
+            record,
+            subagent_config,
+            [
+                {"role": "system", "content": system_prompt.strip()},
+                {"role": "user", "content": task.strip()},
+            ],
+        ),
         name=f"loa-subagent-{subagent_id[:8]}",
         daemon=True,
     )
@@ -3788,22 +3966,27 @@ def get_assistant_reply(
                     if not isinstance(question, str) or not question.strip():
                         result = "Error: question must be non-empty text."
                     else:
+                        parent_model = None
+                        if subagent_id is not None:
+                            with SUBAGENTS_LOCK:
+                                ask_record = SUBAGENTS.get(subagent_id)
+                                if ask_record is not None:
+                                    stored = ask_record.get("parent_model")
+                                    if isinstance(stored, str) and stored.strip():
+                                        parent_model = stored.strip()
                         try:
-                            loa_reply = get_assistant_reply(
+                            loa_reply_text = _ask_main_loa(
                                 config,
-                                [{"role": "user", "content": question.strip()}],
-                                active_chat_id=active_chat_id,
-                                cancellation=cancellation,
+                                question.strip(),
+                                active_chat_id,
+                                cancellation,
+                                model=parent_model,
                             )
                             result = json.dumps(
                                 {
-                                    "text": loa_reply["text"],
-                                    "tasks": loa_reply["tasks"],
-                                    "pending_action": (
-                                        public_action(loa_reply["action"])
-                                        if loa_reply["action"] is not None
-                                        else None
-                                    ),
+                                    "text": loa_reply_text,
+                                    "tasks": [],
+                                    "pending_action": None,
                                 },
                                 ensure_ascii=False,
                                 indent=2,
