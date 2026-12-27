@@ -23,6 +23,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -877,7 +878,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 return
             if path in {
                 "/api/settings", "/api/skills", "/api/mcp", "/api/chat", "/api/chat/compact",
-                "/api/command", "/api/approve", "/api/cronjobs",
+                "/api/command", "/api/approve", "/api/cronjobs", "/api/subagents",
             }:
                 self.server.state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
             with self.server.state.request_lock():
@@ -912,6 +913,58 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     self._handle_cronjobs(payload)
                 elif path == "/api/patches":
                     self._handle_patches(payload)
+                elif path == "/api/subagents":
+                    subagent_id = payload.get("subagent_id")
+                    operation = payload.get("operation")
+                    if not isinstance(subagent_id, str) or not subagent_id:
+                        raise ValueError("Subagent ID is required.")
+                    if operation not in {"approve", "reject"}:
+                        raise ValueError("Subagent operation must be approve or reject.")
+                    from loa_agent import SUBAGENTS, SUBAGENTS_LOCK, AgentCancellation
+
+                    with SUBAGENTS_LOCK:
+                        record = SUBAGENTS.get(subagent_id)
+                        if record is None:
+                            raise ValueError("Unknown subagent ID.")
+                        action = deepcopy(record.get("action"))
+                        cancellation = record.get("_cancellation")
+                        if record.get("status") != "blocked":
+                            raise ValueError("Subagent has no command awaiting approval.")
+                        if operation == "reject":
+                            record["status"] = "canceled"
+                            record["finished_at"] = datetime.now().isoformat()
+                            record["result"] = "Canceled by user before command approval."
+                            record["action"] = None
+                            if isinstance(cancellation, AgentCancellation):
+                                cancellation.cancel()
+                            self._send_json({"ok": True, "subagent": {
+                                key: deepcopy(value) for key, value in record.items()
+                                if not key.startswith("_")
+                            }})
+                            return
+                    try:
+                        output = execute_approved_action(
+                            action,
+                            cancellation=cancellation,
+                        )
+                    except Exception as error:
+                        output = f"Command approval failed: {error}"
+                    with SUBAGENTS_LOCK:
+                        record["status"] = "completed"
+                        record["finished_at"] = datetime.now().isoformat()
+                        record["result"] = (
+                            f"Approved command result:\n{output}"
+                        )
+                        record["action"] = None
+                        record["approval"] = {
+                            "approved": True,
+                            "at": datetime.now().isoformat(),
+                            "output": output,
+                        }
+                    self._send_json({"ok": True, "subagent": {
+                        key: deepcopy(value) for key, value in record.items()
+                        if not key.startswith("_")
+                    }})
                 elif path == "/api/shell-sessions":
                     name = payload.get("session_name", "")
                     action = payload.get("action")
@@ -1019,6 +1072,37 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if not state.chat_operations.get(state.session["id"], {}).get("running"):
                 state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
         state.allow_all = enabled
+        if enabled:
+            try:
+                from loa_agent import SUBAGENTS, SUBAGENTS_LOCK, AgentCancellation
+
+                with SUBAGENTS_LOCK:
+                    blocked = [
+                        subagent
+                        for subagent in SUBAGENTS.values()
+                        if subagent.get("status") == "blocked"
+                        and subagent.get("action") is not None
+                    ]
+                for subagent in blocked:
+                    action = deepcopy(subagent.get("action"))
+                    cancellation = subagent.get("_cancellation")
+                    try:
+                        output = execute_approved_action(action, cancellation=cancellation)
+                    except Exception as error:
+                        output = f"Command approval failed: {error}"
+                    with SUBAGENTS_LOCK:
+                        subagent["status"] = "completed"
+                        subagent["finished_at"] = datetime.now().isoformat()
+                        subagent["result"] = f"Approved command result:\n{output}"
+                        subagent["action"] = None
+                        subagent["approval"] = {
+                            "approved": True,
+                            "allow_all": True,
+                            "at": datetime.now().isoformat(),
+                            "output": output,
+                        }
+            except Exception:
+                pass
         if enabled and state.pending_action and state.session:
             operation = state.chat_operations.get(state.session["id"], {})
             if not operation.get("running"):
@@ -2019,11 +2103,29 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
     def _chat_status(self) -> dict[str, Any]:
         state = self.server.state
         chat_id = state.session["id"] if state.session else None
+        pending_subagent = None
+        try:
+            from loa_agent import SUBAGENTS, SUBAGENTS_LOCK
+
+            with SUBAGENTS_LOCK:
+                for subagent in SUBAGENTS.values():
+                    if subagent.get("status") == "blocked" and subagent.get("action") is not None:
+                        subagent_action = public_action(subagent["action"])
+                        subagent_action["subagent_id"] = subagent["id"]
+                        pending_subagent = {
+                            "subagent_id": subagent["id"],
+                            "name": subagent["name"],
+                            "action": subagent_action,
+                        }
+                        break
+        except Exception:
+            pending_subagent = None
         return {
             **self._operation_status(chat_id),
             "pending_approval": (
                 public_action(state.pending_action) if state.pending_action else None
             ),
+            "pending_subagent_approval": pending_subagent,
         }
 
     def _operation_status(self, chat_id: str | None) -> dict[str, Any]:

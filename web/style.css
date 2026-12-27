@@ -1624,6 +1624,7 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .subagent-status-blocked { border-color: #9a6060; color: #dba2a2; }
 .subagent-task { margin: 0; color: var(--muted); }
 .subagent-details pre { max-height: 220px; overflow: auto; margin: 8px 0 0; white-space: pre-wrap; }
+.subagent-actions { display: flex; gap: 8px; margin-top: 8px; }
 .brain-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 220px); gap: 8px; }
 .brain-controls input { min-width: 0; }
 .memory-list:has(.brain-row) { gap: 4px; }

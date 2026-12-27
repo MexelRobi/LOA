@@ -383,6 +383,7 @@ let sessionPollGeneration = 0;
 let displayedTranscript = "";
 let displayedTranscriptStreaming = false;
 let approvalInFlight = false;
+let pendingSubagentApprovalId = null;
 let stopRequested = false;
 const copyTexts = new WeakMap();
 const copyTimers = new WeakMap();
@@ -1348,9 +1349,12 @@ function pendingActionText(action) {
 
 function showPendingAction(action, autoScroll = true) {
   commandPending = true;
+  pendingSubagentApprovalId = action.subagent_id || null;
   setStatus(elements.connectionStatus, "Approval required");
   const heading = document.createElement("strong");
-  heading.textContent = `Approval required: ${action.type || "action"}`;
+  heading.textContent = pendingSubagentApprovalId
+    ? `Subagent approval required: ${action.type || "action"}`
+    : `Approval required: ${action.type || "action"}`;
   const block = document.createElement("details");
   const summary = document.createElement("summary");
   const details = document.createElement("pre");
@@ -2601,6 +2605,55 @@ async function refreshSubagents() {
       task.textContent = subagent.task || "";
       card.append(header, task);
 
+      if (subagent.status === "blocked" && subagent.action) {
+        const approval = document.createElement("details");
+        approval.className = "subagent-details subagent-approval";
+        approval.open = true;
+        const summary = document.createElement("summary");
+        summary.textContent = "Command approval required";
+        const output = document.createElement("pre");
+        output.textContent = JSON.stringify(subagent.action, null, 2);
+        const actions = document.createElement("div");
+        actions.className = "subagent-actions";
+        const approve = document.createElement("button");
+        approve.type = "button";
+        approve.className = "primary-button";
+        approve.textContent = "Approve";
+        approve.addEventListener("click", async () => {
+          approve.disabled = true;
+          try {
+            await api("/api/subagents", {
+              operation: "approve",
+              subagent_id: subagent.id,
+            });
+            await refreshSubagents();
+          } catch (error) {
+            approve.disabled = false;
+            status.textContent = `approval failed: ${error.message}`;
+          }
+        });
+        const reject = document.createElement("button");
+        reject.type = "button";
+        reject.className = "quiet-button danger-button";
+        reject.textContent = "Reject";
+        reject.addEventListener("click", async () => {
+          reject.disabled = true;
+          try {
+            await api("/api/subagents", {
+              operation: "reject",
+              subagent_id: subagent.id,
+            });
+            await refreshSubagents();
+          } catch (error) {
+            reject.disabled = false;
+            status.textContent = `rejection failed: ${error.message}`;
+          }
+        });
+        actions.append(approve, reject);
+        approval.append(summary, output, actions);
+        card.append(approval);
+      }
+
       if (subagent.result) {
         const result = document.createElement("details");
         result.className = "subagent-details";
@@ -3492,7 +3545,9 @@ function showChatTranscript(result) {
   renderQueue(result.queue, result.queue_revision);
   setBusy(Boolean(result.running), Boolean(result.paused));
   setStatus(elements.connectionStatus, readOnlyChat ? "Read only" : result.status || "");
-  const pending = result.pending_approval || result.pending_action;
+  const pending = result.pending_subagent_approval?.action
+    || result.pending_approval
+    || result.pending_action;
   if (pending) {
     showPendingAction(pending);
   } else if (result.running) {
@@ -3611,7 +3666,9 @@ async function pollSession(chatId) {
       }
       if (result.chat) currentChatProjectId = result.chat.project_id || null;
       setStatus(elements.connectionStatus, result.status || "");
-      const pending = result.pending_approval || result.pending_action;
+      const pending = result.pending_subagent_approval?.action
+        || result.pending_approval
+        || result.pending_action;
       if (pending) {
         showPendingAction(pending, isNearMessagesBottom());
         return;
@@ -5151,10 +5208,18 @@ async function respondToCommand(approved) {
   setBusy(true);
   setStatus(elements.connectionStatus, approved ? "Running action..." : "Cancelling action...");
   try {
-    await api("/api/approve", {
-      chat_id: activeChatId,
-      decision: approved ? "approve" : "cancel",
-    });
+    if (pendingSubagentApprovalId) {
+      await api("/api/subagents", {
+        subagent_id: pendingSubagentApprovalId,
+        operation: approved ? "approve" : "reject",
+      });
+      pendingSubagentApprovalId = null;
+    } else {
+      await api("/api/approve", {
+        chat_id: activeChatId,
+        decision: approved ? "approve" : "cancel",
+      });
+    }
     if (!stopRequested) void pollSession(activeChatId);
   } catch (error) {
     if (stopRequested) return;

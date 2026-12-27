@@ -212,7 +212,7 @@ def _spawn_subagent(
                 record["action"] = deepcopy(reply["action"])
                 record["finished_at"] = datetime.now().isoformat()
                 record["nudge_sent"] = True
-            if not cancellation.event.is_set():
+            if not cancellation.event.is_set() and record["status"] != "blocked":
                 loa_question = (
                     "A subagent just finished. Review its task and final answer, "
                     "state briefly whether it appears complete, and add only the "
