@@ -569,6 +569,32 @@ class ShellSessionManager:
                 "last_exit_code": session.last_exit_code,
             }
 
+    def send_input(self, session_name: str = "default", input_text: str = "") -> dict[str, object]:
+        """Write input to a persistent shell and return its current status."""
+        name = self._validate_name(session_name)
+        if not isinstance(input_text, str):
+            raise ValueError("Shell input must be text.")
+        if "\x00" in input_text:
+            raise ValueError("Shell input cannot contain null bytes.")
+        self._prune_idle_sessions()
+        with self._lock:
+            session = self._sessions.get(name)
+        if session is None or session.closed:
+            raise ValueError(f"Shell session {name} is not active.")
+        with session.lock:
+            if session.closed or session.terminating or session.process.poll() is not None:
+                raise ValueError(f"Shell session {name} is not active.")
+            if session.process.stdin is None:
+                raise RuntimeError(f"Shell session {name} input stream is unavailable.")
+            payload = input_text if input_text.endswith("\n") else input_text + "\n"
+            try:
+                session.process.stdin.write(payload.encode("utf-8"))
+                session.process.stdin.flush()
+                session.last_activity = time.monotonic()
+            except (BrokenPipeError, OSError) as error:
+                raise RuntimeError(f"Could not send input to shell session {name}: {error}") from error
+        return self._snapshot(session)
+
     def interrupt(self, session_name: str = "default") -> dict[str, object]:
         self._prune_idle_sessions()
         name = self._validate_name(session_name)
@@ -717,6 +743,10 @@ def inspect_shell_session(
     action: str = "status", session_name: str = "default"
 ) -> dict[str, object] | list[dict[str, object]]:
     return shell_sessions.inspect(session_name, action)
+
+
+def send_shell_input(session_name: str = "default", input_text: str = "") -> dict[str, object]:
+    return shell_sessions.send_input(session_name, input_text)
 
 
 def interrupt_shell_session(session_name: str = "default") -> dict[str, object]:

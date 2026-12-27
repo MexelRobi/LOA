@@ -149,6 +149,8 @@ def _check_cancellation(cancellation: AgentCancellation | None) -> None:
 SUPPORTED_TOOL_NAMES = {
     "propose_shell_command",
     "inspect_shell_session",
+    "send_shell_input",
+    "interrupt_shell_session",
     "web_search",
     "fetch_url",
     "run_applescript",
@@ -196,16 +198,6 @@ UNEXECUTED_TOOL_INTENTION_PATTERN = re.compile(
     r"i['’]m\s+(?:reading|checking|searching|looking))\b",
     flags=re.IGNORECASE,
 )
-READ_FILE_ACTION_PATTERN = re.compile(
-    r"\b(?:read|show|display|view|open|content|contents)\b",
-    flags=re.IGNORECASE,
-)
-READ_FILE_TARGET_PATTERN = re.compile(
-    r"\b(?:file|filename|document|todo|readme)\b"
-    r"|(?<![\w])\.[A-Za-z0-9][A-Za-z0-9._-]*"
-    r"|\b[A-Za-z0-9_-]+\.[A-Za-z0-9]{1,10}\b",
-    flags=re.IGNORECASE,
-)
 INVALID_PLACEHOLDER_PATH_ERROR = (
     "Error: Invalid placeholder path. Use the exact real directory/file path "
     "returned by list_directory."
@@ -218,6 +210,8 @@ TOOL_FALLBACK_INSTRUCTION = (
     "Native tool calling is unavailable. For read-only lookups, emit one raw JSON "
     "request to list_directory, read_file, web_search, fetch_url, recall_past_chat, "
     "recall_brain, list_brain, inspect_shell_session, or cron_job with operation=list; "
+    "use send_shell_input for running interactive shell input and "
+    "interrupt_shell_session to stop an active foreground command; "
     "LOA returns the result, then continue. Use load_skill for a relevant enabled "
     "Markdown skill by exact catalog name; use generate_image with prompt and optional "
     "size/quality when available. Memory requests use remember_brain(content) or "
@@ -324,6 +318,43 @@ TOOLS = [
                         "type": "string",
                         "enum": ["status", "read", "list"],
                     },
+                    "shell_session": {
+                        "type": "string",
+                        "description": "Session name; defaults to default.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_shell_input",
+            "description": "Send text input, followed by Enter, to a running persistent shell session.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "shell_session": {
+                        "type": "string",
+                        "description": "Session name; defaults to default.",
+                    },
+                    "input": {
+                        "type": "string",
+                        "description": "Text to send to the running shell or interactive command.",
+                    },
+                },
+                "required": ["input"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "interrupt_shell_session",
+            "description": "Interrupt the active foreground command in a persistent shell session without closing the session.",
+            "parameters": {
+                "type": "object",
+                "properties": {
                     "shell_session": {
                         "type": "string",
                         "description": "Session name; defaults to default.",
@@ -769,21 +800,6 @@ def _is_empty_or_brace_only_response(content: str) -> bool:
         payload = fenced_json.group(1).strip()
     return not payload or all(
         character.isspace() or character in "{}" for character in payload
-    )
-
-
-def _user_requested_file_read(messages: list[ChatMessage]) -> bool:
-    user_message = next(
-        (
-            str(message.get("content") or "")
-            for message in reversed(messages)
-            if message.get("role") == "user"
-        ),
-        "",
-    )
-    return (
-        READ_FILE_ACTION_PATTERN.search(user_message) is not None
-        and READ_FILE_TARGET_PATTERN.search(user_message) is not None
     )
 
 
@@ -2430,6 +2446,8 @@ def _compact_tools(
     descriptions = {
         "propose_shell_command": "Propose zsh command; persistent session retains cwd/env.",
         "inspect_shell_session": "Read status/output or list sessions, even exited; read-only. Name defaults to default.",
+        "send_shell_input": "Send text plus Enter to a running shell session.",
+        "interrupt_shell_session": "Interrupt the active foreground command; keep the shell session.",
         "web_search": "Search DuckDuckGo.",
         "fetch_url": "Fetch public HTTP(S) text, up to 3,000 chars.",
         "run_applescript": "Propose AppleScript; approval required.",
@@ -2463,6 +2481,8 @@ def _compact_tools(
         "recall_brain": {"query"},
         "remember_brain": {"content", "category"},
         "inspect_shell_session": {"shell_session"},
+        "send_shell_input": {"shell_session"},
+        "interrupt_shell_session": {"shell_session"},
     }
     for tool in compact:
         for key in ("title", "examples", "example", "$comment"):
@@ -2526,7 +2546,6 @@ def runtime_tool_catalog(names_only: bool = False) -> str:
         description = function.get("description")
         if (
             isinstance(name, str)
-            and name not in MCP_TOOL_NAMES
             and isinstance(description, str)
         ):
             catalog.append(f"- {name}:" if names_only else f"- {name}: {description}")
@@ -3084,9 +3103,6 @@ def get_assistant_reply(
     compact_history = not scheduled
     intention_nudge_sent = False
     intention_nudge_pending = False
-    read_file_called = False
-    read_file_nudge_sent = False
-    read_file_nudge_pending = False
     latest_user = next(
         (i for i in range(len(history) - 1, -1, -1)
          if _is_task_user_message(history[i])),
@@ -3144,18 +3160,6 @@ def get_assistant_reply(
                 },
             ]
             intention_nudge_pending = False
-        elif read_file_nudge_pending:
-            request_history = [
-                *request_history,
-                {
-                    "role": "user",
-                    "content": (
-                        "You have not called read_file yet. Call read_file on the "
-                        "target file now instead of guessing its contents."
-                    ),
-                },
-            ]
-            read_file_nudge_pending = False
         try:
             message, tools_enabled = _request_assistant_message(
                 config,
@@ -3244,16 +3248,6 @@ def get_assistant_reply(
             )
             if command is None:
                 if (
-                    not read_file_called
-                    and not read_file_nudge_sent
-                    and _user_requested_file_read(_active_task_history(messages))
-                ):
-                    if content or thinking:
-                        history.append({"role": "assistant", "content": content, "ui": {"usage": usage, "thinking": thinking}})
-                    read_file_nudge_sent = True
-                    read_file_nudge_pending = True
-                    continue
-                if (
                     step == 0
                     and not intention_nudge_sent
                     and UNEXECUTED_TOOL_INTENTION_PATTERN.search(content)
@@ -3298,28 +3292,6 @@ def get_assistant_reply(
                 }
             ]
 
-        if (
-            tool_calls
-            and not read_file_called
-            and not read_file_nudge_sent
-            and (scheduled or step < MAX_TOOL_ITERATIONS)
-            and _user_requested_file_read(_active_task_history(messages))
-            and not any(
-                _field(_field(call, "function"), "name") == "read_file"
-                for call in tool_calls
-            )
-            and any(
-                _field(_field(call, "function"), "name")
-                in {"propose_shell_command", "run_applescript", "edit_or_write_file"}
-                for call in tool_calls
-            )
-        ):
-            if content or thinking:
-                history.append({"role": "assistant", "content": content, "ui": {"usage": usage, "thinking": thinking}})
-            read_file_nudge_sent = True
-            read_file_nudge_pending = True
-            continue
-
         if not scheduled and step >= MAX_TOOL_ITERATIONS:
             _check_cancellation(cancellation)
             if content or thinking:
@@ -3342,8 +3314,6 @@ def get_assistant_reply(
         normalized_calls: list[ChatMessage] = []
         for call in tool_calls:
             name, arguments = _tool_function(call)
-            if name == "read_file":
-                read_file_called = True
             normalized_call: ChatMessage = {
                 "function": {"name": name, "arguments": arguments}
             }
@@ -3542,6 +3512,55 @@ def get_assistant_reply(
                         name,
                         arguments,
                         "Inspected shell sessions",
+                        result,
+                    )
+                elif name == "send_shell_input":
+                    from loa_shell import send_shell_input
+
+                    session_name = arguments.get("shell_session", "default")
+                    input_text = arguments.get("input")
+                    if not isinstance(session_name, str):
+                        result = "Error: Shell session name must be text."
+                    elif not isinstance(input_text, str):
+                        result = "Error: Shell input must be text."
+                    else:
+                        try:
+                            result = json.dumps(
+                                send_shell_input(session_name, input_text),
+                                ensure_ascii=False,
+                                indent=2,
+                            )
+                        except (OSError, RuntimeError, ValueError) as error:
+                            result = f"Error: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        f"Sent input to shell session: {session_name}",
+                        result,
+                    )
+                elif name == "interrupt_shell_session":
+                    from loa_shell import interrupt_shell_session
+
+                    session_name = arguments.get("shell_session", "default")
+                    if not isinstance(session_name, str):
+                        result = "Error: Shell session name must be text."
+                    else:
+                        try:
+                            result = json.dumps(
+                                interrupt_shell_session(session_name),
+                                ensure_ascii=False,
+                                indent=2,
+                            )
+                        except (OSError, RuntimeError, ValueError) as error:
+                            result = f"Error: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        f"Interrupted shell session: {session_name}",
                         result,
                     )
                 elif name == "web_search":
@@ -5099,6 +5118,31 @@ def _execute_approved_read_tool(
             raise ValueError("Shell session name must be text.")
         return json.dumps(
             inspect_shell_session(operation, session_name),
+            ensure_ascii=False,
+            indent=2,
+        )
+    if name == "send_shell_input":
+        from loa_shell import send_shell_input
+
+        session_name = arguments.get("shell_session", "default")
+        input_text = arguments.get("input")
+        if not isinstance(session_name, str):
+            raise ValueError("Shell session name must be text.")
+        if not isinstance(input_text, str):
+            raise ValueError("Shell input must be text.")
+        return json.dumps(
+            send_shell_input(session_name, input_text),
+            ensure_ascii=False,
+            indent=2,
+        )
+    if name == "interrupt_shell_session":
+        from loa_shell import interrupt_shell_session
+
+        session_name = arguments.get("shell_session", "default")
+        if not isinstance(session_name, str):
+            raise ValueError("Shell session name must be text.")
+        return json.dumps(
+            interrupt_shell_session(session_name),
             ensure_ascii=False,
             indent=2,
         )

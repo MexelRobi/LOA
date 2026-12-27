@@ -97,6 +97,14 @@ class ShellSessionTests(unittest.TestCase):
         self.assertEqual(follow_up["status"], "completed")
         self.assertIn("alive", follow_up["output"])
 
+    def test_send_input_reaches_running_interactive_command(self):
+        result = self.manager.run("sleep 30", "interactive", 0.1)
+        self.assertEqual(result["status"], "running")
+
+        sent = self.manager.send_input("interactive", "hello")
+        self.assertIn("running", (sent["status"], sent["running"]))
+        self.assertTrue(self.manager.interrupt("interactive")["running"])
+
     def test_steer_interrupts_only_matching_foreground_command_and_skips_rest(self):
         with tempfile.TemporaryDirectory() as directory:
             target = os.path.join(directory, "old-plan")
