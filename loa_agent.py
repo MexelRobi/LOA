@@ -265,7 +265,7 @@ SUPPORTED_TOOL_NAMES = {
     "inspect_subagent",
     "list_subagents",
     "cancel_subagent",
-    "cancel_subagent",
+    "ask_loa",
     "propose_shell_command",
     "inspect_shell_session",
     "send_shell_input",
@@ -328,7 +328,7 @@ FENCED_TOOL_JSON_BLOCK = re.compile(
 TOOL_FALLBACK_INSTRUCTION = (
     "Native tool calling is unavailable. For read-only lookups, emit one raw JSON "
     "request to list_directory, read_file, web_search, fetch_url, spawn_subagent, "
-    "inspect_subagent, list_subagents, cancel_subagent, recall_past_chat, "
+    "inspect_subagent, list_subagents, cancel_subagent, ask_loa, recall_past_chat, "
     "recall_brain, list_brain, inspect_shell_session, or cron_job with operation=list; "
     "use send_shell_input for running interactive shell input and "
     "interrupt_shell_session to stop an active foreground command; "
@@ -387,6 +387,8 @@ READ_ONLY_BUILTIN_TOOLS = frozenset(
         "spawn_subagent",
         "inspect_subagent",
         "list_subagents",
+        "cancel_subagent",
+        "ask_loa",
         "web_search",
         "fetch_url",
         "read_file",
@@ -457,6 +459,26 @@ TOOLS = [
                 "type": "object",
                 "properties": {"subagent_id": {"type": "string"}},
                 "required": ["subagent_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ask_loa",
+            "description": (
+                "Ask the main LOA agent for guidance, a decision, missing context, "
+                "or another response; this tool waits for LOA's reply."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": "Specific question or request for the main LOA agent.",
+                    }
+                },
+                "required": ["question"],
             },
         },
     },
@@ -3706,6 +3728,43 @@ def get_assistant_reply(
                         name,
                         arguments,
                         "Canceled subagent",
+                        result,
+                    )
+                elif name == "ask_loa":
+                    question = arguments.get("question")
+                    if not isinstance(question, str) or not question.strip():
+                        result = "Error: question must be non-empty text."
+                    else:
+                        try:
+                            loa_reply = get_assistant_reply(
+                                config,
+                                [{"role": "user", "content": question.strip()}],
+                                active_chat_id=active_chat_id,
+                                cancellation=cancellation,
+                            )
+                            result = json.dumps(
+                                {
+                                    "text": loa_reply["text"],
+                                    "tasks": loa_reply["tasks"],
+                                    "pending_action": (
+                                        public_action(loa_reply["action"])
+                                        if loa_reply["action"] is not None
+                                        else None
+                                    ),
+                                },
+                                ensure_ascii=False,
+                                indent=2,
+                            )
+                        except AgentCancelled:
+                            result = "Error: LOA call was canceled."
+                        except Exception as error:
+                            result = f"Error: LOA could not answer: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        "Asked main LOA",
                         result,
                     )
                 elif name == "activate_mcp_tools":
