@@ -764,6 +764,16 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"profile": load_about_me()})
             elif path == "/api/cronjobs":
                 self._send_json({"jobs": list_cron_jobs()})
+            elif path == "/api/subagents":
+                from loa_agent import SUBAGENTS, SUBAGENTS_LOCK
+
+                with SUBAGENTS_LOCK:
+                    subagents = [
+                        {key: deepcopy(value) for key, value in record.items()
+                         if not key.startswith("_")}
+                        for record in SUBAGENTS.values()
+                    ]
+                self._send_json({"subagents": subagents})
             elif path == "/api/shell-sessions":
                 self._send_json({"sessions": shell_sessions.inspect(action="list")})
             elif path.startswith("/api/cronjobs/") and path.endswith("/history"):

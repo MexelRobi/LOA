@@ -207,6 +207,7 @@
           <button type="button" class="settings-tab" data-tab="projects">Projects</button>
           <button type="button" class="settings-tab" data-tab="brain">Brain / Memory</button>
           <button type="button" class="settings-tab" data-tab="cronjobs">Cronjobs</button>
+          <button type="button" class="settings-tab" data-tab="subagents">Subagents</button>
           <button type="button" class="settings-tab" data-tab="shell-sessions">Shell sessions</button>
           <button type="button" class="settings-tab" data-tab="skills">Skills</button>
           <button type="button" class="settings-tab" data-tab="mcp">MCP Servers</button>
@@ -420,6 +421,11 @@
           <button id="cron-cancel-edit" class="quiet-button" type="button" hidden>Cancel edit</button>
           <p id="cron-status" class="status" aria-live="polite"></p>
           <div id="cron-history" class="cron-history"></div>
+        </section>
+        <section class="settings-tab-panel" data-settings-panel="subagents" hidden>
+          <h3>Subagents</h3>
+          <p>Background agents, their final answers, and automatic LOA reviews.</p>
+          <div id="subagents-list" class="subagents-list"></div>
         </section>
         <section class="settings-tab-panel" data-settings-panel="shell-sessions" hidden>
           <h3>Shell sessions</h3>

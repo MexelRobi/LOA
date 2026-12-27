@@ -1602,6 +1602,28 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .projects-list,
 .saved-chats { display: grid; gap: 8px; margin: 8px 0; }
 .memory-list { max-height: 40vh; overflow: auto; }
+.subagents-list { max-height: 42vh; overflow: auto; }
+.subagent-card {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--control-bg);
+  overflow-wrap: anywhere;
+}
+.subagent-card-header { display: flex; align-items: center; gap: 8px; }
+.subagent-icon { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: var(--accent); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.subagent-status { margin-left: auto; padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: .68rem; }
+.subagent-status-completed { border-color: #5d8b69; color: #9ed4aa; }
+.subagent-status-running,
+.subagent-status-stopping { border-color: #6b7fa3; color: #b8d5ff; }
+.subagent-status-failed,
+.subagent-status-canceled,
+.subagent-status-blocked { border-color: #9a6060; color: #dba2a2; }
+.subagent-task { margin: 0; color: var(--muted); }
+.subagent-details pre { max-height: 220px; overflow: auto; margin: 8px 0 0; white-space: pre-wrap; }
 .brain-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 220px); gap: 8px; }
 .brain-controls input { min-width: 0; }
 .memory-list:has(.brain-row) { gap: 4px; }

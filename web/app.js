@@ -238,6 +238,7 @@ const elements = {
   brainEntryClose: document.querySelector("#brain-entry-close"),
   brainDialogClose: document.querySelector("#brain-dialog-close"),
   cronjobsList: document.querySelector("#cronjobs-list"),
+  subagentsList: document.querySelector("#subagents-list"),
   cronName: document.querySelector("#cron-name"),
   cronTriggerType: document.querySelector("#cron-trigger-type"),
   cronScheduleField: document.querySelector("#cron-schedule-field"),
@@ -439,6 +440,7 @@ const tabIcons = {
   projects: "M3 7h7l2 2h9v10H3zM3 7V5h7l2 2",
   brain: "M12 5a4 4 0 0 0-7 3 4 4 0 0 0 0 7 4 4 0 0 0 7 4 4 4 0 0 0 7-4 4 4 0 0 0 0-7 4 4 0 0 0-7-3v14",
   cronjobs: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l4 2",
+  subagents: "M8 3h8v4H8zM12 7v3M5 10h14v8H5zM8 13h.01M16 13h.01M8 18v3M16 18v3",
   "shell-sessions": "M4 5h16v14H4zM7 9l3 3-3 3M12 15h5",
   skills: "M12 3l2.5 5.5L20 9l-4 4 1 7-5-3-5 3 1-7-4-4 5.5-.5z",
   mcp: "M8 3v5M16 3v5M6 8h12v3a6 6 0 0 1-6 6v4",
@@ -1674,7 +1676,17 @@ function selectSettingsTab(name) {
   if (name === "patches") {
     void refreshPatches();
   }
+  if (name === "subagents") {
+    void refreshSubagents();
+  }
 }
+
+setInterval(() => {
+  const subagentsPanel = elements.settingsPanel?.querySelector('[data-settings-panel="subagents"]');
+  if (subagentsPanel && !subagentsPanel.hidden) {
+    void refreshSubagents();
+  }
+}, 3000);
 
 function syncSettingsTheme() {
   document.body.classList.toggle("theme-settings", !elements.settingsPanel.hidden);
@@ -2550,6 +2562,76 @@ function renderProjects(projects, preferredProjectId = null) {
   elements.projectUpdate.disabled = !elements.projectSelection.value;
   elements.projectDelete.disabled = !elements.projectSelection.value;
   renderSidebarProjects();
+}
+
+async function refreshSubagents() {
+  if (!elements.subagentsList) return;
+  try {
+    const report = await api("/api/subagents");
+    const subagents = Array.isArray(report.subagents) ? report.subagents : [];
+    elements.subagentsList.replaceChildren();
+    if (!subagents.length) {
+      const empty = document.createElement("p");
+      empty.className = "status";
+      empty.textContent = "No subagents.";
+      elements.subagentsList.append(empty);
+      return;
+    }
+    for (const subagent of subagents) {
+      const card = document.createElement("article");
+      card.className = "subagent-card";
+      const header = document.createElement("div");
+      header.className = "subagent-card-header";
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("aria-hidden", "true");
+      icon.classList.add("subagent-icon");
+      const iconPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      iconPath.setAttribute("d", tabIcons.subagents);
+      icon.append(iconPath);
+      const title = document.createElement("strong");
+      title.textContent = subagent.name || "Subagent";
+      const status = document.createElement("span");
+      status.className = `subagent-status subagent-status-${String(subagent.status || "unknown").replace(/[^a-z0-9_-]/gi, "-")}`;
+      status.textContent = subagent.status || "unknown";
+      header.append(icon, title, status);
+
+      const task = document.createElement("p");
+      task.className = "subagent-task";
+      task.textContent = subagent.task || "";
+      card.append(header, task);
+
+      if (subagent.result) {
+        const result = document.createElement("details");
+        result.className = "subagent-details";
+        const summary = document.createElement("summary");
+        summary.textContent = "Final answer";
+        const output = document.createElement("pre");
+        output.textContent = subagent.result;
+        result.append(summary, output);
+        card.append(result);
+      }
+      if (Array.isArray(subagent.loa_calls) && subagent.loa_calls.length) {
+        const calls = document.createElement("details");
+        calls.className = "subagent-details";
+        const summary = document.createElement("summary");
+        summary.textContent = `LOA calls (${subagent.loa_calls.length})`;
+        const output = document.createElement("pre");
+        output.textContent = subagent.loa_calls.map((call) =>
+          `Question:\n${call.question || ""}\n\nResult:\n${call.result || ""}`
+        ).join("\n\n---\n\n");
+        calls.append(summary, output);
+        card.append(calls);
+      }
+      elements.subagentsList.append(card);
+    }
+  } catch (error) {
+    elements.subagentsList.replaceChildren();
+    const empty = document.createElement("p");
+    empty.className = "status";
+    empty.textContent = `Could not load subagents: ${error.message}`;
+    elements.subagentsList.append(empty);
+  }
 }
 
 function renderCronJobs(jobs) {
