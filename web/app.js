@@ -5608,7 +5608,11 @@ loadApplication();
       const report = await api("/api/patches");
       const patches = Array.isArray(report.patches) ? report.patches : [];
       const instBeta = patches.find((p) => p.patch_id === "beta" && p.installed);
-      const hasBeta = report.overlay_active === true && report.patch_id === "beta";
+      const hasBeta = (
+        report.overlay_active === true
+        && report.patch_id === "beta"
+        && (report.state === "active" || report.state === "probation")
+      );
       const installedHashes = JSON.parse(localStorage.getItem("loa_installed_patch_sha") || "{}");
       if (instBeta?.archive_sha256 && !installedHashes.beta) {
         installedHashes.beta = instBeta.archive_sha256;

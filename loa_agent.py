@@ -146,7 +146,126 @@ class AgentCancellation:
 def _check_cancellation(cancellation: AgentCancellation | None) -> None:
     if cancellation is not None:
         cancellation.check()
+
+
+SUBAGENTS: dict[str, dict[str, Any]] = {}
+SUBAGENTS_LOCK = threading.RLock()
+
+
+def _spawn_subagent(
+    config: AssistantConfig,
+    arguments: dict[str, Any],
+    parent_history: list[ChatMessage],
+    active_chat_id: str | None,
+) -> dict[str, Any]:
+    system_prompt = arguments.get("system_prompt")
+    task = arguments.get("task")
+    if not isinstance(system_prompt, str) or not system_prompt.strip():
+        raise ValueError("system_prompt must be non-empty text.")
+    if not isinstance(task, str) or not task.strip():
+        raise ValueError("task must be non-empty text.")
+
+    name = arguments.get("name")
+    name = name.strip() if isinstance(name, str) and name.strip() else "Subagent"
+    model = arguments.get("model")
+    subagent_config = deepcopy(config)
+    if isinstance(model, str) and model.strip():
+        subagent_config["model"] = model.strip()
+
+    subagent_id = uuid.uuid4().hex
+    record: dict[str, Any] = {
+        "id": subagent_id,
+        "name": name,
+        "status": "running",
+        "task": task.strip(),
+        "system_prompt": system_prompt.strip(),
+        "result": None,
+        "history": [],
+        "error": None,
+        "started_at": datetime.now().isoformat(),
+        "finished_at": None,
+    }
+    cancellation = AgentCancellation()
+    record["_cancellation"] = cancellation
+    with SUBAGENTS_LOCK:
+        SUBAGENTS[subagent_id] = record
+
+    def run() -> None:
+        try:
+            reply = get_assistant_reply(
+                subagent_config,
+                [
+                    {"role": "system", "content": system_prompt.strip()},
+                    {"role": "user", "content": task.strip()},
+                ],
+                active_chat_id=active_chat_id,
+                cancellation=cancellation,
+                system_prompt=system_prompt.strip(),
+            )
+            with SUBAGENTS_LOCK:
+                record["status"] = "blocked" if reply["action"] is not None else "completed"
+                record["result"] = reply["text"]
+                record["history"] = deepcopy(reply["history"])
+                record["tasks"] = deepcopy(reply["tasks"])
+                record["action"] = deepcopy(reply["action"])
+                record["finished_at"] = datetime.now().isoformat()
+                record["nudge_sent"] = True
+            nudge = (
+                f"[Subagent {name} finished: {subagent_id}. "
+                f"Status: {record['status']}. "
+                f"Use inspect_subagent(subagent_id={subagent_id!r}) to review its full work.]"
+            )
+            parent_history.append({
+                "role": "user",
+                "content": nudge,
+                "ui": {"synthetic": True, "subagent_nudge": True},
+            })
+        except Exception as error:
+            with SUBAGENTS_LOCK:
+                record_cancellation = record.get("_cancellation")
+                canceled = (
+                    record["status"] == "stopping"
+                    or (
+                        isinstance(record_cancellation, AgentCancellation)
+                        and record_cancellation.event.is_set()
+                    )
+                )
+                record["status"] = "canceled" if canceled else "failed"
+                record["error"] = None if canceled else str(error)
+                record["finished_at"] = datetime.now().isoformat()
+                record["nudge_sent"] = True
+            if not canceled:
+                logging.getLogger(__name__).exception("Subagent operation failed.")
+            parent_history.append({
+                "role": "user",
+                "content": (
+                    f"[Subagent {name} "
+                    f"{'canceled' if record['status'] == 'canceled' else 'failed'}: "
+                    f"{subagent_id}. "
+                    f"Use inspect_subagent(subagent_id={subagent_id!r}) to review it.]"
+                ),
+                "ui": {"synthetic": True, "subagent_nudge": True},
+            })
+
+    thread = threading.Thread(
+        target=run,
+        name=f"loa-subagent-{subagent_id[:8]}",
+        daemon=True,
+    )
+    thread.start()
+    return {
+        "subagent_id": subagent_id,
+        "name": name,
+        "status": "running",
+        "started": True,
+        "waited": False,
+    }
 SUPPORTED_TOOL_NAMES = {
+    "spawn_subagent",
+    "inspect_subagent",
+    "list_subagents",
+    "cancel_subagent",
+    "cancel_subagent",
     "propose_shell_command",
     "inspect_shell_session",
     "send_shell_input",
@@ -208,7 +327,8 @@ FENCED_TOOL_JSON_BLOCK = re.compile(
 )
 TOOL_FALLBACK_INSTRUCTION = (
     "Native tool calling is unavailable. For read-only lookups, emit one raw JSON "
-    "request to list_directory, read_file, web_search, fetch_url, recall_past_chat, "
+    "request to list_directory, read_file, web_search, fetch_url, spawn_subagent, "
+    "inspect_subagent, list_subagents, cancel_subagent, recall_past_chat, "
     "recall_brain, list_brain, inspect_shell_session, or cron_job with operation=list; "
     "use send_shell_input for running interactive shell input and "
     "interrupt_shell_session to stop an active foreground command; "
@@ -264,6 +384,9 @@ UNTRUSTED_CONTROL_PATTERN = re.compile(
 )
 READ_ONLY_BUILTIN_TOOLS = frozenset(
     {
+        "spawn_subagent",
+        "inspect_subagent",
+        "list_subagents",
         "web_search",
         "fetch_url",
         "read_file",
@@ -275,6 +398,68 @@ READ_ONLY_BUILTIN_TOOLS = frozenset(
 )
 
 TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "spawn_subagent",
+            "description": (
+                "Start one independent background subagent and return immediately. "
+                "The subagent receives a custom system prompt and task, and LOA is "
+                "nudged invisibly when it finishes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Short display name."},
+                    "system_prompt": {
+                        "type": "string",
+                        "description": "Complete custom instructions for this subagent.",
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "Specific work the subagent must complete.",
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model name; defaults to the configured LOA model.",
+                    },
+                },
+                "required": ["system_prompt", "task"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_subagent",
+            "description": "Inspect one subagent, including status, final answer, and complete work history.",
+            "parameters": {
+                "type": "object",
+                "properties": {"subagent_id": {"type": "string"}},
+                "required": ["subagent_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_subagents",
+            "description": "List running and completed subagents.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_subagent",
+            "description": "Cancel a running subagent and stop its model/tool work.",
+            "parameters": {
+                "type": "object",
+                "properties": {"subagent_id": {"type": "string"}},
+                "required": ["subagent_id"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -1784,6 +1969,7 @@ def _request_assistant_message(
     compact_history: bool = True,
     on_thinking: Callable[[str], None] | None = None,
     brain_recall: str | None = None,
+    system_prompt: str | None = None,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
     include_mcp_descriptions = config.get("mcp_include_descriptions", False)
@@ -1824,11 +2010,15 @@ def _request_assistant_message(
         history = list(messages)
         system_message = {
             "role": "system",
-            "content": build_system_prompt(
-                active_chat_id,
-                config.get("skill_states", {}),
-                compact_tools=compact_tools,
-                mcp_servers=config.get("mcp_servers", []),
+            "content": (
+                system_prompt
+                if system_prompt is not None
+                else build_system_prompt(
+                    active_chat_id,
+                    config.get("skill_states", {}),
+                    compact_tools=compact_tools,
+                    mcp_servers=config.get("mcp_servers", []),
+                )
             ),
         }
         system_index = next(
@@ -3075,6 +3265,7 @@ def get_assistant_reply(
     *,
     scheduled: bool = False,
     on_thinking: Callable[[str], None] | None = None,
+    system_prompt: str | None = None,
 ) -> AssistantReply:
     """Answer with tool calls and return any command for approval."""
     configure_runtime_tools(config)
@@ -3174,6 +3365,7 @@ def get_assistant_reply(
                 compact_history=compact_history,
                 tools_override=_tools_for_mcp_servers(active_mcp_servers),
                 brain_recall=brain_recall,
+                system_prompt=system_prompt,
                 **({"scheduled": True} if scheduled else {}),
             )
         except Exception:
@@ -3427,7 +3619,96 @@ def get_assistant_reply(
                         }
                     )
                     continue
-                if name == "activate_mcp_tools":
+                if name == "spawn_subagent":
+                    try:
+                        result = json.dumps(
+                            _spawn_subagent(
+                                config,
+                                arguments,
+                                history,
+                                active_chat_id,
+                            ),
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    except (OSError, RuntimeError, ValueError) as error:
+                        result = f"Error: {error}"
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        "Started background subagent",
+                        result,
+                    )
+                elif name == "inspect_subagent":
+                    subagent_id = arguments.get("subagent_id")
+                    with SUBAGENTS_LOCK:
+                        source = SUBAGENTS.get(subagent_id) if isinstance(subagent_id, str) else None
+                        record = (
+                            {key: deepcopy(value) for key, value in source.items()
+                             if not key.startswith("_")}
+                            if source is not None
+                            else None
+                        )
+                    result = (
+                        json.dumps(record, ensure_ascii=False, indent=2)
+                        if record is not None
+                        else "Error: Unknown subagent id."
+                    )
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        "Inspected subagent",
+                        result,
+                    )
+                elif name == "list_subagents":
+                    with SUBAGENTS_LOCK:
+                        records = [
+                            {
+                                "id": record["id"],
+                                "name": record["name"],
+                                "status": record["status"],
+                                "task": record["task"],
+                                "started_at": record["started_at"],
+                                "finished_at": record["finished_at"],
+                            }
+                            for record in SUBAGENTS.values()
+                        ]
+                    result = json.dumps(records, ensure_ascii=False, indent=2)
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        "Listed subagents",
+                        result,
+                    )
+                elif name == "cancel_subagent":
+                    subagent_id = arguments.get("subagent_id")
+                    with SUBAGENTS_LOCK:
+                        record = SUBAGENTS.get(subagent_id) if isinstance(subagent_id, str) else None
+                        if record is None:
+                            result = "Error: Unknown subagent id."
+                        elif record["status"] not in {"running", "stopping"}:
+                            result = f"Subagent is already {record['status']}."
+                        else:
+                            record["status"] = "stopping"
+                            cancellation = record.get("_cancellation")
+                            if isinstance(cancellation, AgentCancellation):
+                                cancellation.cancel()
+                            result = "Cancel requested for subagent; it will stop and then report its final status."
+                    _append_readonly_task(
+                        history,
+                        tasks,
+                        name,
+                        arguments,
+                        "Canceled subagent",
+                        result,
+                    )
+                elif name == "activate_mcp_tools":
                     servers = arguments.get("servers")
                     if (
                         not isinstance(servers, list)
