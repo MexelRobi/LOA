@@ -150,6 +150,38 @@ def _check_cancellation(cancellation: AgentCancellation | None) -> None:
 
 SUBAGENTS: dict[str, dict[str, Any]] = {}
 SUBAGENTS_LOCK = threading.RLock()
+SUBAGENT_EVENTS: dict[str, list[dict[str, Any]]] = {}
+SUBAGENT_EVENTS_LOCK = threading.RLock()
+MAX_SUBAGENT_EVENTS_PER_CHAT = 100
+
+
+def _record_subagent_loa_event(
+    chat_id: str | None,
+    subagent_id: str,
+    subagent_name: str,
+    question: str,
+    answer: str,
+) -> None:
+    key = chat_id if isinstance(chat_id, str) and chat_id else "__active__"
+    event = {
+        "id": uuid.uuid4().hex,
+        "subagent_id": subagent_id,
+        "subagent_name": subagent_name,
+        "question": question,
+        "answer": answer,
+        "at": datetime.now().isoformat(),
+    }
+    with SUBAGENT_EVENTS_LOCK:
+        events = SUBAGENT_EVENTS.setdefault(key, [])
+        events.append(event)
+        if len(events) > MAX_SUBAGENT_EVENTS_PER_CHAT:
+            del events[:-MAX_SUBAGENT_EVENTS_PER_CHAT]
+
+
+def subagent_loa_events(chat_id: str | None) -> list[dict[str, Any]]:
+    key = chat_id if isinstance(chat_id, str) and chat_id else "__active__"
+    with SUBAGENT_EVENTS_LOCK:
+        return deepcopy(SUBAGENT_EVENTS.get(key, []))
 
 
 def _ask_main_loa(
@@ -3970,6 +4002,7 @@ def get_assistant_reply(
                         result = "Error: question must be non-empty text."
                     else:
                         parent_model = None
+                        subagent_name = "Subagent"
                         if subagent_id is not None:
                             with SUBAGENTS_LOCK:
                                 ask_record = SUBAGENTS.get(subagent_id)
@@ -3977,6 +4010,9 @@ def get_assistant_reply(
                                     stored = ask_record.get("parent_model")
                                     if isinstance(stored, str) and stored.strip():
                                         parent_model = stored.strip()
+                                    stored_name = ask_record.get("name")
+                                    if isinstance(stored_name, str) and stored_name.strip():
+                                        subagent_name = stored_name.strip()
                         try:
                             loa_reply_text = _ask_main_loa(
                                 config,
@@ -3984,6 +4020,13 @@ def get_assistant_reply(
                                 active_chat_id,
                                 cancellation,
                                 model=parent_model,
+                            )
+                            _record_subagent_loa_event(
+                                active_chat_id,
+                                str(subagent_id),
+                                subagent_name,
+                                question.strip(),
+                                loa_reply_text,
                             )
                             result = json.dumps(
                                 {

@@ -2967,6 +2967,25 @@ class ImageGenerationTests(unittest.TestCase):
 
 
 class SubagentResultTests(unittest.TestCase):
+    def test_subagent_loa_event_is_available_for_live_chat(self):
+        chat_id = "chat-live-subagent-test"
+        try:
+            loa_agent._record_subagent_loa_event(
+                chat_id,
+                "subagent-live",
+                "Ask Test",
+                "Ist LOA erreichbar?",
+                "Ja.",
+            )
+            events = loa_agent.subagent_loa_events(chat_id)
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["subagent_name"], "Ask Test")
+            self.assertEqual(events[0]["question"], "Ist LOA erreichbar?")
+            self.assertEqual(events[0]["answer"], "Ja.")
+        finally:
+            with loa_agent.SUBAGENT_EVENTS_LOCK:
+                loa_agent.SUBAGENT_EVENTS.pop(chat_id, None)
+
     def test_ask_main_loa_uses_one_direct_request(self):
         message = {"content": "Direct LOA answer."}
         client = Mock()

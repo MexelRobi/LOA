@@ -2177,6 +2177,44 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         else:
             transcript = []
             action = None
+        if chat_id:
+            try:
+                from loa_agent import subagent_loa_events
+
+                live_events = subagent_loa_events(chat_id)
+            except Exception:
+                live_events = []
+            published_event_ids = {
+                message.get("ui", {}).get("subagent_event_id")
+                for message in transcript
+                if isinstance(message.get("ui"), dict)
+            }
+            transcript = list(transcript)
+            for event in live_events:
+                event_id = event.get("id")
+                if event_id in published_event_ids:
+                    continue
+                subagent_name = str(event.get("subagent_name") or "Subagent")
+                transcript.append({
+                    "role": "user",
+                    "content": str(event.get("question") or ""),
+                    "ui": {
+                        "synthetic": True,
+                        "subagent_loa": True,
+                        "subagent_event_id": event_id,
+                        "subagent_name": subagent_name,
+                    },
+                })
+                transcript.append({
+                    "role": "assistant",
+                    "content": str(event.get("answer") or ""),
+                    "ui": {
+                        "synthetic": True,
+                        "subagent_loa": True,
+                        "subagent_event_id": event_id,
+                        "subagent_name": subagent_name,
+                    },
+                })
         operation = state.chat_operations.get(chat_id, {})
         steering_turns = operation.get("steering_turns", [])
         if operation_status["running"] and steering_turns:
