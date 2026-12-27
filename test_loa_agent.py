@@ -474,6 +474,9 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertIn("Never use shell, SQL, or echo commands to change Brain data.", prompt)
         for tool_name in (
             "propose_shell_command",
+            "inspect_shell_session",
+            "send_shell_input",
+            "interrupt_shell_session",
             "web_search",
             "run_applescript",
             "read_file",
@@ -490,7 +493,12 @@ class RuntimeContextTests(unittest.TestCase):
         ):
             with self.subTest(tool_name=tool_name):
                 self.assertIn(f"- {tool_name}:", prompt)
+        for tool_schema in loa_agent.BASE_TOOLS:
+            tool_name = tool_schema["function"]["name"]
+            with self.subTest(integrated_tool=tool_name):
+                self.assertIn(f"- {tool_name}:", prompt)
         self.assertNotIn("- remote_lookup:", prompt)
+        self.assertNotIn("You have not called read_file", prompt)
         self.assertIn("- test: Tools for test.", compact_prompt)
         self.assertIn("Use tools when they materially help", prompt)
         self.assertIn("Use skills, memories, and local-document tools only when relevant", prompt)
