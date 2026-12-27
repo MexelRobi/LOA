@@ -150,6 +150,16 @@ def _session_transcript(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     transcript: list[dict[str, Any]] = []
     request_usage: dict[str, Any] | None = None
     for message in messages:
+        ui = message.get("ui")
+        if (
+            isinstance(ui, dict)
+            and (
+                ui.get("subagent_nudge") is True
+                or ui.get("subagent_completion") is True
+                or ui.get("subagent_loa") is True
+            )
+        ):
+            continue
         role = message.get("role")
         if role in {"user", "assistant"}:
             ui = message.get("ui")
@@ -243,38 +253,7 @@ def _publish_subagent_loa_event(
     chat_id: str,
     event: dict[str, Any],
 ) -> None:
-    event_id = event.get("id")
-    if not event_id:
-        return
-    with state.lock:
-        if state.session is None or state.session.get("id") != chat_id:
-            return
-        if any(
-            isinstance(message.get("ui"), dict)
-            and message["ui"].get("subagent_event_id") == event_id
-            for message in state.messages
-        ):
-            return
-        subagent_name = str(event.get("subagent_name") or "Subagent")
-        ui = {
-            "synthetic": True,
-            "subagent_loa": True,
-            "subagent_event_id": event_id,
-            "subagent_name": subagent_name,
-        }
-        state.messages.append({
-            "role": "user",
-            "content": str(event.get("question") or ""),
-            "ui": ui,
-        })
-        state.messages.append({
-            "role": "assistant",
-            "content": str(event.get("answer") or ""),
-            "ui": ui,
-        })
-        state.transcript = _session_transcript(state.messages)
-        state.operation_status = f"{subagent_name} asked LOA"
-    _save_active_chat(state)
+    return
 
 
 def _save_active_chat(state: WebChatState, *, skip_if_unchanged: bool = False) -> None:
@@ -920,6 +899,41 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     config = deepcopy(self.server.state.config)
                 self._check_image_generation(payload, config)
                 return
+            subagent_message_match = re.fullmatch(
+                r"/api/subagents/([A-Fa-f0-9]{32})/(ask|reply)",
+                path,
+            )
+            if subagent_message_match is not None:
+                subagent_id = subagent_message_match.group(1)
+                operation = subagent_message_match.group(2)
+                if self._hidden_active_locked():
+                    self._send_json({"error": "Unlock hidden chats first."}, status=403)
+                    return
+                self.server.state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
+                if operation == "ask":
+                    question = payload.get("question")
+                    if not isinstance(question, str):
+                        raise ValueError("Subagent question must be text.")
+                    from loa_agent import ask_subagent_loa
+                    answer = ask_subagent_loa(
+                        self.server.state.config,
+                        subagent_id,
+                        question,
+                    )
+                    self._send_json({"ok": True, "answer": answer})
+                else:
+                    answer = payload.get("answer")
+                    if answer is None:
+                        answer = payload.get("message")
+                    if not isinstance(answer, str):
+                        raise ValueError("Subagent answer must be text.")
+                    question = payload.get("question")
+                    if not isinstance(question, str):
+                        question = ""
+                    from loa_agent import reply_to_subagent
+                    reply = reply_to_subagent(subagent_id, answer, question)
+                    self._send_json({"ok": True, "answer": reply})
+                return
             if path in {
                 "/api/settings", "/api/skills", "/api/mcp", "/api/chat", "/api/chat/compact",
                 "/api/command", "/api/approve", "/api/cronjobs", "/api/subagents",
@@ -930,21 +944,44 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 operation = payload.get("operation")
                 if not isinstance(subagent_id, str) or not subagent_id:
                     raise ValueError("Subagent ID is required.")
-                if operation not in {"approve", "reject"}:
-                    raise ValueError("Subagent operation must be approve or reject.")
+                if operation not in {"approve", "reject", "ask", "reply"}:
+                    raise ValueError("Subagent operation must be approve, reject, ask, or reply.")
                 if self._hidden_active_locked():
                     self._send_json({"error": "Unlock hidden chats first."}, status=403)
                     return
-                from loa_agent import resolve_subagent_approval
-
-                self._send_json({
-                    "ok": True,
-                    "subagent": resolve_subagent_approval(
-                        subagent_id,
-                        operation == "approve",
+                if operation in {"approve", "reject"}:
+                    from loa_agent import resolve_subagent_approval
+                    self._send_json({
+                        "ok": True,
+                        "subagent": resolve_subagent_approval(
+                            subagent_id,
+                            operation == "approve",
+                            self.server.state.config,
+                        ),
+                    })
+                elif operation == "ask":
+                    question = payload.get("question")
+                    if not isinstance(question, str):
+                        raise ValueError("Subagent question must be text.")
+                    from loa_agent import ask_subagent_loa
+                    answer = ask_subagent_loa(
                         self.server.state.config,
-                    ),
-                })
+                        subagent_id,
+                        question,
+                    )
+                    self._send_json({"ok": True, "answer": answer})
+                else:
+                    answer = payload.get("answer")
+                    if answer is None:
+                        answer = payload.get("message")
+                    if not isinstance(answer, str):
+                        raise ValueError("Subagent answer must be text.")
+                    question = payload.get("question")
+                    if not isinstance(question, str):
+                        question = ""
+                    from loa_agent import reply_to_subagent
+                    reply = reply_to_subagent(subagent_id, answer, question)
+                    self._send_json({"ok": True, "answer": reply})
                 return
             with self.server.state.request_lock():
                 if (self._hidden_active_locked()
@@ -2236,44 +2273,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         else:
             transcript = []
             action = None
-        if chat_id:
-            try:
-                from loa_agent import subagent_loa_events
 
-                live_events = subagent_loa_events(chat_id)
-            except Exception:
-                live_events = []
-            published_event_ids = {
-                message.get("ui", {}).get("subagent_event_id")
-                for message in transcript
-                if isinstance(message.get("ui"), dict)
-            }
             transcript = list(transcript)
-            for event in live_events:
-                event_id = event.get("id")
-                if event_id in published_event_ids:
-                    continue
-                subagent_name = str(event.get("subagent_name") or "Subagent")
-                transcript.append({
-                    "role": "user",
-                    "content": str(event.get("question") or ""),
-                    "ui": {
-                        "synthetic": True,
-                        "subagent_loa": True,
-                        "subagent_event_id": event_id,
-                        "subagent_name": subagent_name,
-                    },
-                })
-                transcript.append({
-                    "role": "assistant",
-                    "content": str(event.get("answer") or ""),
-                    "ui": {
-                        "synthetic": True,
-                        "subagent_loa": True,
-                        "subagent_event_id": event_id,
-                        "subagent_name": subagent_name,
-                    },
-                })
         operation = state.chat_operations.get(chat_id, {})
         steering_turns = operation.get("steering_turns", [])
         if operation_status["running"] and steering_turns:

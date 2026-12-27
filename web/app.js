@@ -995,8 +995,18 @@ function createToolIcon(category, running, failed) {
 }
 
 function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
+  if (
+    message.ui?.subagent_nudge === true
+    || message.ui?.subagent_completion === true
+    || message.ui?.subagent_loa === true
+  ) {
+    return;
+  }
   const item = document.createElement("article");
   item.className = `message ${message.role}${streaming ? " streaming" : ""}`;
+  if (message.ui?.subagent_loa === true) {
+    item.classList.add("subagent-loa");
+  }
   if (message.role === "assistant" && message.ui?.usage) {
     item.title = usageBreakdown(message.ui.usage);
   } else if (message.role === "tool" && message.ui?.request_usage) {
@@ -1051,11 +1061,17 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
     user: "You",
     assistant: elements.statusLine.textContent.split(" | ")[0] || "LOA",
   }[message.role];
+  const subagentName = message.ui?.subagent_name
+    ? `${message.ui.subagent_name} (Subagent)`
+    : "Subagent";
+  const visibleAuthor = message.ui?.subagent_loa === true && message.role === "user"
+    ? subagentName
+    : author;
   if (message.role === "assistant") {
     const codeTexts = [];
     const authorLabel = document.createElement("span");
     authorLabel.className = "message-author";
-    authorLabel.textContent = `${author}:`;
+    authorLabel.textContent = `${visibleAuthor}:`;
     const body = document.createElement("div");
     body.className = "markdown-body";
     body.innerHTML = renderMarkdown(message.content || "", codeTexts);
@@ -1080,7 +1096,7 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
       copyTexts.set(button, codeTexts[index]);
     });
   } else {
-    item.textContent = author ? `${author}: ${message.content}` : message.content;
+    item.textContent = visibleAuthor ? `${visibleAuthor}: ${message.content}` : message.content;
     if (message.role === "user" && Array.isArray(message.attachments) && message.attachments.length) {
       const attachments = document.createElement("div");
       attachments.className = "message-attachments";

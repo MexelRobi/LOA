@@ -50,7 +50,7 @@ class ManualChatCompactionTests(unittest.TestCase):
 
 
 class SubagentLiveEventTests(unittest.TestCase):
-    def test_subagent_loa_event_is_published_to_active_chat(self):
+    def test_subagent_loa_event_is_not_published_to_chat(self):
         state = loa_web.WebChatState(loa_web.default_config(), allow_all=False)
         chat = loa_storage.new_chat_session()
         chat["messages"] = [{"role": "system", "content": "System"}]
@@ -65,12 +65,25 @@ class SubagentLiveEventTests(unittest.TestCase):
         }
         with patch.object(loa_web, "save_chat_session"):
             loa_web._publish_subagent_loa_event(state, chat["id"], event)
-        self.assertEqual(state.messages[-2]["role"], "user")
-        self.assertEqual(state.messages[-2]["content"], "Testfrage")
-        self.assertEqual(state.messages[-1]["role"], "assistant")
-        self.assertEqual(state.messages[-1]["content"], "TESTBESTAETIGUNG")
-        self.assertTrue(
-            state.messages[-1]["ui"]["subagent_loa"]
+        self.assertEqual(state.messages, [{"role": "system", "content": "System"}])
+
+    def test_subagent_completion_nudge_is_not_in_chat_transcript(self):
+        messages = [
+            {"role": "user", "content": "Normal question"},
+            {
+                "role": "user",
+                "content": "[Subagent Worker finished: abc. Status: completed.]",
+                "ui": {"synthetic": True, "subagent_nudge": True},
+            },
+            {"role": "assistant", "content": "Normal answer"},
+        ]
+        transcript = loa_web._session_transcript(messages)
+        self.assertEqual(
+            transcript,
+            [
+                {"role": "user", "content": "Normal question"},
+                {"role": "assistant", "content": "Normal answer"},
+            ],
         )
 
 

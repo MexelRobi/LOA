@@ -235,6 +235,94 @@ def subagent_loa_events(chat_id: str | None) -> list[dict[str, Any]]:
         return deepcopy(SUBAGENT_EVENTS.get(key, []))
 
 
+def ask_subagent_loa(
+    config: AssistantConfig,
+    subagent_id: str,
+    question: str,
+) -> dict[str, Any]:
+    """Ask main LOA a question on behalf of a subagent and publish the exchange."""
+    question = question.strip()
+    if not question:
+        raise ValueError("Question must be non-empty text.")
+    with SUBAGENTS_LOCK:
+        record = SUBAGENTS.get(subagent_id)
+        if not isinstance(record, dict):
+            raise ValueError("Unknown subagent id.")
+        subagent_name = str(record.get("name") or "Subagent")
+        chat_id = record.get("chat_id") if isinstance(record.get("chat_id"), str) else None
+        parent_model = record.get("parent_model")
+    answer = _ask_main_loa(
+        config,
+        question,
+        chat_id,
+        None,
+        model=parent_model if isinstance(parent_model, str) else None,
+    )
+    result = {
+        "text": answer,
+        "tasks": [],
+        "pending_action": None,
+    }
+    with SUBAGENTS_LOCK:
+        record = SUBAGENTS.get(subagent_id)
+        if isinstance(record, dict):
+            record.setdefault("loa_calls", []).append({
+                "question": question,
+                "result": json.dumps(result, ensure_ascii=False),
+                "answer": answer,
+                "source": "api",
+                "at": datetime.now().isoformat(),
+            })
+    _record_subagent_loa_event(
+        chat_id,
+        subagent_id,
+        subagent_name,
+        question,
+        answer,
+    )
+    return result
+
+
+def reply_to_subagent(
+    subagent_id: str,
+    answer: str,
+    question: str = "",
+) -> dict[str, Any]:
+    """Record a manual LOA/API answer for a subagent without invoking the model."""
+    answer = answer.strip()
+    if not answer:
+        raise ValueError("Answer must be non-empty text.")
+    with SUBAGENTS_LOCK:
+        record = SUBAGENTS.get(subagent_id)
+        if not isinstance(record, dict):
+            raise ValueError("Unknown subagent id.")
+        subagent_name = str(record.get("name") or "Subagent")
+        chat_id = record.get("chat_id") if isinstance(record.get("chat_id"), str) else None
+        record.setdefault("loa_calls", []).append({
+            "question": question.strip(),
+            "result": json.dumps({
+                "text": answer,
+                "tasks": [],
+                "pending_action": None,
+            }, ensure_ascii=False),
+            "answer": answer,
+            "source": "manual",
+            "at": datetime.now().isoformat(),
+        })
+    _record_subagent_loa_event(
+        chat_id,
+        subagent_id,
+        subagent_name,
+        question.strip(),
+        answer,
+    )
+    return {
+        "text": answer,
+        "tasks": [],
+        "pending_action": None,
+    }
+
+
 def _ask_main_loa(
     config: AssistantConfig,
     question: str,

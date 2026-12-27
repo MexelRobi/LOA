@@ -3101,6 +3101,35 @@ class SubagentResultTests(unittest.TestCase):
         self.assertEqual(request.call_args.args[0]["model"], "main-loa")
         client.close.assert_called_once()
 
+    def test_manual_subagent_reply_is_recorded_and_published(self):
+        subagent_id = "subagent-api-reply"
+        chat_id = "chat-api-reply"
+        record = {
+            "id": subagent_id,
+            "name": "Worker",
+            "status": "running",
+            "chat_id": chat_id,
+            "loa_calls": [],
+        }
+        with loa_agent.SUBAGENTS_LOCK:
+            loa_agent.SUBAGENTS[subagent_id] = record
+        try:
+            reply = loa_agent.reply_to_subagent(
+                subagent_id,
+                "Use the existing API.",
+                "How should I implement it?",
+            )
+            self.assertEqual(reply["text"], "Use the existing API.")
+            self.assertEqual(record["loa_calls"][0]["answer"], "Use the existing API.")
+            events = loa_agent.subagent_loa_events(chat_id)
+            self.assertEqual(events[-1]["question"], "How should I implement it?")
+            self.assertEqual(events[-1]["answer"], "Use the existing API.")
+        finally:
+            with loa_agent.SUBAGENTS_LOCK:
+                loa_agent.SUBAGENTS.pop(subagent_id, None)
+            with loa_agent.SUBAGENT_EVENTS_LOCK:
+                loa_agent.SUBAGENT_EVENTS.pop(chat_id, None)
+
     def test_resolve_subagent_approval_resumes_after_approve(self):
         subagent_id = "subagent-resume"
         action = {
