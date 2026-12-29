@@ -289,6 +289,27 @@ def compact_chat_session(session: ChatSession, current_tokens: int | None = None
     return session["compaction"]
 
 
+def _real_data_directory() -> Path:
+    """Return the per-user directory that holds real LOA chats and settings."""
+    return Path.home() / "Library" / "Application Support" / "LOA"
+
+
+def _refuse_real_data_write(path: Path, action: str) -> None:
+    """Refuse writes into the real user data directory while tests are running."""
+    if "unittest" not in sys.modules:
+        return
+    try:
+        resolved = path.resolve()
+        protected = _real_data_directory().resolve()
+    except OSError:
+        return
+    if resolved == protected or protected in resolved.parents:
+        raise RuntimeError(
+            f"Refusing to {action} real LOA data at {path} during unittest. "
+            "Patch config_file_path to a temporary directory first."
+        )
+
+
 def save_chat_session(session: ChatSession) -> None:
     """Update local metadata and atomically persist a chat and its index entry."""
     if not _valid_chat_id(session.get("id")):
@@ -305,6 +326,7 @@ def save_chat_session(session: ChatSession) -> None:
     session["updated_at"] = now
     _update_chat_metadata(session)
     directory = chats_directory_path()
+    _refuse_real_data_write(directory, "write")
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         directory.chmod(0o700)
@@ -328,6 +350,7 @@ def rename_chat_session(chat_id: str, title: str) -> ChatSession:
 def delete_chat_session(chat_id: str) -> None:
     """Delete one named chat and remove it from the compact index."""
     path = _chat_file_path(chat_id)
+    _refuse_real_data_write(path, "delete")
     try:
         path.unlink(missing_ok=True)
         index = [entry for entry in _read_chat_index() if entry.get("id") != chat_id]
@@ -705,6 +728,7 @@ def _update_chat_index(session: ChatSession) -> None:
 
 def _write_chat_index(entries: list[dict[str, Any]]) -> None:
     path = chats_index_path()
+    _refuse_real_data_write(path, "write")
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         _atomic_write_json(path, entries)

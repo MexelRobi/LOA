@@ -362,5 +362,38 @@ class HiddenChatWebTests(HiddenChatTestCase):
             self.assertEqual(state.session["id"], chat_id)
 
 
+class ChatStorageTestIsolationTests(unittest.TestCase):
+    def test_chat_writes_outside_a_test_directory_are_refused(self):
+        session = loa_storage.new_chat_session()
+        real_chats = loa_storage.chats_directory_path()
+        self.assertIn("Library/Application Support/LOA", str(real_chats))
+        with self.assertRaisesRegex(RuntimeError, "Refusing to write real LOA data"):
+            loa_storage.save_chat_session(session)
+        self.assertFalse((real_chats / f"{session['id']}.json").exists())
+        with self.assertRaisesRegex(RuntimeError, "Refusing to write real LOA data"):
+            loa_storage._write_chat_index([])
+
+    def test_the_guard_does_not_apply_outside_tests(self):
+        real_path = Path.home() / "Library" / "Application Support" / "LOA" / "chats"
+        with patch.object(loa_storage.sys, "modules", {}):
+            loa_storage._refuse_real_data_write(real_path, "write")
+            loa_storage._refuse_real_data_write(real_path / "index.json", "write")
+
+    def test_patched_temporary_directories_are_allowed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            with patch.object(loa_storage, "config_file_path", return_value=path):
+                session = loa_storage.new_chat_session()
+                session["messages"] = [{"role": "user", "content": "Temp chat"}]
+                loa_storage.save_chat_session(session)
+                self.assertTrue(
+                    (Path(directory) / "chats" / f"{session['id']}.json").is_file()
+                )
+                self.assertEqual(
+                    loa_storage.load_chat_session(session["id"])["title"],
+                    "Temp chat.",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4099,6 +4099,15 @@ class WebSettingsTests(unittest.TestCase):
 
 class AutopilotWebTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        config_path = patch.object(
+            loa_storage,
+            "config_file_path",
+            return_value=Path(directory.name) / "config.json",
+        )
+        config_path.start()
+        self.addCleanup(config_path.stop)
         self.state = loa_web.WebChatState(loa_web.default_config())
 
     def test_worker_receives_autopilot_mode_and_completion_callback(self):
