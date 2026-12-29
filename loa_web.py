@@ -37,9 +37,11 @@ from loa_auth import MIN_PASSWORD_LENGTH, has_web_password, save_web_password, v
 from loa_agent import (
     AgentCancelled,
     AgentCancellation,
+    AutopilotSession,
     CANCELED_ACTION_RESPONSE,
     _truncate_model_tool_output,
     action_task,
+    autopilot_turn_limit,
     configure_runtime_tools,
     check_image_generation_readiness,
     execute_approved_action,
@@ -50,6 +52,7 @@ from loa_agent import (
     restore_pending_action,
     run_scheduled_prompt,
     sanitize_tool_content,
+    send_autopilot_notification,
     tool_output_security_metadata,
     wrap_untrusted_tool_output,
 )
@@ -77,11 +80,13 @@ from loa_shell import shell_sessions
 from loa_config import (
     AssistantConfig,
     build_system_prompt,
+    DEFAULT_MAX_AUTOPILOT_TURNS,
     DEFAULT_NAME,
     DEFAULT_OLLAMA_HOST,
     DEFAULT_PROMPT,
     default_config,
     default_ollama_host,
+    normalize_max_autopilot_turns,
     normalize_models,
     normalize_reasoning_effort,
 )
@@ -157,6 +162,7 @@ def _session_transcript(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 ui.get("subagent_nudge") is True
                 or ui.get("subagent_completion") is True
                 or ui.get("subagent_loa") is True
+                or ui.get("autopilot") is True
             )
         ):
             continue
@@ -350,6 +356,8 @@ class WebChatState:
         *,
         allow_all: bool | None = None,
         reasoning_effort: str | None = None,
+        operating_mode: str = "interactive",
+        autopilot_turns: int | None = None,
     ) -> None:
         self.config = {**(config or default_config()), "name": DEFAULT_NAME, "prompt": DEFAULT_PROMPT}
         self.allow_all = allow_all is True
@@ -360,6 +368,10 @@ class WebChatState:
             except Exception:
                 pass
         self.allow_all_before_autopilot: bool | None = None
+        self.operating_mode = operating_mode
+        self.autopilot_turns = 0 if autopilot_turns is None else autopilot_turns
+        self.autopilot_started_at: float | None = None
+        self.autopilot_steps: list[str] = []
         self.reasoning_effort = normalize_reasoning_effort(
             reasoning_effort
             if reasoning_effort is not None
@@ -685,6 +697,9 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "menu_icons": state.config.get("menu_icons", False),
                         "fenced_code_commands": state.config.get(
                             "fenced_code_commands", False
+                        ),
+                        "max_autopilot_turns": state.config.get(
+                            "max_autopilot_turns", DEFAULT_MAX_AUTOPILOT_TURNS
                         ),
                         "model_usage": state.config.get("model_usage", {}),
                         "skills": list_user_skills(state.config.get("skill_states", {})),
@@ -1394,6 +1409,14 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "fenced_code_commands",
                 state.config.get("fenced_code_commands", False),
             ),
+            "max_autopilot_turns": normalize_max_autopilot_turns(
+                payload.get(
+                    "max_autopilot_turns",
+                    state.config.get(
+                        "max_autopilot_turns", DEFAULT_MAX_AUTOPILOT_TURNS
+                    ),
+                )
+            ),
             "model_usage": payload.get("model_usage", state.config.get("model_usage", {})),
         }
         if (assistant_config["skill_states"] != state.config.get("skill_states", {})
@@ -1417,6 +1440,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     state.session["id"],
                     assistant_config["skill_states"],
                     mcp_servers=assistant_config["mcp_servers"],
+                    **({"autopilot": True}
+                       if state.session.get("operating_mode") == "autopilot" else {}),
                 ),
             }
             _save_active_chat(state)
@@ -1439,6 +1464,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 "mcp_lazy_loading": assistant_config["mcp_lazy_loading"],
                 "mcp_include_descriptions": assistant_config["mcp_include_descriptions"],
                 "fenced_code_commands": assistant_config["fenced_code_commands"],
+                "max_autopilot_turns": assistant_config["max_autopilot_turns"],
                 "image_gen": _public_image_gen_settings(assistant_config),
                 "mcp_status": state.mcp_status,
                 "skills": list_user_skills(assistant_config["skill_states"]),
@@ -2407,6 +2433,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             session["id"],
             state.config.get("skill_states", {}),
             mcp_servers=state.config.get("mcp_servers", []),
+            **({"autopilot": True}
+               if session.get("operating_mode") == "autopilot" else {}),
         )
         if state.messages and state.messages[0].get("role") == "system":
             state.messages[0]["content"] = system_prompt
@@ -2610,6 +2638,11 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             deepcopy(state.config),
             allow_all=state.allow_all,
             reasoning_effort=state.reasoning_effort,
+            operating_mode=(
+                state.session.get("operating_mode", "interactive")
+                if state.session is not None
+                else "interactive"
+            ),
         )
         worker_state.config["model"] = (
             state.session.get("model") or state.config["model"]
@@ -2907,6 +2940,17 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                     if first_message:
                         first_message = False
                         operation["active_action"] = None
+                        worker_state.autopilot_turns = 0
+                        worker_state.autopilot_started_at = (
+                            time.monotonic()
+                            if worker_state.operating_mode == "autopilot"
+                            else None
+                        )
+                        worker_state.operation_status = (
+                            "Autopilot working..."
+                            if worker_state.operating_mode == "autopilot"
+                            else "Thinking..."
+                        )
                         worker._run_message(cancellation)
                     else:
                         if next_action is None:
@@ -2953,10 +2997,16 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         _save_active_chat(worker_state)
                         if operation["result"] is not None:
                             operation["result"]["transcript"] = worker_state.transcript
+                    autopilot_budget_spent = (
+                        worker_state.operating_mode == "autopilot"
+                        and worker_state.autopilot_turns
+                        >= autopilot_turn_limit(worker_state.config)
+                    )
                     if (state.allow_all
                             and not cancellation.event.is_set()
                             and worker_state.pending_action is not None
-                            and operation["error"] is None):
+                            and operation["error"] is None
+                            and not autopilot_budget_spent):
                         next_action = worker_state.pending_action
                         operation["active_action"] = next_action
                         operation["active_action_id"] = uuid.uuid4().hex
@@ -3247,8 +3297,19 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         operation["resume_event"].set()
         self._send_json({"ok": True, "running": True, "paused": False})
 
+    def _autopilot_finished(self, session: AutopilotSession) -> None:
+        """Notify the user when a long Autopilot run finishes successfully."""
+        state = self.server.state
+        state.operation_status = "Autopilot finished."
+        try:
+            _save_active_chat(state)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not save the finished Autopilot chat.")
+        send_autopilot_notification(session)
+
     def _run_message(self, cancellation: AgentCancellation) -> None:
         state = self.server.state
+        autopilot = state.operating_mode == "autopilot"
         try:
             answer = get_assistant_reply(
                 state.config,
@@ -3260,6 +3321,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 **({"on_thinking": state.on_thinking} if state.on_thinking else {}),
                 on_history=state.on_history,
                 on_step_boundary=state.on_step_boundary,
+                **({"autopilot": True} if autopilot else {}),
+                **({"on_autopilot_done": self._autopilot_finished} if autopilot else {}),
             )
             cancellation.check()
         except AgentCancelled:

@@ -16,6 +16,7 @@ from typing import Any, TypedDict
 
 from loa_config import (
     AssistantConfig,
+    DEFAULT_MAX_AUTOPILOT_TURNS,
     DEFAULT_NAME,
     DEFAULT_IMAGE_GEN_CONFIG,
     DEFAULT_COREML_SD_MODEL,
@@ -24,6 +25,7 @@ from loa_config import (
     IMAGE_GEN_PROVIDERS,
     default_ollama_host,
     is_valid_image_size,
+    normalize_max_autopilot_turns,
     normalize_models,
     normalize_reasoning_effort,
     normalize_temperature,
@@ -769,6 +771,16 @@ def _migrate_legacy_compaction_threshold(
     return migrated
 
 
+def _normalized_autopilot_turns(value: object) -> int:
+    """Return the saved Autopilot turn limit, falling back to the default."""
+    if value is None:
+        return DEFAULT_MAX_AUTOPILOT_TURNS
+    try:
+        return normalize_max_autopilot_turns(value)
+    except ValueError:
+        return DEFAULT_MAX_AUTOPILOT_TURNS
+
+
 def load_config() -> AssistantConfig | None:
     """Load saved settings, returning None when the user has not set up LOA."""
     ensure_skills_directory()
@@ -831,6 +843,9 @@ def load_config() -> AssistantConfig | None:
         "skill_states": data.get("skill_states", {}),
         "menu_icons": data.get("menu_icons", False),
         "fenced_code_commands": data.get("fenced_code_commands", False),
+        "max_autopilot_turns": _normalized_autopilot_turns(
+            data.get("max_autopilot_turns")
+        ),
         "model_usage": model_usage,
     }
     _validate_extension_config(config)
@@ -848,6 +863,7 @@ def load_config() -> AssistantConfig | None:
         or "temperature" in data
         or "skill_states" not in data
         or "fenced_code_commands" not in data
+        or "max_autopilot_turns" not in data
         or "context_compaction_threshold_tokens" in data
         or data.get("name") != DEFAULT_NAME
         or data.get("prompt") != DEFAULT_PROMPT
@@ -886,6 +902,9 @@ def save_config(config: AssistantConfig) -> None:
         "skill_states": config.get("skill_states", {}),
         "menu_icons": config.get("menu_icons", False),
         "fenced_code_commands": config.get("fenced_code_commands", False),
+        "max_autopilot_turns": _normalized_autopilot_turns(
+            config.get("max_autopilot_turns")
+        ),
         "model_usage": _migrate_legacy_compaction_threshold(
             _migrate_legacy_temperature(
                 config.get("model_usage", {}),
@@ -937,6 +956,7 @@ def _validate_extension_config(config: AssistantConfig) -> None:
         raise ValueError("Menu icons must be a boolean.")
     if not isinstance(config.get("fenced_code_commands"), bool):
         raise ValueError("Fenced code commands must be a boolean.")
+    normalize_max_autopilot_turns(config.get("max_autopilot_turns"))
     if not isinstance(config.get("mcp_lazy_loading"), bool):
         raise ValueError("MCP lazy loading must be a boolean.")
     if not isinstance(config.get("mcp_include_descriptions"), bool):

@@ -4060,3 +4060,108 @@ class WebSettingsTests(unittest.TestCase):
                     handler._save_settings(payload)
         self.assertEqual(state.config["name"], loa_web.DEFAULT_NAME)
         self.assertEqual(state.config["prompt"], loa_web.DEFAULT_PROMPT)
+
+    def test_max_autopilot_turns_round_trips_and_rejects_invalid_values(self):
+        state = loa_web.WebChatState(loa_web.default_config())
+        handler = object.__new__(loa_web.LoaRequestHandler)
+        handler.server = SimpleNamespace(state=state)
+        handler._send_json = Mock()
+        self.assertEqual(state.config["max_autopilot_turns"], 100)
+        for value in (0, -5, 1001, True, 12.5, "50", None):
+            payload = deepcopy(state.config)
+            payload.pop("name")
+            payload.pop("prompt")
+            payload["max_autopilot_turns"] = value
+            with self.subTest(value=value), patch.object(loa_web, "save_config") as save:
+                with self.assertRaisesRegex(ValueError, "Max Autopilot turns"):
+                    handler._save_settings(payload)
+                save.assert_not_called()
+        payload = deepcopy(state.config)
+        payload.pop("name")
+        payload.pop("prompt")
+        payload["max_autopilot_turns"] = 250
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            with (
+                patch.object(loa_storage, "config_file_path", return_value=path),
+                patch.object(loa_storage, "ensure_skills_directory"),
+                patch.object(loa_web, "reload_skill_modules"),
+                patch.object(loa_web, "configure_runtime_tools", return_value=[]),
+                patch.object(loa_web, "list_user_skills", return_value=[]),
+            ):
+                handler._save_settings(payload)
+                self.assertEqual(loa_storage.load_config()["max_autopilot_turns"], 250)
+                self.assertEqual(
+                    handler._send_json.call_args.args[0]["max_autopilot_turns"], 250
+                )
+        self.assertEqual(state.config["max_autopilot_turns"], 250)
+
+
+class AutopilotWebTests(unittest.TestCase):
+    def setUp(self):
+        self.state = loa_web.WebChatState(loa_web.default_config())
+
+    def test_worker_receives_autopilot_mode_and_completion_callback(self):
+        session = loa_storage.new_chat_session()
+        session["operating_mode"] = "autopilot"
+        self.state.session = session
+        self.state.messages = [{"role": "user", "content": "Analyze"}]
+        worker_state = loa_web.WebChatState(
+            self.state.config,
+            operating_mode=session["operating_mode"],
+        )
+        worker_state.session = session
+        worker_state.messages = [{"role": "user", "content": "Analyze"}]
+        worker = object.__new__(loa_web.LoaRequestHandler)
+        worker.server = SimpleNamespace(state=worker_state)
+        worker._send_json = Mock()
+        worker._record_loop_break = Mock()
+        reply = {
+            "history": [{"role": "assistant", "content": "Done"}],
+            "text": "Done", "sources": [], "tasks": [], "action": None,
+            "command": None, "command_reason": None,
+        }
+        with patch.object(loa_web, "get_assistant_reply", return_value=reply) as request:
+            worker._run_message(loa_web.AgentCancellation())
+
+        kwargs = request.call_args.kwargs
+        self.assertTrue(kwargs["autopilot"])
+        self.assertEqual(kwargs["on_autopilot_done"], worker._autopilot_finished)
+
+    def test_interactive_worker_does_not_enable_autopilot(self):
+        worker_state = loa_web.WebChatState(self.state.config)
+        worker_state.session = loa_storage.new_chat_session()
+        worker_state.messages = [{"role": "user", "content": "Hello"}]
+        worker = object.__new__(loa_web.LoaRequestHandler)
+        worker.server = SimpleNamespace(state=worker_state)
+        worker._send_json = Mock()
+        reply = {
+            "history": [], "text": "Done", "sources": [], "tasks": [], "action": None,
+            "command": None, "command_reason": None,
+        }
+        with patch.object(loa_web, "get_assistant_reply", return_value=reply) as request:
+            worker._run_message(loa_web.AgentCancellation())
+        self.assertNotIn("autopilot", request.call_args.kwargs)
+        self.assertNotIn("on_autopilot_done", request.call_args.kwargs)
+
+    def test_finished_autopilot_run_sends_a_notification(self):
+        session = loa_agent.AutopilotSession("Goal", 100)
+        session.done = True
+        session.started_monotonic -= 61
+        worker = object.__new__(loa_web.LoaRequestHandler)
+        worker.server = SimpleNamespace(state=self.state)
+        with (
+            patch.object(loa_web, "_save_active_chat"),
+            patch.object(loa_web, "send_autopilot_notification") as notify,
+        ):
+            worker._autopilot_finished(session)
+        notify.assert_called_once_with(session)
+        self.assertEqual(self.state.operation_status, "Autopilot finished.")
+
+    def test_autopilot_system_prompt_includes_the_autonomous_rules(self):
+        prompt = loa_web.build_system_prompt(autopilot=True)
+        self.assertIn("fully autonomous Autopilot mode", prompt)
+        self.assertNotIn(
+            "fully autonomous Autopilot mode",
+            loa_web.build_system_prompt(),
+        )

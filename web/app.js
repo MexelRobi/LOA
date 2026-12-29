@@ -144,6 +144,7 @@ const elements = {
   mcpIncludeDescriptions: document.querySelector("#mcp-include-descriptions"),
   menuIcons: document.querySelector("#menu-icons"),
   fencedCodeCommands: document.getElementById("fenced-code-commands"),
+  maxAutopilotTurns: document.getElementById("max-autopilot-turns"),
   imageGenEnabled: document.querySelector("#image-gen-enabled"),
   imageGenProvider: document.querySelector("#image-gen-provider"),
   imageGenModel: document.querySelector("#image-gen-model"),
@@ -2003,6 +2004,7 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.mcpIncludeDescriptions.checked = config.mcp_include_descriptions === true;
   elements.menuIcons.checked = config.menu_icons === true;
   elements.fencedCodeCommands.checked = Boolean(config.fenced_code_commands);
+  elements.maxAutopilotTurns.value = String(config.max_autopilot_turns || 100);
   setAlwaysMenuIcons(elements.menuIcons.checked);
   elements.ollamaHost.placeholder = defaultOllamaHost;
   const imageGen = config.image_gen || {};
@@ -4835,6 +4837,7 @@ elements.settingsForm.addEventListener("submit", async (event) => {
       skill_states: skillStates,
       menu_icons: elements.menuIcons.checked,
       fenced_code_commands: elements.fencedCodeCommands.checked,
+      max_autopilot_turns: Number(elements.maxAutopilotTurns?.value || 100),
       model_usage: modelUsage,
       mcp_lazy_loading: elements.mcpLazyLoading.checked,
       mcp_include_descriptions: elements.mcpIncludeDescriptions.checked,

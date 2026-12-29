@@ -3261,5 +3261,283 @@ class BundledRunnerPathTests(unittest.TestCase):
             self.assertTrue(os.access(runner, os.X_OK))
 
 
+class AutopilotCompletionLoopTests(unittest.TestCase):
+    """Cover the autonomous Autopilot turn loop in get_assistant_reply."""
+
+    def config(self, **overrides):
+        config = loa_config.default_config()
+        config.update(overrides)
+        return config
+
+    def run_reply(self, request, messages=None, **kwargs):
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch("loa_agent._query_brain_subagent", return_value=None),
+        ):
+            return loa_agent.get_assistant_reply(
+                self.config(),
+                messages or [{"role": "user", "content": "Analyze the target binary"}],
+                **kwargs,
+            )
+
+    def test_interim_text_without_tools_continues_until_done(self):
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "Phase one finished."}, True),
+            ({"role": "assistant", "content": '{"status": "CONTINUE", "next_step": "Run strings."}'}, True),
+            ({"role": "assistant", "content": "Phase two finished."}, True),
+            ({"role": "assistant", "content": '{"status": "DONE"}'}, True),
+        ])
+        reply = self.run_reply(request, autopilot=True)
+
+        self.assertEqual(reply["text"], "Phase two finished.")
+        self.assertEqual(request.call_count, 4)
+        contents = [message["content"] for message in reply["history"]]
+        self.assertEqual(
+            contents.count(loa_agent.AUTOPILOT_CONTINUE_MESSAGE),
+            1,
+        )
+        continuation = next(
+            message for message in reply["history"]
+            if message.get("content") == loa_agent.AUTOPILOT_CONTINUE_MESSAGE
+        )
+        self.assertTrue(continuation["ui"]["autopilot"])
+        self.assertEqual(continuation["role"], "user")
+        # The completion check must be a compact, tool-free request.
+        check_call = request.call_args_list[1]
+        self.assertTrue(check_call.kwargs["plain_chat"])
+        self.assertFalse(check_call.kwargs["tools_enabled"])
+        self.assertEqual(len(check_call.args[1]), 1)
+        self.assertEqual(
+            check_call.kwargs["system_prompt"],
+            loa_agent.AUTOPILOT_COMPLETION_PROMPT,
+        )
+        self.assertTrue(request.call_args_list[0].kwargs["autopilot"])
+
+    def test_max_autopilot_turns_stops_an_endless_run(self):
+        def endless(_config, _messages, **_kwargs):
+            return {"role": "assistant", "content": "Still working."}, True
+
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "Still working."}, True),
+            ({"role": "assistant", "content": '{"status": "CONTINUE"}'}, True),
+            ({"role": "assistant", "content": "Still working."}, True),
+            ({"role": "assistant", "content": '{"status": "CONTINUE"}'}, True),
+            ({"role": "assistant", "content": "Still working."}, True),
+            ({"role": "assistant", "content": '{"status": "CONTINUE"}'}, True),
+            ({"role": "assistant", "content": "Still working."}, True),
+            ({"role": "assistant", "content": '{"status": "CONTINUE"}'}, True),
+        ])
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch("loa_agent._query_brain_subagent", return_value=None),
+        ):
+            reply = loa_agent.get_assistant_reply(
+                self.config(max_autopilot_turns=3),
+                [{"role": "user", "content": "Keep going forever"}],
+                autopilot=True,
+            )
+
+        self.assertIn("Autopilot limit of 3", reply["text"])
+        self.assertEqual(request.call_count, 6)
+        self.assertTrue(any(
+            call.kwargs.get("autopilot") is True for call in request.call_args_list
+        ))
+
+    def test_cancellation_interrupts_the_autopilot_loop_immediately(self):
+        cancellation = loa_agent.AgentCancellation()
+        calls = {"count": 0}
+
+        def request(*_args, **_kwargs):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                cancellation.cancel()
+                raise loa_agent.AgentCancelled()
+            return {"role": "assistant", "content": "Interim."}, True
+
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", side_effect=request),
+            patch("loa_agent._query_brain_subagent", return_value=None),
+        ):
+            with self.assertRaises(loa_agent.AgentCancelled):
+                loa_agent.get_assistant_reply(
+                    self.config(),
+                    [{"role": "user", "content": "Long analysis"}],
+                    cancellation=cancellation,
+                    autopilot=True,
+                )
+        self.assertEqual(calls["count"], 2)
+
+    def test_cancellation_before_completion_check_raises(self):
+        cancellation = loa_agent.AgentCancellation()
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "Interim."}, True),
+        ])
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch("loa_agent._query_brain_subagent", return_value=None),
+            patch.object(
+                loa_agent,
+                "_autopilot_check_completion",
+                side_effect=loa_agent.AgentCancelled(),
+            ),
+        ):
+            with self.assertRaises(loa_agent.AgentCancelled):
+                loa_agent.get_assistant_reply(
+                    self.config(),
+                    [{"role": "user", "content": "Long analysis"}],
+                    cancellation=cancellation,
+                    autopilot=True,
+                )
+
+    def test_non_autopilot_turn_still_returns_interim_text(self):
+        request = Mock(return_value=({"role": "assistant", "content": "Short answer."}, True))
+        reply = self.run_reply(request)
+        self.assertEqual(reply["text"], "Short answer.")
+        self.assertEqual(request.call_count, 1)
+        self.assertNotIn("autopilot", request.call_args.kwargs)
+
+    def test_failed_completion_check_keeps_working_instead_of_stopping(self):
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "Interim."}, True),
+            loa_agent.ollama.ResponseError("checker offline", 500),
+            ({"role": "assistant", "content": "Complete."}, True),
+            ({"role": "assistant", "content": '{"status": "DONE"}'}, True),
+        ])
+        reply = self.run_reply(request, autopilot=True)
+        self.assertEqual(reply["text"], "Complete.")
+
+    def test_autopilot_prompt_requests_uninterrupted_work(self):
+        prompt = loa_config.build_system_prompt(autopilot=True)
+        self.assertIn("fully autonomous Autopilot mode", prompt)
+        self.assertIn("Do NOT print interim progress reports", prompt)
+        self.assertNotIn(
+            "fully autonomous Autopilot mode",
+            loa_config.build_system_prompt(),
+        )
+
+    def test_scratchpad_compacts_older_rounds_but_keeps_recent_ones(self):
+        history = [{"role": "user", "content": "Goal"}]
+        for index in range(8):
+            history.append({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {
+                    "name": "read_file",
+                    "arguments": {"path": f"file-{index}.py"},
+                }}],
+            })
+            history.append({
+                "role": "tool",
+                "tool_name": "read_file",
+                "content": f"content-{index}",
+            })
+        session = loa_agent.AutopilotSession("Goal", 100)
+
+        loa_agent._autopilot_compact_history(history, session, keep_rounds=3)
+
+        remaining = [message.get("content") for message in history]
+        self.assertEqual(remaining[0], "Goal")
+        self.assertNotIn("content-0", remaining)
+        self.assertIn("content-7", remaining)
+        self.assertEqual(len(loa_agent._autopilot_round_ranges(history)), 3)
+        self.assertTrue(session.steps)
+        scratchpad = loa_agent._autopilot_scratchpad(history, session)
+        self.assertIn("Completed steps:", scratchpad)
+        self.assertLessEqual(len(scratchpad), loa_agent.AUTOPILOT_SCRATCHPAD_CHARS)
+        request = loa_agent._autopilot_prepare_request(history, session)
+        self.assertIn("Autopilot working memory", json.dumps(request))
+        self.assertLessEqual(len(request), loa_agent.AUTOPILOT_MIN_HISTORY_MESSAGES * 3)
+
+    def test_completion_check_parses_done_and_continue(self):
+        self.assertEqual(
+            loa_agent._parse_autopilot_status('{"status": "done"}'),
+            ("DONE", ""),
+        )
+        self.assertEqual(
+            loa_agent._parse_autopilot_status(
+                'Sure.\n{"status": "CONTINUE", "next_step": "Verify the report."}'
+            ),
+            ("CONTINUE", "Verify the report."),
+        )
+        self.assertEqual(loa_agent._parse_autopilot_status("CONTINUE"), ("CONTINUE", ""))
+        self.assertEqual(
+            loa_agent._parse_autopilot_status("unparsable"),
+            ("CONTINUE", ""),
+        )
+
+    def test_notification_only_fires_for_successful_long_runs(self):
+        session = loa_agent.AutopilotSession("Goal", 100)
+        runner = Mock()
+        self.assertFalse(
+            loa_agent.send_autopilot_notification(session, platform="darwin", runner=runner)
+        )
+        session.done = True
+        self.assertFalse(
+            loa_agent.send_autopilot_notification(session, platform="darwin", runner=runner)
+        )
+        session.started_monotonic -= 61
+        self.assertFalse(
+            loa_agent.send_autopilot_notification(session, platform="linux", runner=runner)
+        )
+        self.assertTrue(
+            loa_agent.send_autopilot_notification(session, platform="darwin", runner=runner)
+        )
+        command = runner.call_args.args[0]
+        self.assertEqual(command[0], "/usr/bin/osascript")
+        self.assertIn(
+            'display notification "Autopilot-Aufgabe abgeschlossen." with title "LOA"',
+            command[2],
+        )
+        runner.side_effect = OSError("no osascript")
+        self.assertFalse(
+            loa_agent.send_autopilot_notification(session, platform="darwin", runner=runner)
+        )
+
+    def test_autopilot_done_callback_is_invoked_once(self):
+        sessions = []
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "Complete."}, True),
+            ({"role": "assistant", "content": '{"status": "DONE"}'}, True),
+        ])
+        self.run_reply(request, autopilot=True, on_autopilot_done=sessions.append)
+        self.assertEqual(len(sessions), 1)
+        self.assertTrue(sessions[0].done)
+
+
+class AutopilotToolRoundTests(unittest.TestCase):
+    def test_tool_rounds_continue_without_a_completion_check(self):
+        call = {"function": {"name": "web_search", "arguments": {"query": "target"}}}
+        request = Mock(side_effect=[
+            ({"role": "assistant", "content": "", "tool_calls": [call]}, True),
+            ({"role": "assistant", "content": "Finished research."}, True),
+            ({"role": "assistant", "content": '{"status": "DONE"}'}, True),
+        ])
+        with (
+            patch("loa_agent.configure_runtime_tools"),
+            patch("loa_agent.ollama.Client", return_value=Mock()),
+            patch("loa_agent._request_assistant_message", request),
+            patch("loa_agent._query_brain_subagent", return_value=None),
+            patch("loa_agent.search_web", return_value=[]),
+        ):
+            reply = loa_agent.get_assistant_reply(
+                loa_config.default_config(),
+                [{"role": "user", "content": "Research the target"}],
+                autopilot=True,
+            )
+        self.assertEqual(reply["text"], "Finished research.")
+        self.assertEqual(request.call_count, 3)
+        second = request.call_args_list[1]
+        self.assertTrue(second.kwargs["autopilot"])
+        self.assertTrue(second.kwargs["tools_enabled"])
+
+
 if __name__ == "__main__":
     unittest.main()

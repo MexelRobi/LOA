@@ -7,8 +7,10 @@ The WebUI chat header shows reported chat tokens and the latest prompt's estimat
 LOA chats can use three operating modes from the composer menu:
 
 - **Interactive** asks for approval before state-changing actions.
-- **Autopilot** approves actions automatically for the active chat workflow.
+- **Autopilot** approves actions automatically for the active chat workflow and keeps working autonomously until the task is complete.
 - **Plan** creates an implementation plan without executing it, then offers **Interactive** or **Autopilot** as the execution mode.
+
+In **Autopilot**, a plain text reply does not end the turn while work remains. A fast completion check - the **Fast model**, or the active chat model when no fast model is set - compares the original goal, the run's working memory, and the latest message. If work is still open, LOA injects an internal continuation instruction and immediately starts the next iteration; it only reports back once the goal is verifiably complete. Long runs keep a compact working memory: settled tool rounds are folded into a short completed/open-step scratchpad, and model requests carry the current goal, that scratchpad, and only the most recent tool rounds. The **Autopilot iteration limit** in **Settings > General** caps autonomous iterations per chat message (default 100). Reaching it stops the run with a notice and preserves the working state so the task can be continued. **Stop** remains available at any time. When an Autopilot run takes longer than a minute and finishes successfully, LOA posts a native macOS notification if it is running on macOS.
 
 In **Settings > General**, maintain a **Saved models** list and choose the default for new chats. The chat header's model selector changes the model for the active chat; that choice is saved with the conversation, while chats without an override follow the current default. Existing settings with only one `model` are migrated automatically into a one-item saved list. Model IDs may refer to local or cloud models available through the configured Ollama host. The optional **Fast model** setting routes short steering responses to a saved model; leave it set to **Same as chat model** to use the active chat's selected model instead. Main chat turns and context usage continue to use the chat model.
 

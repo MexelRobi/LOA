@@ -274,6 +274,10 @@
             Execute fenced shell/AppleScript code blocks
           </label>
           <p>When disabled (the default), code blocks in replies are shown as text instead of proposed as commands.</p>
+          <label for="max-autopilot-turns">Autopilot iteration limit</label>
+          <input id="max-autopilot-turns" name="max_autopilot_turns" type="number"
+            min="1" max="1000" step="1" inputmode="numeric">
+          <p>Maximum autonomous steps per chat message in Autopilot mode before LOA pauses and keeps the working state for a manual continue. The default is 100.</p>
         </div>
         <section class="settings-tab-panel" data-settings-panel="about-me" hidden>
           <h3>About Me</h3>
