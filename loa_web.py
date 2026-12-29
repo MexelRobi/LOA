@@ -1993,8 +1993,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             if state.pending_action is not None:
                 raise WebChatConflictError("Resolve the pending action before changing modes.")
             operating_mode = payload.get("operating_mode")
-            if operating_mode not in {"interactive", "autopilot", "planning"}:
-                raise ValueError("Operating mode must be interactive, autopilot, or planning.")
+            if operating_mode not in {"interactive", "autopilot"}:
+                raise ValueError("Operating mode must be interactive or autopilot.")
             previous_mode = session.get("operating_mode", "interactive")
             if previous_mode == "autopilot" and operating_mode != "autopilot":
                 if state.allow_all_before_autopilot is not None:
@@ -2062,6 +2062,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 if project_id is not None:
                     get_project(project_id)
                 session["project_id"] = project_id
+            operating_mode = payload.get("operating_mode", "interactive")
+            if operating_mode not in {"interactive", "autopilot"}:
+                raise ValueError("Operating mode must be interactive or autopilot.")
+            session["operating_mode"] = operating_mode
             self._activate_chat(session)
         else:
             chat_id = payload.get("chat_id")
@@ -2164,6 +2168,8 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 ),
                 "model": snapshot["model"],
                 "models": state.config["models"],
+                "operating_mode": snapshot["operating_mode"],
+                "allow_all": snapshot["allow_all"],
                 "pending_action": (
                     public_action(state.pending_action)
                     if state.pending_action
@@ -3122,14 +3128,6 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
         text = text.strip()
         user_text = text
         saved_text = text
-        if state.session is not None and state.session.get("operating_mode") == "planning":
-            text = (
-                "Operating mode: planning. Do not execute actions or call state-changing tools. "
-                "First create a concise numbered implementation plan with goals, steps, risks, "
-                "and verification. End by stating that the user can choose Interactive or Autopilot "
-                "execution. User request:\n\n"
-                + text
-            )
         selected_skill_names = _selected_skill_names(payload)
         requested_attachments = payload.get("attachments", [])
         if not isinstance(requested_attachments, list) or len(requested_attachments) > MAX_CHAT_ATTACHMENTS:

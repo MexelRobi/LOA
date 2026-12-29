@@ -317,7 +317,7 @@ def save_chat_session(session: ChatSession) -> None:
     messages = session.get("messages")
     if not isinstance(messages, list):
         raise ValueError("Chat messages must be a list.")
-    if session.get("operating_mode") not in {"interactive", "autopilot", "planning"}:
+    if session.get("operating_mode") not in {"interactive", "autopilot"}:
         session["operating_mode"] = "interactive"
     session.setdefault("hidden", False)
     session.setdefault("archived", False)
@@ -601,10 +601,14 @@ def _load_chat_file(path: Path) -> ChatSession:
         or not isinstance(data.get("messages"), list)
     ):
         raise RuntimeError(f"Saved chat {path.stem} is invalid.")
+    operating_mode = data.get("operating_mode")
+    if operating_mode not in {"interactive", "autopilot"}:
+        operating_mode = "interactive"
     return {
         "id": data["id"],
         "project_id": data.get("project_id") if isinstance(data.get("project_id"), str) else None,
         "model": data.get("model") if isinstance(data.get("model"), str) else None,
+        "operating_mode": operating_mode,
         "title": str(data.get("title") or "New Chat"),
         "created_at": str(data.get("created_at") or ""),
         "updated_at": str(data.get("updated_at") or ""),

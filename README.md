@@ -4,11 +4,10 @@ LOA is a local assistant that uses Ollama for chat and DuckDuckGo for requested 
 
 The WebUI chat header shows reported chat tokens and the latest prompt's estimated context fill. Open the usage pill for chat, server-session, and lifetime totals; hover over an assistant message for its reported usage. The context indicator warns above 80%. Counts are cumulative across model requests, including repeated prompts, not unique context tokens. Completed requests are recorded in a private local `usage.sqlite3` database; a server session is the lifetime of the LOA process, and lifetime totals remain after chats are deleted. Earlier saved messages are included in their chat totals when possible, but are not retroactively included in session or lifetime totals. Missing provider counts or rates are shown as `N/A`, not zero. Canceled requests without final provider usage cannot be counted. Image generation costs are not included.
 
-LOA chats can use three operating modes from the composer menu:
+LOA chats can use two operating modes from the composer menu:
 
 - **Interactive** asks for approval before state-changing actions.
 - **Autopilot** approves actions automatically for the active chat workflow and keeps working autonomously until the task is complete.
-- **Plan** creates an implementation plan without executing it, then offers **Interactive** or **Autopilot** as the execution mode.
 
 In **Autopilot**, a plain text reply does not end the turn while work remains. A fast completion check - the **Fast model**, or the active chat model when no fast model is set - compares the original goal, the run's working memory, and the latest message. If work is still open, LOA injects an internal continuation instruction and immediately starts the next iteration; it only reports back once the goal is verifiably complete. Long runs keep a compact working memory: settled tool rounds are folded into a short completed/open-step scratchpad, and model requests carry the current goal, that scratchpad, and only the most recent tool rounds. The **Autopilot iteration limit** in **Settings > General** caps autonomous iterations per chat message (default 100). Reaching it stops the run with a notice and preserves the working state so the task can be continued. **Stop** remains available at any time. When an Autopilot run takes longer than a minute and finishes successfully, LOA posts a native macOS notification if it is running on macOS.
 

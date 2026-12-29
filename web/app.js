@@ -77,9 +77,6 @@ const elements = {
   composerMenuToggle: document.querySelector("#composer-menu-toggle"),
   composerMenu: document.querySelector("#composer-menu"),
   allowAllButton: document.querySelector("#allow-all-button"),
-  planControls: document.querySelector("#plan-controls"),
-  planInteractive: document.querySelector("#plan-interactive"),
-  planAutopilot: document.querySelector("#plan-autopilot"),
   reasoningEffortButton: document.querySelector("#reasoning-effort-button"),
   reasoningEffortOptions: document.querySelector("#reasoning-effort-options"),
   allowAllIndicator: document.querySelector("#allow-all-indicator"),
@@ -378,6 +375,7 @@ let selectedChatFiles = [];
 let editingProjectId = null;
 let editingCronJobId = null;
 let allowAll = false;
+let allowAllBeforeStartMode = null;
 let reasoningEffort = "default";
 let operatingMode = "interactive";
 let sessionPollGeneration = 0;
@@ -1523,7 +1521,7 @@ function updateAllowAll(enabled) {
 }
 
 function updateOperatingMode(mode) {
-  if (!["interactive", "autopilot", "planning"].includes(mode)) return;
+  if (!["interactive", "autopilot"].includes(mode)) return;
   operatingMode = mode;
   document.querySelectorAll("[data-operating-mode]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.operatingMode === mode));
@@ -1533,7 +1531,6 @@ function updateOperatingMode(mode) {
   elements.allowAllButton.title = locked
     ? "Allow All is locked while Autopilot is active"
     : "Automatically approve actions across the whole server";
-  elements.planControls.hidden = mode !== "planning";
 }
 
 function updateReasoningEffort(effort) {
@@ -1566,8 +1563,19 @@ document.addEventListener("click", (event) => {
 });
 document.querySelectorAll("[data-operating-mode]").forEach((button) => {
   button.addEventListener("click", async () => {
-    if (!activeChatId) return;
     const mode = button.dataset.operatingMode;
+    if (!activeChatId) {
+      if (mode === "autopilot") {
+        if (allowAllBeforeStartMode === null) allowAllBeforeStartMode = allowAll;
+        updateAllowAll(true);
+      } else if (allowAllBeforeStartMode !== null) {
+        updateAllowAll(allowAllBeforeStartMode);
+        allowAllBeforeStartMode = null;
+      }
+      updateOperatingMode(mode);
+      closeComposerMenu();
+      return;
+    }
     button.disabled = true;
     try {
       const result = await api("/api/chats", {
@@ -1585,25 +1593,6 @@ document.querySelectorAll("[data-operating-mode]").forEach((button) => {
     }
   });
 });
-
-async function executeFromPlan(mode) {
-  if (!activeChatId || chatBusy) return;
-  try {
-    await api("/api/chats", {
-      action: "set_mode",
-      chat_id: activeChatId,
-      operating_mode: mode,
-    });
-    updateOperatingMode(mode);
-    updateAllowAll(mode === "autopilot");
-    elements.messageInput.value = "Use the plan above and execute it now.";
-    elements.chatForm.requestSubmit();
-  } catch (error) {
-    setStatus(elements.connectionStatus, error.message);
-  }
-}
-elements.planInteractive.addEventListener("click", () => void executeFromPlan("interactive"));
-elements.planAutopilot.addEventListener("click", () => void executeFromPlan("autopilot"));
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !elements.composerMenu.hidden) {
@@ -2200,6 +2189,11 @@ async function showHome() {
   readOnlyChat = false;
   sessionPollGeneration += 1;
   activeChatId = null;
+  if (allowAllBeforeStartMode !== null) {
+    updateAllowAll(allowAllBeforeStartMode);
+    allowAllBeforeStartMode = null;
+  }
+  updateOperatingMode("interactive");
   closeModelMenu();
   setActiveChatModel(settingsDefaultModel);
   currentChatProjectId = null;
@@ -5041,7 +5035,9 @@ elements.chatForm.addEventListener("submit", async (event) => {
       showChatTranscript(await api("/api/chats", {
         action: "new",
         project_id: projectComposer ? activeWorkspaceProjectId : null,
+        operating_mode: operatingMode,
       }));
+      allowAllBeforeStartMode = null;
       selectedChatId = activeChatId;
     } catch (error) {
       setStatus(projectComposer ? elements.projectWorkspaceStatus : elements.homeStatus, error.message);

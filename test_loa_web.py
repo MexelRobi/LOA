@@ -1400,6 +1400,39 @@ class ProjectSpaceRoutesTests(unittest.TestCase):
             loa_web.get_active_project()["id"], default_project["project"]["id"]
         )
 
+    def test_new_chat_accepts_autopilot_and_rejects_planning(self):
+        with patch.object(loa_web.LoaRequestHandler, "_authorized", return_value=True):
+            payload = json.dumps({
+                "action": "new",
+                "operating_mode": "autopilot",
+            })
+            self.connection.request(
+                "POST", "/api/chats", payload,
+                {"Content-Type": "application/json"},
+            )
+            response = self.connection.getresponse()
+            status = response.status
+            result = json.loads(response.read())
+            self.assertEqual(status, 200)
+            self.assertEqual(result["operating_mode"], "autopilot")
+            self.assertTrue(result["allow_all"])
+            self.assertEqual(self.state.session["operating_mode"], "autopilot")
+            self.assertTrue(self.state.allow_all)
+
+            payload = json.dumps({
+                "action": "new",
+                "operating_mode": "planning",
+            })
+            self.connection.request(
+                "POST", "/api/chats", payload,
+                {"Content-Type": "application/json"},
+            )
+            response = self.connection.getresponse()
+            status = response.status
+            result = json.loads(response.read())
+            self.assertEqual(status, 400)
+            self.assertIn("interactive or autopilot", result["error"])
+
     def test_project_routes_create_activate_and_assign_to_chat(self):
         project_dir = Path(self.temp_dir.name) / "workspace"
         project_dir.mkdir()
