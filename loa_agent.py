@@ -885,7 +885,15 @@ TOOLS = [
                     "name": {"type": "string", "description": "Short display name."},
                     "system_prompt": {
                         "type": "string",
-                        "description": "Complete custom instructions for this subagent.",
+                        "description": (
+                            "Complete custom instructions for this subagent. Review "
+                            "About Me Preferences and distill relevant operational "
+                            "preferences into concise constraints. Do not copy them "
+                            "verbatim. Omit interaction preferences about how LOA "
+                            "should talk to, ask, respond to, or behave toward the "
+                            "user. Preserve applicable explicit prohibitions as "
+                            "direct subagent rules."
+                        ),
                     },
                     "task": {
                         "type": "string",
