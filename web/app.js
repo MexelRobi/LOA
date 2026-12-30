@@ -576,6 +576,22 @@ function renderInlineMarkdown(escapedText, tokens = []) {
       `<a href="${href}" target="_blank" rel="noopener">${renderInlineMarkdown(label, tokens)}</a>`,
     );
   });
+  html = html.replace(/(^|[\s(])((?:https?:\/\/)[^\s<]+)/gi, (_match, prefix, url) => {
+    let href = url;
+    let suffix = "";
+    while (/[\.,!?;:]$/.test(href)) {
+      suffix = href.slice(-1) + suffix;
+      href = href.slice(0, -1);
+    }
+    while (
+      href.endsWith(")")
+      && (href.match(/\(/g) || []).length < (href.match(/\)/g) || []).length
+    ) {
+      suffix = ")" + suffix;
+      href = href.slice(0, -1);
+    }
+    return `${prefix}<a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a>${suffix}`;
+  });
   html = html.replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_match, a, b) =>
     `<strong>${a || b}</strong>`,
   );

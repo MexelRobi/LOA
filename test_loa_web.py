@@ -27,6 +27,35 @@ import loa_storage
 import loa_usage
 
 
+class MarkdownLinkTests(unittest.TestCase):
+    def test_raw_urls_are_clickable_in_new_tabs(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const start = source.indexOf("function renderInlineMarkdown(");
+const end = source.indexOf("function isHorizontalRule(", start);
+const renderInlineMarkdown = new Function(
+  `${source.slice(start, end)}; return renderInlineMarkdown;`
+)();
+const html = renderInlineMarkdown(
+  "Visit https://example.com/docs?q=one&amp;x=two."
+);
+assert(html.includes('href="https://example.com/docs?q=one&amp;x=two"'));
+assert(html.includes('target="_blank"'));
+assert(html.includes('rel="noopener noreferrer"'));
+assert(html.endsWith("."));
+const linked = renderInlineMarkdown("[Example](https://example.com)");
+assert(linked.includes('href="https://example.com"'));
+assert(linked.includes('target="_blank"'));
+assert(linked.includes('rel="noopener"'));
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ManualChatCompactionTests(unittest.TestCase):
     def test_manual_compaction_targets_80_percent_and_archives_original(self):
         session = loa_storage.new_chat_session()
