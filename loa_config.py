@@ -141,6 +141,7 @@ def build_system_prompt(
     compact_tools: bool = False,
     mcp_servers: list[dict[str, Any]] | None = None,
     autopilot: bool = False,
+    include_about_me: bool = True,
 ) -> str:
     """Append dynamic runtime context after LOA's fixed base instructions."""
     from loa_storage import build_chat_catalog, chats_directory_path
@@ -188,7 +189,7 @@ def build_system_prompt(
     )
     from loa_brain import about_me_context, pinned_brain_entries
 
-    profile = about_me_context()
+    profile = about_me_context() if include_about_me else ""
     profile_context = (
         f"\n\nAbout Me:\n{profile}"
         if profile

@@ -89,6 +89,10 @@ AUTOPILOT_CONTINUE_MESSAGE = (
     "Do not wait for user input and do not repeat finished steps. Keep working until the "
     "whole goal is verifiably complete, then reply with the final result only."
 )
+SUBAGENT_FALLBACK_SYSTEM_PROMPT = (
+    "You are an independent LOA subagent. Use only this system prompt and the "
+    "task provided by the parent. Do not assume any global user preferences."
+)
 AUTOPILOT_COMPLETION_PROMPT = (
     "You are a strict completion checker for an autonomous agent run. You receive the "
     "original user goal, the agent's working memory, and its latest message. Decide "
@@ -278,6 +282,7 @@ def ask_subagent_loa(
         chat_id,
         None,
         model=parent_model if isinstance(parent_model, str) else None,
+        subagent_context=True,
     )
     result = {
         "text": answer,
@@ -351,6 +356,7 @@ def _ask_main_loa(
     cancellation: AgentCancellation | None,
     *,
     model: str | None = None,
+    subagent_context: bool = False,
 ) -> str:
     """Send one direct, tool-free request to the main LOA model."""
     ask_config = config
@@ -371,6 +377,7 @@ def _ask_main_loa(
             tools_override=[],
             scheduled=True,
             compact_history=False,
+            include_about_me=not subagent_context,
         )
     finally:
         client.close()
@@ -495,6 +502,10 @@ def _run_subagent_turn(
         record["_cancellation"] = cancellation
     try:
         history = [message.copy() for message in messages]
+        subagent_system_prompt = (
+            str(record.get("system_prompt") or "").strip()
+            or SUBAGENT_FALLBACK_SYSTEM_PROMPT
+        )
         while True:
             reply = get_assistant_reply(
                 config,
@@ -503,7 +514,7 @@ def _run_subagent_turn(
                     record["chat_id"] if isinstance(record.get("chat_id"), str) else None
                 ),
                 cancellation=cancellation,
-                system_prompt=str(record.get("system_prompt") or "") or None,
+                system_prompt=subagent_system_prompt,
                 subagent_id=str(record["id"]),
             )
             action = reply["action"]
@@ -2452,6 +2463,7 @@ def _request_assistant_message(
     brain_recall: str | None = None,
     system_prompt: str | None = None,
     autopilot: bool = False,
+    include_about_me: bool = True,
 ) -> tuple[object, bool]:
     """Request one response, retrying without tools for incompatible models."""
     include_mcp_descriptions = config.get("mcp_include_descriptions", False)
@@ -2501,6 +2513,7 @@ def _request_assistant_message(
                     compact_tools=compact_tools,
                     mcp_servers=config.get("mcp_servers", []),
                     **({"autopilot": True} if autopilot else {}),
+                    include_about_me=include_about_me,
                 )
             ),
         }
@@ -4625,6 +4638,7 @@ def get_assistant_reply(
                                 active_chat_id,
                                 cancellation,
                                 model=parent_model,
+                                subagent_context=True,
                             )
                             _record_subagent_loa_event(
                                 active_chat_id,

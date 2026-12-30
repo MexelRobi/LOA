@@ -3109,6 +3109,54 @@ class SubagentResultTests(unittest.TestCase):
         self.assertEqual(request.call_args.args[0]["model"], "main-loa")
         client.close.assert_called_once()
 
+    def test_ask_main_loa_subagent_context_excludes_about_me(self):
+        message = {"content": "Neutral answer."}
+        client = Mock()
+        with (
+            patch("loa_agent.ollama.Client", return_value=client),
+            patch("loa_agent._request_assistant_message", return_value=(message, False)) as request,
+        ):
+            answer = loa_agent._ask_main_loa(
+                loa_config.default_config(),
+                "What should I use?",
+                None,
+                None,
+                subagent_context=True,
+            )
+        self.assertEqual(answer, "Neutral answer.")
+        self.assertFalse(request.call_args.kwargs["include_about_me"])
+
+    def test_subagent_missing_system_prompt_uses_neutral_fallback(self):
+        record = {
+            "id": "subagent-neutral-fallback",
+            "name": "Worker",
+            "status": "running",
+            "task": "Run.",
+            "system_prompt": "",
+            "result": None,
+            "history": [],
+            "action": None,
+            "loa_calls": [],
+            "_cancellation": loa_agent.AgentCancellation(),
+            "_parent_history": [],
+        }
+        reply = {
+            "text": "Done.",
+            "history": [{"role": "assistant", "content": "Done."}],
+            "tasks": [],
+            "action": None,
+        }
+        with patch("loa_agent.get_assistant_reply", return_value=reply) as get_reply:
+            loa_agent._run_subagent_turn(
+                record,
+                loa_config.default_config(),
+                [{"role": "user", "content": "Run."}],
+            )
+        self.assertEqual(
+            get_reply.call_args.kwargs["system_prompt"],
+            loa_agent.SUBAGENT_FALLBACK_SYSTEM_PROMPT,
+        )
+
     def test_manual_subagent_reply_is_recorded_and_published(self):
         subagent_id = "subagent-api-reply"
         chat_id = "chat-api-reply"
