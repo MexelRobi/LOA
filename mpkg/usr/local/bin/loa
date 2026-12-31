@@ -3,4 +3,4 @@ echo "LOA binary was not downloaded yet. Please reinstall via mpkg."
 exit 1
 
 
-# Version: 3.1
+# Version: 3.2
