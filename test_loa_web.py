@@ -56,6 +56,30 @@ assert(linked.includes('rel="noopener"'));
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class TranscriptUiTests(unittest.TestCase):
+    def test_ui_transcript_limit_keeps_latest_100_and_show_all(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const source = fs.readFileSync("web/app.js", "utf8");
+const start = source.indexOf("function visibleTranscript(");
+const end = source.indexOf("\nfunction renderVisibleTranscript", start);
+const visibleTranscript = new Function(
+  "UI_MESSAGE_LIMIT",
+  `${source.slice(start, end)}; return visibleTranscript;`
+)(100);
+const transcript = Array.from({ length: 120 }, (_, index) => ({ index }));
+assert.equal(visibleTranscript(transcript, false).length, 100);
+assert.equal(visibleTranscript(transcript, false)[0].index, 20);
+assert.equal(visibleTranscript(transcript, true).length, 120);
+assert.equal(visibleTranscript(transcript, true)[0].index, 0);
+"""
+        result = subprocess.run(
+            ["node", "-e", script], cwd=Path(__file__).parent,
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ManualChatCompactionTests(unittest.TestCase):
     def test_manual_compaction_targets_80_percent_and_archives_original(self):
         session = loa_storage.new_chat_session()

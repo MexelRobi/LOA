@@ -381,6 +381,8 @@ let operatingMode = "interactive";
 let sessionPollGeneration = 0;
 let displayedTranscript = "";
 let displayedTranscriptStreaming = false;
+const UI_MESSAGE_LIMIT = 100;
+let showAllMessages = false;
 let approvalInFlight = false;
 let pendingSubagentApprovalId = null;
 let stopRequested = false;
@@ -1017,6 +1019,7 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
   ) {
     return;
   }
+
   const item = document.createElement("article");
   item.className = `message ${message.role}${streaming ? " streaming" : ""}`;
   if (message.ui?.subagent_loa === true) {
@@ -1142,6 +1145,43 @@ function appendMessage(message, { streaming = false, autoScroll = true } = {}) {
   }
 
   if (autoScroll) scrollMessages(false);
+}
+
+function visibleTranscript(transcript, showAll = showAllMessages) {
+  return showAll ? transcript : transcript.slice(-UI_MESSAGE_LIMIT);
+}
+
+function renderVisibleTranscript(transcript, streamingAssistant = false, autoScroll = false) {
+  elements.messages.replaceChildren();
+  if (!showAllMessages && transcript.length > UI_MESSAGE_LIMIT) {
+    const showMore = document.createElement("button");
+    showMore.type = "button";
+    showMore.className = "quiet-button show-more-messages";
+    showMore.textContent = "Show more";
+    showMore.addEventListener("click", () => {
+      showAllMessages = true;
+      let fullTranscript = [];
+      try {
+        fullTranscript = displayedTranscript ? JSON.parse(displayedTranscript) : [];
+      } catch {
+        fullTranscript = transcript;
+      }
+      renderVisibleTranscript(fullTranscript, displayedTranscriptStreaming, false);
+      elements.messages.scrollTop = 0;
+    });
+    elements.messages.append(showMore);
+  }
+  const visible = visibleTranscript(transcript);
+  visible.forEach((message, index) => {
+    appendMessage(message, {
+      streaming: Boolean(
+        streamingAssistant
+        && index === visible.length - 1
+        && message.role === "assistant"
+      ),
+      autoScroll,
+    });
+  });
 }
 
 function usageBreakdown(usage) {
@@ -3656,15 +3696,14 @@ function showChatTranscript(result) {
   elements.activeChatTitle.contentEditable = String(!readOnlyChat);
   commandPending = false;
   stopRequested = false;
-  elements.messages.replaceChildren();
-  for (const message of result.transcript || []) {
-    appendMessage(message);
-  }
-  displayedTranscript = JSON.stringify(result.transcript || []);
-  const lastMessage = result.transcript?.[result.transcript.length - 1];
+  showAllMessages = false;
+  const transcript = result.transcript || [];
+  displayedTranscript = JSON.stringify(transcript);
+  const lastMessage = transcript[transcript.length - 1];
   assistantStreaming = Boolean(result.running && lastMessage?.role === "assistant");
   displayedTranscriptStreaming = assistantStreaming;
-  if (!result.transcript?.length) {
+  renderVisibleTranscript(transcript, assistantStreaming, false);
+  if (!transcript.length) {
     appendMessage({ role: "system", content: "New chat started." });
   }
   elements.chatsPanel.hidden = true;
@@ -3768,17 +3807,7 @@ async function pollSession(chatId) {
           };
         });
         clearImageGenerationProgress();
-        elements.messages.replaceChildren();
-        transcript.forEach((message, index) => {
-          appendMessage(message, {
-            streaming: Boolean(
-              streamingAssistant
-              && index === transcript.length - 1
-              && message.role === "assistant"
-            ),
-            autoScroll: false,
-          });
-        });
+        renderVisibleTranscript(transcript, streamingAssistant, false);
         [...elements.messages.querySelectorAll("details.tool-round, details.tool-step")].forEach((d, idx) => {
           const st = blockStates[idx];
           if (!st) return;

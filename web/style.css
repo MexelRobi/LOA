@@ -825,6 +825,11 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
   scroll-behavior: auto;
 }
 
+.show-more-messages {
+  display: block;
+  margin: 0 auto 18px;
+}
+
 .message {
   max-width: 100%;
   flex: 0 0 auto;
