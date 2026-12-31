@@ -701,6 +701,7 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         "max_autopilot_turns": state.config.get(
                             "max_autopilot_turns", DEFAULT_MAX_AUTOPILOT_TURNS
                         ),
+                        "subagents_enabled": state.config.get("subagents_enabled", True),
                         "model_usage": state.config.get("model_usage", {}),
                         "skills": list_user_skills(state.config.get("skill_states", {})),
                         "mcp_status": mcp_manager.statuses(),
@@ -812,7 +813,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                         for record in SUBAGENTS.values()
                         if isinstance(record, dict)
                     ]
-                self._send_json({"subagents": subagents})
+                self._send_json({
+                    "subagents": subagents,
+                    "enabled": self.server.state.config.get("subagents_enabled", True),
+                })
             elif path == "/api/shell-sessions":
                 self._send_json({"sessions": shell_sessions.inspect(action="list")})
             elif path.startswith("/api/cronjobs/") and path.endswith("/history"):
@@ -955,6 +959,36 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
             }:
                 self.server.state.wait_for_runtime(timeout=WEB_RUNTIME_WAIT_TIMEOUT)
             if path == "/api/subagents":
+                enabled = payload.get("enabled")
+                if isinstance(enabled, bool):
+                    state = self.server.state
+                    updated_config = deepcopy(state.config)
+                    updated_config["subagents_enabled"] = enabled
+                    save_config(updated_config)
+                    state.config = updated_config
+                    from loa_agent import (
+                        set_subagents_enabled,
+                        stop_all_subagents,
+                    )
+                    set_subagents_enabled(enabled)
+                    configure_runtime_tools(state.config)
+                    stopped = stop_all_subagents() if not enabled else 0
+                    if state.session is not None and state.messages:
+                        state.messages[0] = {
+                            "role": "system",
+                            "content": build_system_prompt(
+                                state.session["id"],
+                                state.config.get("skill_states", {}),
+                                mcp_servers=state.config.get("mcp_servers", []),
+                            ),
+                        }
+                        _save_active_chat(state)
+                    self._send_json({
+                        "ok": True,
+                        "enabled": enabled,
+                        "stopped": stopped,
+                    })
+                    return
                 subagent_id = payload.get("subagent_id")
                 operation = payload.get("operation")
                 if not isinstance(subagent_id, str) or not subagent_id:
@@ -1418,6 +1452,10 @@ class LoaRequestHandler(BaseHTTPRequestHandler):
                 )
             ),
             "model_usage": payload.get("model_usage", state.config.get("model_usage", {})),
+            "subagents_enabled": payload.get(
+                "subagents_enabled",
+                state.config.get("subagents_enabled", True),
+            ),
         }
         if (assistant_config["skill_states"] != state.config.get("skill_states", {})
                 and any(operation.get("running") for operation in state.chat_operations.values())):

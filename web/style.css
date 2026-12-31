@@ -1608,6 +1608,12 @@ input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 2px rgb(134 183 255 / 2
 .saved-chats { display: grid; gap: 8px; margin: 8px 0; }
 .memory-list { max-height: 40vh; overflow: auto; }
 .subagents-list { max-height: 42vh; overflow: auto; }
+.subagents-enabled-option {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px;
+}
 .subagent-card {
   display: grid;
   gap: 8px;

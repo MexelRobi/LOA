@@ -875,6 +875,7 @@ def load_config() -> AssistantConfig | None:
             data.get("max_autopilot_turns")
         ),
         "model_usage": model_usage,
+        "subagents_enabled": data.get("subagents_enabled", True) is True,
     }
     _validate_extension_config(config)
     needs_save = (
@@ -892,6 +893,7 @@ def load_config() -> AssistantConfig | None:
         or "skill_states" not in data
         or "fenced_code_commands" not in data
         or "max_autopilot_turns" not in data
+        or "subagents_enabled" not in data
         or "context_compaction_threshold_tokens" in data
         or data.get("name") != DEFAULT_NAME
         or data.get("prompt") != DEFAULT_PROMPT
@@ -942,6 +944,7 @@ def save_config(config: AssistantConfig) -> None:
             normalize_models(config.get("models"), config["model"]),
             config.get("context_compaction_threshold_tokens"),
         ),
+        "subagents_enabled": config.get("subagents_enabled", True) is True,
     }
     _validate_extension_config(saved_config)
     if "unittest" in sys.modules and path == Path.home() / "Library" / "Application Support" / "LOA" / "config.json":

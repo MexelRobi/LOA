@@ -183,6 +183,15 @@ SUBAGENT_EVENT_CALLBACKS_LOCK = threading.RLock()
 MAX_SUBAGENT_EVENTS_PER_CHAT = 100
 SUBAGENT_ALLOW_ALL = False
 SUBAGENT_ALLOW_ALL_LOCK = threading.RLock()
+SUBAGENTS_ENABLED = True
+SUBAGENTS_ENABLED_LOCK = threading.RLock()
+SUBAGENT_TOOL_NAMES = frozenset({
+    "spawn_subagent",
+    "inspect_subagent",
+    "list_subagents",
+    "cancel_subagent",
+    "ask_loa",
+})
 
 
 def set_subagent_allow_all(enabled: bool) -> None:
@@ -195,6 +204,40 @@ def set_subagent_allow_all(enabled: bool) -> None:
 def subagent_allow_all_enabled() -> bool:
     with SUBAGENT_ALLOW_ALL_LOCK:
         return SUBAGENT_ALLOW_ALL
+
+
+def set_subagents_enabled(enabled: bool) -> None:
+    global SUBAGENTS_ENABLED
+    with SUBAGENTS_ENABLED_LOCK:
+        SUBAGENTS_ENABLED = enabled is True
+
+
+def subagents_enabled() -> bool:
+    with SUBAGENTS_ENABLED_LOCK:
+        return SUBAGENTS_ENABLED
+
+
+def stop_all_subagents() -> int:
+    stopped = 0
+    with SUBAGENTS_LOCK:
+        for record in SUBAGENTS.values():
+            if not isinstance(record, dict):
+                continue
+            status = record.get("status")
+            if status == "blocked":
+                record["status"] = "canceled"
+                record["finished_at"] = datetime.now().isoformat()
+                record["result"] = "Canceled because subagents were disabled."
+                record["action"] = None
+                record["nudge_sent"] = True
+                stopped += 1
+            elif status in {"running", "stopping"}:
+                record["status"] = "stopping"
+                cancellation = record.get("_cancellation")
+                if isinstance(cancellation, AgentCancellation):
+                    cancellation.cancel()
+                stopped += 1
+    return stopped
 
 
 def register_subagent_event_callback(
@@ -671,6 +714,8 @@ def _spawn_subagent(
     parent_history: list[ChatMessage],
     active_chat_id: str | None,
 ) -> dict[str, Any]:
+    if not subagents_enabled():
+        raise ValueError("Subagents are disabled.")
     system_prompt = arguments.get("system_prompt")
     task = arguments.get("task")
     if not isinstance(system_prompt, str) or not system_prompt.strip():
@@ -2537,7 +2582,10 @@ def _request_assistant_message(
         else:
             history[system_index] = system_message
         if fallback:
-            history = _with_tool_fallback_instruction(history)
+            history = _with_tool_fallback_instruction(
+                history,
+                enabled=config.get("subagents_enabled", True) is True,
+            )
         return _model_history(
             history,
             scheduled=scheduled,
@@ -2994,7 +3042,25 @@ def format_ollama_error(error: Exception, host: str) -> str:
     return str(error)
 
 
-def _with_tool_fallback_instruction(messages: list[ChatMessage]) -> list[ChatMessage]:
+def _tool_fallback_instruction(enabled: bool) -> str:
+    instruction = TOOL_FALLBACK_INSTRUCTION
+    if enabled:
+        return instruction
+    return instruction.replace(
+        "spawn_subagent, ",
+        "",
+    ).replace(
+        "inspect_subagent, list_subagents, cancel_subagent, ask_loa, ",
+        "",
+    )
+
+
+def _with_tool_fallback_instruction(
+    messages: list[ChatMessage],
+    *,
+    enabled: bool = True,
+) -> list[ChatMessage]:
+    instruction = _tool_fallback_instruction(enabled)
     fallback_messages = [message.copy() for message in messages]
     system_index = next(
         (index for index, message in enumerate(fallback_messages) if message.get("role") == "system"),
@@ -3003,14 +3069,14 @@ def _with_tool_fallback_instruction(messages: list[ChatMessage]) -> list[ChatMes
     if system_index is None:
         fallback_messages.insert(
             0,
-            {"role": "system", "content": TOOL_FALLBACK_INSTRUCTION},
+            {"role": "system", "content": instruction},
         )
     else:
         system_message = fallback_messages[system_index]
         system_content = str(system_message.get("content") or "")
-        if TOOL_FALLBACK_INSTRUCTION not in system_content:
+        if instruction not in system_content:
             system_message["content"] = (
-                f"{system_content.rstrip()}\n\n{TOOL_FALLBACK_INSTRUCTION}"
+                f"{system_content.rstrip()}\n\n{instruction}"
             )
     return fallback_messages
 
@@ -3058,6 +3124,8 @@ def configure_runtime_tools(
     """Load enabled MCP and Python skill tools into the runtime registries."""
     global MCP_TOOL_NAMES, SUPPORTED_TOOL_NAMES, TOOL_FUNCTIONS, TOOLS
 
+    set_subagents_enabled(config.get("subagents_enabled", True) is True)
+
     servers = config.get("mcp_servers", [])
     if force_mcp_reload:
         mcp_manager.reload(servers)
@@ -3096,7 +3164,13 @@ def configure_runtime_tools(
     base_tools = deepcopy([
         schema
         for schema in BASE_TOOLS
-        if image_gen_enabled or schema["function"]["name"] != "generate_image"
+        if (
+            (image_gen_enabled or schema["function"]["name"] != "generate_image")
+            and (
+                subagents_enabled()
+                or schema["function"]["name"] not in SUBAGENT_TOOL_NAMES
+            )
+        )
     ])
     if (
         isinstance(image_gen, dict)
@@ -3120,11 +3194,11 @@ def configure_runtime_tools(
                     "the configured default."
                 )
                 break
-    base_supported_names = (
-        BASE_SUPPORTED_TOOL_NAMES
-        if image_gen_enabled
-        else BASE_SUPPORTED_TOOL_NAMES - {"generate_image"}
-    )
+    base_supported_names = BASE_SUPPORTED_TOOL_NAMES
+    if not image_gen_enabled:
+        base_supported_names -= {"generate_image"}
+    if not subagents_enabled():
+        base_supported_names -= set(SUBAGENT_TOOL_NAMES)
     dynamic_schemas = [*mcp_schemas, *skill_schemas]
     TOOLS = [*base_tools, *dynamic_schemas]
     SUPPORTED_TOOL_NAMES = base_supported_names | set(TOOL_FUNCTIONS)
@@ -4491,6 +4565,13 @@ def get_assistant_reply(
                     break
                 _check_cancellation(cancellation)
                 name, arguments = _tool_function(call)
+                if name in SUBAGENT_TOOL_NAMES and not subagents_enabled():
+                    _append_tool_result(
+                        history,
+                        name,
+                        "Error: Subagents are disabled.",
+                    )
+                    continue
                 server_info = mcp_manager.tool_info(name)
                 if server_info is not None:
                     active_mcp_servers.add(server_info[0])

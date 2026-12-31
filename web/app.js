@@ -237,6 +237,8 @@ const elements = {
   brainDialogClose: document.querySelector("#brain-dialog-close"),
   cronjobsList: document.querySelector("#cronjobs-list"),
   subagentsList: document.querySelector("#subagents-list"),
+  subagentsEnabled: document.querySelector("#subagents-enabled"),
+  subagentsEnabledStatus: document.querySelector("#subagents-enabled-status"),
   cronName: document.querySelector("#cron-name"),
   cronTriggerType: document.querySelector("#cron-trigger-type"),
   cronScheduleField: document.querySelector("#cron-schedule-field"),
@@ -2050,6 +2052,7 @@ function showSettings(config, isSetup, openPanel = true) {
   elements.menuIcons.checked = config.menu_icons === true;
   elements.fencedCodeCommands.checked = Boolean(config.fenced_code_commands);
   elements.maxAutopilotTurns.value = String(config.max_autopilot_turns || 100);
+  elements.subagentsEnabled.checked = config.subagents_enabled !== false;
   setAlwaysMenuIcons(elements.menuIcons.checked);
   elements.ollamaHost.placeholder = defaultOllamaHost;
   const imageGen = config.image_gen || {};
@@ -2802,11 +2805,13 @@ async function refreshSubagents(force = false) {
       subagentRefreshPending = false;
       try {
         const report = await api("/api/subagents");
+        elements.subagentsEnabled.checked = report.enabled !== false;
         const subagents = Array.isArray(report.subagents) ? report.subagents : [];
         const snapshot = JSON.stringify(subagents);
         if (!force && snapshot === latestSubagentsSnapshot) {
           continue;
         }
+
         latestSubagentsSnapshot = snapshot;
         const list = elements.subagentsList;
         const top = list.scrollTop;
@@ -2851,6 +2856,28 @@ async function refreshSubagents(force = false) {
     subagentRefreshInFlight = false;
   }
 }
+
+elements.subagentsEnabled.addEventListener("change", async () => {
+  const enabled = elements.subagentsEnabled.checked;
+  elements.subagentsEnabled.disabled = true;
+  setStatus(elements.subagentsEnabledStatus, enabled ? "Enabling..." : "Disabling...");
+  try {
+    const result = await api("/api/subagents", { enabled });
+    elements.subagentsEnabled.checked = result.enabled === true;
+    setStatus(
+      elements.subagentsEnabledStatus,
+      enabled
+        ? "Subagents enabled."
+        : `Subagents disabled.${result.stopped ? ` Stopped ${result.stopped} active subagent(s).` : ""}`,
+    );
+    await refreshSubagents(true);
+  } catch (error) {
+    elements.subagentsEnabled.checked = !enabled;
+    setStatus(elements.subagentsEnabledStatus, error.message);
+  } finally {
+    elements.subagentsEnabled.disabled = false;
+  }
+});
 
 function renderCronJobs(jobs) {
   elements.cronjobsList.replaceChildren();

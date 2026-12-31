@@ -29,6 +29,7 @@ class AssistantConfig(TypedDict):
     fenced_code_commands: bool
     max_autopilot_turns: int
     model_usage: dict[str, dict[str, Any]]
+    subagents_enabled: bool
 
 
 DEFAULT_NAME = "LOA"
@@ -150,6 +151,18 @@ def build_system_prompt(
     from loa_projects import project_context_for_chat
 
     static_prompt = DEFAULT_PROMPT.rstrip()
+    try:
+        from loa_agent import subagents_enabled
+        enabled = subagents_enabled()
+    except Exception:
+        enabled = True
+    if not enabled:
+        static_prompt = re.sub(
+            r"\n\nSubagents:.*?(?=\n\nFile changes:)",
+            "",
+            static_prompt,
+            flags=re.DOTALL,
+        )
     if autopilot:
         static_prompt = f"{static_prompt}\n\n{AUTOPILOT_PROMPT}"
     if mcp_servers is None:
@@ -244,6 +257,7 @@ def default_config() -> AssistantConfig:
         "fenced_code_commands": False,
         "max_autopilot_turns": DEFAULT_MAX_AUTOPILOT_TURNS,
         "model_usage": {},
+        "subagents_enabled": True,
     }
 
 
