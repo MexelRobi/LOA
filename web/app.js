@@ -3566,6 +3566,11 @@ async function refreshChatList() {
   applyChatSearch();
 }
 
+async function openChat(chatId) {
+  const transcript = await api("/api/chats", { action: "open", chat_id: chatId });
+  showChatTranscript(transcript);
+}
+
 function requestHiddenPin(setup) {
   return new Promise((resolve) => {
     elements.hiddenPinForm.reset();

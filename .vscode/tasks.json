@@ -34,7 +34,7 @@
       },
       "problemMatcher": []
     },
-    {
+    /* {
       "label": "BCMD",
       "type": "shell",
       "command": "bcmd",
@@ -47,6 +47,6 @@
         }
       },
       "problemMatcher": []
-    }
+    } */
   ]
 }
